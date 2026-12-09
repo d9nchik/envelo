@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { passwordResetTokens, sessions, users } from "@/db/schema";
@@ -8,6 +8,20 @@ import { HttpError } from "@/lib/http";
 export const SESSION_COOKIE_NAME = "envelo_session";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const SESSION_REFRESH_THRESHOLD_MS = 15 * 24 * 60 * 60 * 1000;
+
+async function shouldUseSecureCookie(): Promise<boolean> {
+  if (process.env.COOKIE_SECURE === "true") return true;
+  if (process.env.COOKIE_SECURE === "false") return false;
+  try {
+    const hdrs = await headers();
+    const proto = hdrs.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    if (proto === "https") return true;
+    if (proto === "http") return false;
+  } catch {
+    // Fallback outside request context
+  }
+  return process.env.NODE_ENV === "production";
+}
 
 function sha256(input: string): string {
   return crypto.createHash("sha256").update(input).digest("hex");
@@ -34,18 +48,24 @@ export async function createSession(userId: string): Promise<void> {
     expiresAt,
   });
 
-  const cookieStore = await cookies();
+  const [cookieStore, secure] = await Promise.all([
+    cookies(),
+    shouldUseSecureCookie(),
+  ]);
   cookieStore.set(SESSION_COOKIE_NAME, rawToken, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure,
     path: "/",
     expires: expiresAt,
   });
 }
 
 export async function destroySession(): Promise<void> {
-  const cookieStore = await cookies();
+  const [cookieStore, secure] = await Promise.all([
+    cookies(),
+    shouldUseSecureCookie(),
+  ]);
   const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (rawToken) {
     const tokenHash = sha256(rawToken);
@@ -54,7 +74,7 @@ export async function destroySession(): Promise<void> {
   cookieStore.set(SESSION_COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure,
     path: "/",
     expires: new Date(0),
   });

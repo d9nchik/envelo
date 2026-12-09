@@ -44,11 +44,16 @@ export function handleRouteError(err: unknown) {
 
 /**
  * Basic same-origin CSRF check for mutating API routes (NFR-011).
+ * Honors X-Forwarded-Host when deployed behind reverse proxies (e.g. Coolify/Traefik).
  */
 export function assertSameOrigin(request: Request) {
   const origin = request.headers.get("origin");
   if (!origin) return; // Non-browser clients / same-origin fetch without Origin
-  const host = request.headers.get("host");
+  const forwardedHost = request.headers
+    .get("x-forwarded-host")
+    ?.split(",")[0]
+    ?.trim();
+  const host = forwardedHost || request.headers.get("host");
   if (!host) return;
   try {
     const originHost = new URL(origin).host;
