@@ -1,27 +1,36 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Check, Plus, Trash2 } from "lucide-react";
-import type {
-  CategoryOptionDTO,
-  PayeeOptionDTO,
-  PlanDTO,
-  SidebarAccountDTO,
-  TransactionRowDTO,
+import { Check, Flag, Plus, Repeat, Trash2 } from "lucide-react";
+import {
+  FLAG_COLORS,
+  type CategoryOptionDTO,
+  type FlagColor,
+  type PayeeOptionDTO,
+  type PlanDTO,
+  type SidebarAccountDTO,
+  type TransactionRowDTO,
 } from "@/lib/types";
 import { formatMoney, todayIsoDate } from "@/domain/formatting";
 import { absBigInt } from "@/domain/milliunits";
+import {
+  SCHEDULED_FREQUENCY_LABELS,
+  type ScheduledFrequency,
+} from "@/domain/scheduled-dates";
 import { MoneyInput } from "@/components/ui/MoneyInput";
+import { FLAG_COLOR_STYLES } from "@/components/shell/EditFlagsModal";
 
 export interface TransactionDraftPayload {
   accountId: string;
   date: string;
+  frequency: ScheduledFrequency;
   payeeId: string | null;
   payeeName: string | null;
   categoryId: string | null;
   memo: string;
   amountMilliunits: string;
   cleared: "uncleared" | "cleared" | "reconciled";
+  flagColor: FlagColor | null;
   isSplit: boolean;
   subTransactions: Array<{
     categoryId: string | null;
@@ -41,6 +50,37 @@ interface SplitRowDraft {
   inflow: bigint;
 }
 
+function adjustIsoDate(iso: string, key: string, shift: boolean): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const fmt = (dt: Date) =>
+    `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+
+  if (key === "+" || key === "=") {
+    d.setUTCDate(d.getUTCDate() + 1);
+    return fmt(d);
+  }
+  if (key === "-") {
+    d.setUTCDate(d.getUTCDate() - 1);
+    return fmt(d);
+  }
+  if (key.toLowerCase() === "t") return todayIsoDate();
+  if (key.toLowerCase() === "m") {
+    if (shift) {
+      const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0));
+      return fmt(last);
+    }
+    return fmt(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)));
+  }
+  if (key.toLowerCase() === "y") {
+    return shift
+      ? `${d.getUTCFullYear()}-12-31`
+      : `${d.getUTCFullYear()}-01-01`;
+  }
+  return null;
+}
+
 export function TransactionFormRow({
   plan,
   accounts,
@@ -48,6 +88,7 @@ export function TransactionFormRow({
   showAccountColumn,
   payees,
   categories,
+  flagLabels,
   initialTx,
   onSave,
   onCancel,
@@ -58,6 +99,7 @@ export function TransactionFormRow({
   showAccountColumn: boolean;
   payees: PayeeOptionDTO[];
   categories: CategoryOptionDTO[];
+  flagLabels: Record<FlagColor, string>;
   initialTx?: TransactionRowDTO;
   onSave: (
     payload: TransactionDraftPayload,
@@ -71,6 +113,10 @@ export function TransactionFormRow({
     initialTx?.accountId ?? defaultAccountId,
   );
   const [date, setDate] = useState(initialTx?.date ?? todayIsoDate());
+  const [frequency, setFrequency] = useState<ScheduledFrequency>("never");
+  const [flagColor, setFlagColor] = useState<FlagColor | null>(
+    initialTx?.flagColor ?? null,
+  );
   const [payeeText, setPayeeText] = useState(initialTx?.payeeName ?? "");
   const [selectedPayeeId, setSelectedPayeeId] = useState<string | null>(
     initialTx?.payeeId ?? null,
@@ -137,6 +183,9 @@ export function TransactionFormRow({
   const categoryNotNeeded = !isOnBudgetSource || isBothOnBudgetTransfer;
   const isSplit = !categoryNotNeeded && categoryValue === "__split__";
 
+  const willBeScheduled =
+    !initialTx && (frequency !== "never" || date > todayIsoDate());
+
   const parentAmount = inflow > 0n ? inflow : -outflow;
 
   const splitSum = splits.reduce(
@@ -146,7 +195,6 @@ export function TransactionFormRow({
   const splitRemaining = parentAmount - splitSum;
   const canSave = !saving && (!isSplit || splitRemaining === 0n);
 
-  // Group categories for select dropdown
   const groupedCategories = useMemo(() => {
     const rta = categories.filter((c) => c.isRta);
     const byGroup = new Map<string, CategoryOptionDTO[]>();
@@ -186,6 +234,7 @@ export function TransactionFormRow({
       const payload: TransactionDraftPayload = {
         accountId,
         date,
+        frequency,
         payeeId: selectedPayee?.id ?? null,
         payeeName: payeeText.trim() || null,
         categoryId:
@@ -193,6 +242,7 @@ export function TransactionFormRow({
         memo,
         amountMilliunits: parentAmount.toString(),
         cleared,
+        flagColor,
         isSplit,
         subTransactions: isSplit
           ? splits.map((s) => ({
@@ -213,10 +263,8 @@ export function TransactionFormRow({
         setOutflow(0n);
         setInflow(0n);
         setCleared("uncleared");
-        setSplits([
-          { key: `sub-a-${Date.now()}`, categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
-          { key: `sub-b-${Date.now()}`, categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
-        ]);
+        setFlagColor(null);
+        setFrequency("never");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save transaction");
@@ -244,7 +292,7 @@ export function TransactionFormRow({
             <select
               value={accountId}
               onChange={(e) => setAccountId(e.target.value)}
-              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
             >
               {accounts
                 .filter((a) => !a.closed)
@@ -257,15 +305,22 @@ export function TransactionFormRow({
           </div>
         )}
 
-        <div className={showAccountColumn ? "lg:col-span-2" : "lg:col-span-2"}>
+        <div className="lg:col-span-2">
           <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
-            Date
+            Date (T / + / -)
           </label>
           <input
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums focus:border-teal-600 focus:outline-none"
+            onKeyDown={(e) => {
+              const adj = adjustIsoDate(date, e.key, e.shiftKey);
+              if (adj) {
+                e.preventDefault();
+                setDate(adj);
+              }
+            }}
+            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums"
           />
         </div>
 
@@ -279,7 +334,7 @@ export function TransactionFormRow({
             value={payeeText}
             onChange={(e) => handlePayeeInputChange(e.target.value)}
             placeholder="Payee or Transfer : Account"
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
           />
           <datalist id={datalistId}>
             {payees
@@ -302,7 +357,7 @@ export function TransactionFormRow({
             <select
               value={categoryValue}
               onChange={(e) => setCategoryValue(e.target.value)}
-              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
             >
               <option value="">— Select Category —</option>
               {groupedCategories.rta.map((c) => (
@@ -310,7 +365,9 @@ export function TransactionFormRow({
                   {c.name}
                 </option>
               ))}
-              <option value="__split__">Split (Multiple Categories)</option>
+              {!willBeScheduled && (
+                <option value="__split__">Split (Multiple Categories)</option>
+              )}
               {groupedCategories.byGroup.map(([gName, cats]) => (
                 <optgroup key={gName} label={gName}>
                   {cats.map((c) => (
@@ -333,7 +390,7 @@ export function TransactionFormRow({
             value={memo}
             onChange={(e) => setMemo(e.target.value)}
             placeholder="Optional memo..."
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
           />
         </div>
 
@@ -356,7 +413,7 @@ export function TransactionFormRow({
                 setOutflow(abs);
                 if (abs > 0n) setInflow(0n);
               }}
-              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600"
+              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
             />
           </div>
           <div>
@@ -377,13 +434,13 @@ export function TransactionFormRow({
                 setInflow(abs);
                 if (abs > 0n) setOutflow(0n);
               }}
-              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600"
+              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
             />
           </div>
         </div>
       </div>
 
-      {/* Split Sub-Rows Editor (FR-061, Flow 4) */}
+      {/* Split Sub-Rows Editor */}
       {isSplit && (
         <div className="mt-3 rounded-xl border border-teal-200 bg-white p-3">
           <div className="mb-2 flex items-center justify-between">
@@ -493,6 +550,20 @@ export function TransactionFormRow({
                         ),
                       );
                     }}
+                    onLiveChange={(v) => {
+                      const abs = absBigInt(v);
+                      setSplits((prev) =>
+                        prev.map((row, i) =>
+                          i === idx
+                            ? {
+                                ...row,
+                                outflow: abs,
+                                inflow: abs > 0n ? 0n : row.inflow,
+                              }
+                            : row,
+                        ),
+                      );
+                    }}
                     className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs"
                   />
                 </div>
@@ -504,6 +575,20 @@ export function TransactionFormRow({
                     placeholder="Inflow"
                     ariaLabel={`Split ${idx + 1} Inflow`}
                     onCommit={(v) => {
+                      const abs = absBigInt(v);
+                      setSplits((prev) =>
+                        prev.map((row, i) =>
+                          i === idx
+                            ? {
+                                ...row,
+                                inflow: abs,
+                                outflow: abs > 0n ? 0n : row.outflow,
+                              }
+                            : row,
+                        ),
+                      );
+                    }}
+                    onLiveChange={(v) => {
                       const abs = absBigInt(v);
                       setSplits((prev) =>
                         prev.map((row, i) =>
@@ -561,26 +646,89 @@ export function TransactionFormRow({
         </div>
       )}
 
-      {/* Footer Actions */}
+      {/* Footer: Flag, Repeat Schedule, Cleared, Save/Cancel */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() =>
-            setCleared((c) => (c === "uncleared" ? "cleared" : "uncleared"))
-          }
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
-            cleared !== "uncleared"
-              ? "border-emerald-600 bg-emerald-600 text-white"
-              : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
-          }`}
-        >
-          <Check className="h-3.5 w-3.5" />
-          {cleared === "reconciled"
-            ? "Reconciled"
-            : cleared === "cleared"
-              ? "Cleared"
-              : "Uncleared"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Flag Selector (FR-064) */}
+          <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1">
+            <Flag
+              className={`h-3.5 w-3.5 ${
+                flagColor
+                  ? `${FLAG_COLOR_STYLES[flagColor].text} fill-current`
+                  : "text-slate-400"
+              }`}
+            />
+            <select
+              value={flagColor ?? ""}
+              onChange={(e) =>
+                setFlagColor((e.target.value as FlagColor) || null)
+              }
+              aria-label="Transaction Flag"
+              className="bg-transparent text-xs focus:outline-none"
+            >
+              <option value="">No Flag</option>
+              {FLAG_COLORS.map((c) => (
+                <option key={c} value={c}>
+                  {flagLabels[c]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Repeat Frequency (FR-063) */}
+          {!initialTx && (
+            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1">
+              <Repeat className="h-3.5 w-3.5 text-slate-400" />
+              <select
+                value={frequency}
+                onChange={(e) =>
+                  setFrequency(e.target.value as ScheduledFrequency)
+                }
+                aria-label="Repeat Schedule"
+                className="bg-transparent text-xs focus:outline-none"
+              >
+                {(
+                  Object.entries(SCHEDULED_FREQUENCY_LABELS) as Array<
+                    [ScheduledFrequency, string]
+                  >
+                ).map(([val, label]) => (
+                  <option key={val} value={val}>
+                    Repeat: {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {!willBeScheduled && (
+            <button
+              type="button"
+              onClick={() =>
+                setCleared((c) =>
+                  c === "uncleared" ? "cleared" : "uncleared",
+                )
+              }
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                cleared !== "uncleared"
+                  ? "border-emerald-600 bg-emerald-600 text-white"
+                  : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              <Check className="h-3.5 w-3.5" />
+              {cleared === "reconciled"
+                ? "Reconciled"
+                : cleared === "cleared"
+                  ? "Cleared"
+                  : "Uncleared"}
+            </button>
+          )}
+
+          {willBeScheduled && (
+            <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800">
+              Will save to Scheduled Transactions
+            </span>
+          )}
+        </div>
 
         <div className="flex items-center gap-2">
           <button
@@ -606,7 +754,7 @@ export function TransactionFormRow({
             onClick={() => submit(false)}
             className="rounded-lg bg-teal-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
           >
-            {saving ? "Saving..." : "Save"}
+            {saving ? "Saving..." : willBeScheduled ? "Save Scheduled" : "Save"}
           </button>
         </div>
       </div>

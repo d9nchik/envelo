@@ -10,9 +10,11 @@ import {
 } from "@/domain/formatting";
 import { toCsv } from "@/domain/reports-engine";
 import {
+  getAgeOfMoneyReport,
   getIncomeVsExpenseReport,
   getNetWorthReport,
   getSpendingBreakdownReport,
+  getSpendingTrendsReport,
 } from "@/server/services/report.service";
 
 export async function GET(
@@ -75,6 +77,37 @@ export async function GET(
       return jsonOk({ report });
     }
 
+    if (type === "spending-trends") {
+      const startMonth =
+        url.searchParams.get("startMonth") ?? addMonths(curMonth, -5);
+      const endMonth = url.searchParams.get("endMonth") ?? curMonth;
+      const report = await getSpendingTrendsReport(planId, {
+        startMonth,
+        endMonth,
+        accountIds,
+        categoryIds,
+      });
+
+      if (format === "csv") {
+        const csv = toCsv(
+          ["Month", "Total Spending", "Compared to Average", "Delta (%)"],
+          report.months.map((m) => [
+            m.monthKey,
+            formatMoney(BigInt(m.totalSpending), fmtOpts),
+            formatMoney(BigInt(m.deltaFromAverage), fmtOpts),
+            m.deltaPct !== null ? `${m.deltaPct.toFixed(2)}%` : "",
+          ]),
+        );
+        return new NextResponse(csv, {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="spending-trends-${startMonth}-to-${endMonth}.csv"`,
+          },
+        });
+      }
+      return jsonOk({ report });
+    }
+
     if (type === "net-worth") {
       const startMonth =
         url.searchParams.get("startMonth") ?? addMonths(curMonth, -5);
@@ -124,7 +157,9 @@ export async function GET(
           rows.push([
             "Income",
             r.name,
-            ...report.months.map((m) => formatMoney(BigInt(r.byMonth[m] ?? "0"), fmtOpts)),
+            ...report.months.map((m) =>
+              formatMoney(BigInt(r.byMonth[m] ?? "0"), fmtOpts),
+            ),
             formatMoney(BigInt(r.average), fmtOpts),
             formatMoney(BigInt(r.total), fmtOpts),
           ]);
@@ -143,7 +178,9 @@ export async function GET(
             rows.push([
               g.name,
               c.name,
-              ...report.months.map((m) => formatMoney(BigInt(c.byMonth[m] ?? "0"), fmtOpts)),
+              ...report.months.map((m) =>
+                formatMoney(BigInt(c.byMonth[m] ?? "0"), fmtOpts),
+              ),
               formatMoney(BigInt(c.average), fmtOpts),
               formatMoney(BigInt(c.total), fmtOpts),
             ]);
@@ -164,6 +201,30 @@ export async function GET(
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
             "Content-Disposition": `attachment; filename="income-vs-expense-${startMonth}-to-${endMonth}.csv"`,
+          },
+        });
+      }
+      return jsonOk({ report });
+    }
+
+    if (type === "age-of-money") {
+      const rangeParam = Number(url.searchParams.get("rangeMonths") ?? "6");
+      const rangeMonths: 6 | 12 | 24 =
+        rangeParam === 24 ? 24 : rangeParam === 12 ? 12 : 6;
+      const report = await getAgeOfMoneyReport(planId, {
+        endMonth: curMonth,
+        rangeMonths,
+      });
+
+      if (format === "csv") {
+        const csv = toCsv(
+          ["Month", "Age of Money (Days)"],
+          report.points.map((p) => [p.monthKey, p.ageDays]),
+        );
+        return new NextResponse(csv, {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="age-of-money-${rangeMonths}m.csv"`,
           },
         });
       }

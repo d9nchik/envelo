@@ -1,25 +1,74 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useState } from "react";
-import type { PlanDTO, SidebarAccountDTO } from "@/lib/types";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { HelpCircle } from "lucide-react";
+import {
+  DEFAULT_FLAG_LABELS,
+  type FlagColor,
+  type PlanDTO,
+  type SidebarAccountDTO,
+} from "@/lib/types";
 import type { AuthUser } from "@/lib/auth/session";
 import { apiFetch } from "@/lib/client-api";
 import { PlanSettingsModal } from "./PlanSettingsModal";
 import { AddAccountModal } from "./AddAccountModal";
 import { EditAccountModal } from "./EditAccountModal";
+import {
+  DisplayOptionsModal,
+  type ThemeChoice,
+} from "./DisplayOptionsModal";
+import { EditFlagsModal } from "./EditFlagsModal";
+import { ManagePayeesModal } from "./ManagePayeesModal";
+import { FreshStartModal } from "./FreshStartModal";
+import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
+
+export interface UndoCommand {
+  label: string;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+}
 
 interface PlanContextValue {
   user: AuthUser;
   plan: PlanDTO;
   allPlans: PlanDTO[];
   accounts: SidebarAccountDTO[];
+  flagLabels: Record<FlagColor, string>;
   dataVersion: number;
+  // Display & Privacy
+  theme: ThemeChoice;
+  progressBarsOn: boolean;
+  setProgressBarsOn: (v: boolean) => void;
+  differentiateWithoutColor: boolean;
+  hideAmounts: boolean;
+  toggleHideAmounts: () => void;
+  // Global Undo / Redo (FR-015)
+  canUndo: boolean;
+  canRedo: boolean;
+  undoBusy: boolean;
+  pushCommand: (cmd: UndoCommand) => void;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  // Data refreshers
   bumpDataVersion: () => void;
   refreshAccounts: () => Promise<void>;
   refreshPlan: () => Promise<void>;
+  // Modals
   openPlanSettings: () => void;
   openAddAccount: () => void;
   openEditAccount: (account: SidebarAccountDTO) => void;
+  openManagePayees: () => void;
+  openEditFlags: () => void;
+  openDisplayOptions: () => void;
+  openFreshStart: () => void;
+  openShortcuts: () => void;
 }
 
 const PlanContext = createContext<PlanContextValue | null>(null);
@@ -30,28 +79,110 @@ export function usePlan() {
   return ctx;
 }
 
+const LS_KEY = "envelo_display_prefs_v1";
+
 export function PlanProvider({
   user,
   initialPlan,
   initialAllPlans,
   initialAccounts,
+  initialFlagLabels,
   children,
 }: {
   user: AuthUser;
   initialPlan: PlanDTO;
   initialAllPlans: PlanDTO[];
   initialAccounts: SidebarAccountDTO[];
+  initialFlagLabels?: Record<FlagColor, string>;
   children: React.ReactNode;
 }) {
   const [plan, setPlan] = useState<PlanDTO>(initialPlan);
   const [allPlans, setAllPlans] = useState<PlanDTO[]>(initialAllPlans);
   const [accounts, setAccounts] = useState<SidebarAccountDTO[]>(initialAccounts);
+  const [flagLabels, setFlagLabels] = useState<Record<FlagColor, string>>(
+    initialFlagLabels ?? DEFAULT_FLAG_LABELS,
+  );
   const [dataVersion, setDataVersion] = useState(0);
 
+  // Display preferences (persisted in localStorage)
+  const [theme, setTheme] = useState<ThemeChoice>("light");
+  const [progressBarsOn, setProgressBarsOnState] = useState(true);
+  const [differentiateWithoutColor, setDifferentiateWithoutColor] =
+    useState(false);
+  const [hideAmounts, setHideAmounts] = useState(false);
+
+  // Modals
   const [planSettingsOpen, setPlanSettingsOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [editingAccount, setEditingAccount] =
     useState<SidebarAccountDTO | null>(null);
+  const [managePayeesOpen, setManagePayeesOpen] = useState(false);
+  const [editFlagsOpen, setEditFlagsOpen] = useState(false);
+  const [displayOptionsOpen, setDisplayOptionsOpen] = useState(false);
+  const [freshStartOpen, setFreshStartOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  // Undo / Redo Stacks (FR-015, NFR-007)
+  const undoStackRef = useRef<UndoCommand[]>([]);
+  const redoStackRef = useRef<UndoCommand[]>([]);
+  const [stackCounts, setStackCounts] = useState({ undo: 0, redo: 0 });
+  const [undoBusy, setUndoBusy] = useState(false);
+
+  // Hydrate display preferences
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{
+          theme: ThemeChoice;
+          progressBarsOn: boolean;
+          differentiateWithoutColor: boolean;
+          hideAmounts: boolean;
+        }>;
+        if (parsed.theme) setTheme(parsed.theme);
+        if (typeof parsed.progressBarsOn === "boolean")
+          setProgressBarsOnState(parsed.progressBarsOn);
+        if (typeof parsed.differentiateWithoutColor === "boolean")
+          setDifferentiateWithoutColor(parsed.differentiateWithoutColor);
+        if (typeof parsed.hideAmounts === "boolean")
+          setHideAmounts(parsed.hideAmounts);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  // Persist & apply theme to <html>
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        LS_KEY,
+        JSON.stringify({
+          theme,
+          progressBarsOn,
+          differentiateWithoutColor,
+          hideAmounts,
+        }),
+      );
+    } catch {
+      // Ignore
+    }
+
+    const applyDarkClass = () => {
+      const wantsDark =
+        theme === "dark" ||
+        (theme === "system" &&
+          window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.classList.toggle("dark", wantsDark);
+    };
+    applyDarkClass();
+
+    if (theme === "system") {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      mq.addEventListener("change", applyDarkClass);
+      return () => mq.removeEventListener("change", applyDarkClass);
+    }
+  }, [theme, progressBarsOn, differentiateWithoutColor, hideAmounts]);
 
   const bumpDataVersion = useCallback(() => {
     setDataVersion((v) => v + 1);
@@ -73,6 +204,80 @@ export function PlanProvider({
     setAllPlans(listRes.plans);
   }, [plan.id]);
 
+  const pushCommand = useCallback((cmd: UndoCommand) => {
+    undoStackRef.current = [...undoStackRef.current.slice(-49), cmd];
+    redoStackRef.current = [];
+    setStackCounts({ undo: undoStackRef.current.length, redo: 0 });
+  }, []);
+
+  const undo = useCallback(async () => {
+    if (undoBusy || undoStackRef.current.length === 0) return;
+    const cmd = undoStackRef.current[undoStackRef.current.length - 1]!;
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    setUndoBusy(true);
+    try {
+      await cmd.undo();
+      redoStackRef.current = [...redoStackRef.current, cmd];
+      await refreshAccounts();
+      bumpDataVersion();
+    } finally {
+      setStackCounts({
+        undo: undoStackRef.current.length,
+        redo: redoStackRef.current.length,
+      });
+      setUndoBusy(false);
+    }
+  }, [undoBusy, refreshAccounts, bumpDataVersion]);
+
+  const redo = useCallback(async () => {
+    if (undoBusy || redoStackRef.current.length === 0) return;
+    const cmd = redoStackRef.current[redoStackRef.current.length - 1]!;
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    setUndoBusy(true);
+    try {
+      await cmd.redo();
+      undoStackRef.current = [...undoStackRef.current, cmd];
+      await refreshAccounts();
+      bumpDataVersion();
+    } finally {
+      setStackCounts({
+        undo: undoStackRef.current.length,
+        redo: redoStackRef.current.length,
+      });
+      setUndoBusy(false);
+    }
+  }, [undoBusy, refreshAccounts, bumpDataVersion]);
+
+  // Global keyboard shortcuts: ? (Help), Cmd/Ctrl+Z (Undo), Cmd/Ctrl+Shift+Z (Redo)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !inInput) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          void redo();
+        } else {
+          void undo();
+        }
+        return;
+      }
+
+      if (!inInput && e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [undo, redo]);
+
   return (
     <PlanContext.Provider
       value={{
@@ -80,16 +285,47 @@ export function PlanProvider({
         plan,
         allPlans,
         accounts,
+        flagLabels,
         dataVersion,
+        theme,
+        progressBarsOn,
+        setProgressBarsOn: setProgressBarsOnState,
+        differentiateWithoutColor,
+        hideAmounts,
+        toggleHideAmounts: () => setHideAmounts((v) => !v),
+        canUndo: stackCounts.undo > 0,
+        canRedo: stackCounts.redo > 0,
+        undoBusy,
+        pushCommand,
+        undo,
+        redo,
         bumpDataVersion,
         refreshAccounts,
         refreshPlan,
         openPlanSettings: () => setPlanSettingsOpen(true),
         openAddAccount: () => setAddAccountOpen(true),
         openEditAccount: (acc) => setEditingAccount(acc),
+        openManagePayees: () => setManagePayeesOpen(true),
+        openEditFlags: () => setEditFlagsOpen(true),
+        openDisplayOptions: () => setDisplayOptionsOpen(true),
+        openFreshStart: () => setFreshStartOpen(true),
+        openShortcuts: () => setShortcutsOpen(true),
       }}
     >
-      {children}
+      <div className={hideAmounts ? "envelo-hide-amounts contents" : "contents"}>
+        {children}
+      </div>
+
+      {/* Floating Help Button (?) per docs/03 §1.1 */}
+      <button
+        type="button"
+        onClick={() => setShortcutsOpen(true)}
+        title="Keyboard Shortcuts (?)"
+        aria-label="Keyboard Shortcuts"
+        className="fixed right-4 bottom-4 z-40 flex h-9 w-9 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-600 shadow-lg transition hover:border-teal-600 hover:text-teal-700"
+      >
+        <HelpCircle className="h-4 w-4" />
+      </button>
 
       <PlanSettingsModal
         open={planSettingsOpen}
@@ -128,6 +364,45 @@ export function PlanProvider({
           }}
         />
       )}
+
+      <DisplayOptionsModal
+        open={displayOptionsOpen}
+        onOpenChange={setDisplayOptionsOpen}
+        theme={theme}
+        progressBarsOn={progressBarsOn}
+        differentiateWithoutColor={differentiateWithoutColor}
+        onApply={(next) => {
+          setTheme(next.theme);
+          setProgressBarsOnState(next.progressBarsOn);
+          setDifferentiateWithoutColor(next.differentiateWithoutColor);
+        }}
+      />
+
+      <EditFlagsModal
+        open={editFlagsOpen}
+        onOpenChange={setEditFlagsOpen}
+        plan={plan}
+        flagLabels={flagLabels}
+        onSaved={setFlagLabels}
+      />
+
+      <ManagePayeesModal
+        open={managePayeesOpen}
+        onOpenChange={setManagePayeesOpen}
+        plan={plan}
+        onChanged={bumpDataVersion}
+      />
+
+      <FreshStartModal
+        open={freshStartOpen}
+        onOpenChange={setFreshStartOpen}
+        plan={plan}
+      />
+
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onOpenChange={setShortcutsOpen}
+      />
     </PlanContext.Provider>
   );
 }

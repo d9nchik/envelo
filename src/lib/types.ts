@@ -5,6 +5,7 @@ import type {
 } from "@/domain/formatting";
 import type { AccountGroup } from "@/domain/budget-engine";
 import type { TargetBehavior, TargetCadence, TargetStatus } from "@/domain/target-engine";
+import type { ScheduledFrequency } from "@/domain/scheduled-dates";
 
 export type AccountType =
   | "checking"
@@ -20,6 +21,26 @@ export type AccountType =
   | "other_debt"
   | "asset"
   | "liability";
+
+export type FlagColor = "red" | "orange" | "yellow" | "green" | "blue" | "purple";
+
+export const FLAG_COLORS: readonly FlagColor[] = [
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "blue",
+  "purple",
+];
+
+export const DEFAULT_FLAG_LABELS: Record<FlagColor, string> = {
+  red: "Red",
+  orange: "Orange",
+  yellow: "Yellow",
+  green: "Green",
+  blue: "Blue",
+  purple: "Purple",
+};
 
 export const ACCOUNT_TYPE_META: Record<
   AccountType,
@@ -74,8 +95,31 @@ export interface TargetDTO {
   cadence: TargetCadence;
   behavior: TargetBehavior;
   targetAmountMilliunits: string;
+  dayOfWeek: number | null;
   dayOfMonth: number | null;
   isLastDayOfMonth: boolean;
+  dueDate: string | null;
+  repeatEveryN: number | null;
+  repeatUnit: "month" | "year" | null;
+}
+
+export type AutoAssignStrategy =
+  | "underfunded"
+  | "assigned_last_month"
+  | "spent_last_month"
+  | "average_assigned"
+  | "average_spent"
+  | "reset_available"
+  | "reset_assigned";
+
+export interface CategoryAutoAssignMetricsDTO {
+  underfunded: string;
+  assignedLastMonth: string;
+  spentLastMonth: string;
+  averageAssigned: string;
+  averageSpent: string;
+  resetAvailableDelta: string;
+  resetAssignedDelta: string;
 }
 
 export interface CategoryBudgetRowDTO {
@@ -95,6 +139,8 @@ export interface CategoryBudgetRowDTO {
   available: string;
   cashOverspent: string;
   creditOverspent: string;
+  targetSnoozed: boolean;
+  scheduledOutflows: string;
   target: TargetDTO | null;
   targetEval: {
     hasTarget: boolean;
@@ -103,9 +149,13 @@ export interface CategoryBudgetRowDTO {
     assignedSoFar: string;
     toGo: string;
     underfunded: string;
+    scheduledNeed: string;
     progressPct: number;
     spentMilliunits: string;
+    isEventually?: boolean;
+    occurrencesInMonth?: number;
   };
+  autoAssign: CategoryAutoAssignMetricsDTO;
 }
 
 export interface CategoryGroupBudgetDTO {
@@ -119,6 +169,14 @@ export interface CategoryGroupBudgetDTO {
   activity: string;
   available: string;
   categories: CategoryBudgetRowDTO[];
+}
+
+export interface FocusedViewDTO {
+  id: string;
+  name: string;
+  icon: string | null;
+  sortOrder: number;
+  categoryIds: string[];
 }
 
 export interface BudgetMonthViewDTO {
@@ -141,8 +199,34 @@ export interface BudgetMonthViewDTO {
     activityInMonth: string;
     availableInMonth: string;
   };
+  costToBeMe: {
+    targetsThisMonth: string;
+    targetsNextMonth: string;
+    expectedMonthlyIncome: string;
+  };
   groups: CategoryGroupBudgetDTO[];
+  hiddenCategories: {
+    assigned: string;
+    activity: string;
+    available: string;
+    categories: CategoryBudgetRowDTO[];
+  };
+  focusedViews: FocusedViewDTO[];
   futureAssignedByMonth: Array<{ monthKey: string; assigned: string }>;
+}
+
+export interface MoneyMoveLogDTO {
+  id: string;
+  timestamp: string;
+  monthKey: string;
+  moveType: "assigned" | "removed" | "moved" | "auto_assigned";
+  method: string | null;
+  sourceCategoryId: string | null;
+  sourceCategoryName: string;
+  targetCategoryId: string | null;
+  targetCategoryName: string;
+  amountMilliunits: string;
+  batchId: string | null;
 }
 
 export interface SubTransactionDTO {
@@ -172,10 +256,26 @@ export interface TransactionRowDTO {
   amountMilliunits: string;
   cleared: "uncleared" | "cleared" | "reconciled";
   approved: boolean;
-  flagColor: "red" | "orange" | "yellow" | "green" | "blue" | "purple" | null;
+  flagColor: FlagColor | null;
   isSplit: boolean;
+  matchedTransactionId: string | null;
   runningBalance?: string;
   subTransactions: SubTransactionDTO[];
+}
+
+export interface ScheduledTransactionDTO {
+  id: string;
+  accountId: string;
+  accountName: string;
+  nextOccurrenceDate: string;
+  frequency: ScheduledFrequency;
+  payeeId: string | null;
+  payeeName: string | null;
+  categoryId: string | null;
+  categoryName: string | null;
+  memo: string;
+  amountMilliunits: string;
+  flagColor: FlagColor | null;
 }
 
 export interface PayeeOptionDTO {
@@ -184,6 +284,24 @@ export interface PayeeOptionDTO {
   isTransferPayee: boolean;
   transferAccountId: string | null;
   autoCategoryId: string | null;
+}
+
+export interface PayeeRenamingRuleDTO {
+  id: string;
+  payeeId: string;
+  matchType: "equals" | "contains" | "starts_with" | "ends_with";
+  matchValue: string;
+}
+
+export interface PayeeDetailDTO {
+  id: string;
+  name: string;
+  isTransferPayee: boolean;
+  transferAccountId: string | null;
+  autoCategoryId: string | null;
+  includeInList: boolean;
+  transactionCount: number;
+  rules: PayeeRenamingRuleDTO[];
 }
 
 export interface CategoryOptionDTO {

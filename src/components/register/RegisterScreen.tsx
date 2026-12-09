@@ -1,24 +1,36 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Popover from "@radix-ui/react-popover";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
   ArrowUp,
+  CalendarClock,
   Check,
+  ChevronDown,
+  ChevronRight,
+  FileUp,
   Filter,
+  Flag,
+  Link2,
   Lock,
   Pencil,
+  Play,
   Plus,
+  Redo2,
   Search,
   Star,
   Trash2,
+  Undo2,
 } from "lucide-react";
 import {
   ACCOUNT_TYPE_META,
+  FLAG_COLORS,
   type CategoryOptionDTO,
   type PayeeOptionDTO,
+  type ScheduledTransactionDTO,
   type TransactionRowDTO,
 } from "@/lib/types";
 import { usePlan } from "@/components/shell/PlanProvider";
@@ -28,14 +40,18 @@ import {
   formatDate,
   formatMoney,
   formatRelativeDaysAgo,
+  todayIsoDate,
 } from "@/domain/formatting";
 import { absBigInt } from "@/domain/milliunits";
+import { SCHEDULED_FREQUENCY_LABELS } from "@/domain/scheduled-dates";
 import { apiFetch, ApiError } from "@/lib/client-api";
 import {
   TransactionFormRow,
   type TransactionDraftPayload,
 } from "./TransactionFormRow";
 import { ReconcileModal } from "./ReconcileModal";
+import { FileImportModal } from "./FileImportModal";
+import { FLAG_COLOR_STYLES } from "@/components/shell/EditFlagsModal";
 
 type DatePreset =
   | "all"
@@ -84,7 +100,13 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   const {
     plan,
     accounts,
+    flagLabels,
     dataVersion,
+    canUndo,
+    canRedo,
+    undoBusy,
+    undo,
+    redo,
     refreshAccounts,
     bumpDataVersion,
     openEditAccount,
@@ -97,6 +119,8 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   const isAllAccounts = !accountId;
 
   const [transactions, setTransactions] = useState<TransactionRowDTO[]>([]);
+  const [scheduled, setScheduled] = useState<ScheduledTransactionDTO[]>([]);
+  const [scheduledOpen, setScheduledOpen] = useState(true);
   const [clearedBalance, setClearedBalance] = useState("0");
   const [unclearedBalance, setUnclearedBalance] = useState("0");
   const [workingBalance, setWorkingBalance] = useState("0");
@@ -104,20 +128,25 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   const [categories, setCategories] = useState<CategoryOptionDTO[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Filters & View Options (FR-068, FR-069, FR-070)
+  // Filters & View Options
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [showReconciled, setShowReconciled] = useState(true);
   const [showRunningBalance, setShowRunningBalance] = useState(true);
+  const [showFlags, setShowFlags] = useState(true);
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortColumn>("date");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
 
-  // Interactive states
+  // Selection & Interactive states
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [lastCheckedIndex, setLastCheckedIndex] = useState<number | null>(null);
   const [addingTx, setAddingTx] = useState(false);
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
   const [reconcileOpen, setReconcileOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [flagChordArmed, setFlagChordArmed] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -141,7 +170,14 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         if (range.endDate) params.set("endDate", range.endDate);
       }
 
-      const [txRes, payeeRes, catRes] = await Promise.all([
+      const schedParams = new URLSearchParams();
+      if (accountId) schedParams.set("accountId", accountId);
+      schedParams.set("autoPost", "true");
+
+      const [schedRes, txRes, payeeRes, catRes] = await Promise.all([
+        apiFetch<{ scheduled: ScheduledTransactionDTO[] }>(
+          `/api/plans/${plan.id}/scheduled?${schedParams.toString()}`,
+        ),
         apiFetch<{
           transactions: TransactionRowDTO[];
           clearedBalance: string;
@@ -154,6 +190,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         ),
       ]);
 
+      setScheduled(schedRes.scheduled);
       setTransactions(txRes.transactions);
       setClearedBalance(txRes.clearedBalance);
       setUnclearedBalance(txRes.unclearedBalance);
@@ -179,7 +216,45 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     fetchData();
   }, [fetchData, dataVersion]);
 
-  // Register keyboard shortcuts: Shift+N (Add), Shift+E (Reconcile), Cmd/Ctrl+Shift+F (Search)
+  const runBulkAction = useCallback(
+    async (
+      payload: Record<string, unknown>,
+      confirmReconciled = false,
+    ) => {
+      try {
+        await apiFetch(`/api/plans/${plan.id}/transactions/bulk`, {
+          method: "POST",
+          body: JSON.stringify({
+            ...payload,
+            ...(confirmReconciled ? { confirmReconciledEdit: true } : {}),
+          }),
+        });
+        setSelectedIds([]);
+        await Promise.all([fetchData(), refreshAccounts()]);
+        bumpDataVersion();
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.code === "RECONCILED_CONFIRM_REQUIRED"
+        ) {
+          if (
+            window.confirm(
+              "Selection includes reconciled transactions. Proceed anyway?",
+            )
+          ) {
+            await runBulkAction(payload, true);
+          }
+          return;
+        }
+        if (err instanceof ApiError) {
+          window.alert(err.message);
+        }
+      }
+    },
+    [plan.id, fetchData, refreshAccounts, bumpDataVersion],
+  );
+
+  // Full Register Keyboard Shortcuts (FR-017, FR-067)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f") {
@@ -187,27 +262,161 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         searchInputRef.current?.focus();
         return;
       }
+
       const target = e.target as HTMLElement | null;
       if (
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT")
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
       ) {
+        return;
+      }
+
+      // Flag chord: Shift+F then 0-6
+      if (flagChordArmed) {
+        setFlagChordArmed(false);
+        const idx = Number(e.key);
+        if (!Number.isNaN(idx) && idx >= 0 && idx <= 6 && selectedIds.length > 0) {
+          e.preventDefault();
+          const color = idx === 0 ? null : (FLAG_COLORS[idx - 1] ?? null);
+          void runBulkAction({
+            action: "set_flag",
+            transactionIds: selectedIds,
+            flagColor: color,
+          });
+          return;
+        }
+      }
+
+      if (e.key === "Escape") {
+        setSelectedIds([]);
+        setAddingTx(false);
+        setEditingTxId(null);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setSelectedIds(transactions.map((t) => t.id));
         return;
       }
       if (e.shiftKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         setEditingTxId(null);
         setAddingTx(true);
-      } else if (e.shiftKey && e.key.toLowerCase() === "e" && currentAccount) {
+        return;
+      }
+      if (e.shiftKey && e.key.toLowerCase() === "e" && currentAccount) {
         e.preventDefault();
         setReconcileOpen(true);
+        return;
+      }
+      if (e.shiftKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        void runBulkAction({ action: "approve_all", accountId });
+        return;
+      }
+      if (selectedIds.length === 0) return;
+
+      if (e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setFlagChordArmed(true);
+        return;
+      }
+      if (!e.shiftKey && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        void runBulkAction({ action: "approve", transactionIds: selectedIds });
+      } else if (e.shiftKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        void runBulkAction({ action: "reject", transactionIds: selectedIds });
+      } else if (!e.shiftKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        void runBulkAction({
+          action: "toggle_cleared",
+          transactionIds: selectedIds,
+        });
+      } else if (e.shiftKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        void runBulkAction({ action: "duplicate", transactionIds: selectedIds });
+      } else if (!e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        void runBulkAction({ action: "match", transactionIds: selectedIds });
+      } else if (e.shiftKey && e.key.toLowerCase() === "u") {
+        e.preventDefault();
+        void runBulkAction({ action: "unmatch", transactionIds: selectedIds });
+      } else if (!e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const input = window.prompt(
+          "Categorize selected transactions (enter exact category name, or leave blank to clear):",
+        );
+        if (input !== null) {
+          const trimmed = input.trim().toLowerCase();
+          if (!trimmed) {
+            void runBulkAction({
+              action: "categorize",
+              transactionIds: selectedIds,
+              categoryId: null,
+            });
+          } else {
+            const match = categories.find(
+              (c) => c.name.toLowerCase() === trimmed,
+            );
+            if (match) {
+              void runBulkAction({
+                action: "categorize",
+                transactionIds: selectedIds,
+                categoryId: match.id,
+              });
+            } else {
+              window.alert(`Category "${input}" not found.`);
+            }
+          }
+        }
+      } else if (e.shiftKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        const firstTx = transactions.find((t) => t.id === selectedIds[0]);
+        if (firstTx) {
+          void apiFetch(`/api/plans/${plan.id}/scheduled`, {
+            method: "POST",
+            body: JSON.stringify({
+              accountId: firstTx.accountId,
+              nextOccurrenceDate: firstTx.date,
+              frequency: "monthly",
+              payeeId: firstTx.payeeId,
+              payeeName: firstTx.payeeName,
+              categoryId: firstTx.categoryId,
+              memo: firstTx.memo,
+              amountMilliunits: firstTx.amountMilliunits,
+              flagColor: firstTx.flagColor,
+            }),
+          }).then(() => {
+            setSelectedIds([]);
+            void fetchData();
+            bumpDataVersion();
+          });
+        }
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        if (window.confirm(`Delete ${selectedIds.length} transaction(s)?`)) {
+          void runBulkAction({ action: "delete", transactionIds: selectedIds });
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [currentAccount]);
+  }, [
+    currentAccount,
+    accountId,
+    selectedIds,
+    transactions,
+    categories,
+    plan.id,
+    flagChordArmed,
+    runBulkAction,
+    fetchData,
+    bumpDataVersion,
+  ]);
 
   const rowVirtualizer = useVirtualizer({
     count: transactions.length,
@@ -215,7 +424,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     estimateSize: (index) => {
       const tx = transactions[index];
       if (!tx) return 44;
-      if (tx.id === editingTxId) return 210;
+      if (tx.id === editingTxId) return 220;
       if (tx.isSplit && tx.subTransactions.length > 0) {
         return 44 + tx.subTransactions.length * 26;
       }
@@ -237,10 +446,30 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     payload: TransactionDraftPayload,
     addAnother: boolean,
   ) => {
-    await apiFetch(`/api/plans/${plan.id}/transactions`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    const isScheduled =
+      payload.frequency !== "never" || payload.date > todayIsoDate();
+
+    if (isScheduled) {
+      await apiFetch(`/api/plans/${plan.id}/scheduled`, {
+        method: "POST",
+        body: JSON.stringify({
+          accountId: payload.accountId,
+          nextOccurrenceDate: payload.date,
+          frequency: payload.frequency,
+          payeeId: payload.payeeId,
+          payeeName: payload.payeeName,
+          categoryId: payload.categoryId,
+          memo: payload.memo,
+          amountMilliunits: payload.amountMilliunits,
+          flagColor: payload.flagColor,
+        }),
+      });
+    } else {
+      await apiFetch(`/api/plans/${plan.id}/transactions`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
     if (!addAnother) setAddingTx(false);
     await Promise.all([fetchData(), refreshAccounts()]);
     bumpDataVersion();
@@ -269,7 +498,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       ) {
         if (
           window.confirm(
-            "This transaction is already Reconciled. Editing it may affect your reconciled balance. Save changes anyway?",
+            "This transaction is already Reconciled. Save changes anyway?",
           )
         ) {
           await handleUpdateTx(txId, payload, true);
@@ -324,7 +553,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       ) {
         if (
           window.confirm(
-            "This transaction is Reconciled. Deleting it will change your reconciled balance. Delete anyway?",
+            "This transaction is Reconciled. Delete it anyway?",
           )
         ) {
           await apiFetch(
@@ -338,6 +567,23 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     }
   };
 
+  const handleEnterScheduledNow = async (schedId: string) => {
+    await apiFetch(`/api/plans/${plan.id}/scheduled/${schedId}`, {
+      method: "POST",
+    });
+    await Promise.all([fetchData(), refreshAccounts()]);
+    bumpDataVersion();
+  };
+
+  const handleDeleteScheduled = async (schedId: string) => {
+    if (!window.confirm("Delete this scheduled transaction?")) return;
+    await apiFetch(`/api/plans/${plan.id}/scheduled/${schedId}`, {
+      method: "DELETE",
+    });
+    await fetchData();
+    bumpDataVersion();
+  };
+
   const handleToggleStar = async () => {
     if (!currentAccount) return;
     await apiFetch(`/api/plans/${plan.id}/accounts/${currentAccount.id}`, {
@@ -347,9 +593,28 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     await refreshAccounts();
   };
 
+  const handleCheckRow = (idx: number, txId: string, shiftKey: boolean) => {
+    if (shiftKey && lastCheckedIndex !== null) {
+      const start = Math.min(lastCheckedIndex, idx);
+      const end = Math.max(lastCheckedIndex, idx);
+      const rangeIds = transactions.slice(start, end + 1).map((t) => t.id);
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
+    } else {
+      setSelectedIds((prev) =>
+        prev.includes(txId)
+          ? prev.filter((id) => id !== txId)
+          : [...prev, txId],
+      );
+    }
+    setLastCheckedIndex(idx);
+  };
+
   const openAccounts = accounts.filter((a) => !a.closed);
   const defaultNewAccountId =
     accountId ?? openAccounts[0]?.id ?? accounts[0]?.id ?? "";
+  const unapprovedCount = transactions.filter((t) => !t.approved).length;
+  const allChecked =
+    transactions.length > 0 && selectedIds.length === transactions.length;
 
   const SortIcon = ({ col }: { col: SortColumn }) => {
     if (sortBy !== col) return null;
@@ -360,15 +625,16 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     );
   };
 
-  const gridTemplate = isAllAccounts
-    ? "grid-cols-[120px_100px_minmax(140px,1fr)_minmax(140px,1fr)_minmax(120px,1fr)_105px_105px_72px]"
+  const flagCol = showFlags ? "32px " : "";
+  const gridTemplateColumns = isAllAccounts
+    ? `28px ${flagCol}115px 96px minmax(130px, 1fr) minmax(130px, 1fr) minmax(110px, 1fr) 100px 100px 76px`
     : showRunningBalance
-      ? "grid-cols-[100px_minmax(150px,1fr)_minmax(150px,1fr)_minmax(120px,1fr)_105px_105px_110px_72px]"
-      : "grid-cols-[100px_minmax(150px,1fr)_minmax(150px,1fr)_minmax(140px,1fr)_110px_110px_72px]";
+      ? `28px ${flagCol}96px minmax(140px, 1fr) minmax(140px, 1fr) minmax(110px, 1fr) 100px 100px 105px 76px`
+      : `28px ${flagCol}96px minmax(140px, 1fr) minmax(140px, 1fr) minmax(130px, 1fr) 105px 105px 76px`;
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
-      {/* Account Header (FR-052) */}
+      {/* Account Header */}
       <header className="border-b border-slate-200 bg-white px-5 py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -408,35 +674,54 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
             )}
           </div>
 
-          {currentAccount && (
-            <div className="flex items-center gap-3">
-              <span className="text-xs text-slate-500">
-                {formatRelativeDaysAgo(currentAccount.lastReconciledAt)}
-              </span>
+          <div className="flex items-center gap-3">
+            {unapprovedCount > 0 && (
               <button
                 type="button"
-                onClick={() => setReconcileOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-50"
+                onClick={() =>
+                  runBulkAction({ action: "approve_all", accountId })
+                }
+                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
               >
-                <Lock className="h-3.5 w-3.5 text-teal-600" />
-                Reconcile
+                Approve All ({unapprovedCount})
               </button>
-            </div>
-          )}
+            )}
+            {currentAccount && (
+              <>
+                <span className="text-xs text-slate-500">
+                  {formatRelativeDaysAgo(currentAccount.lastReconciledAt)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReconcileOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-50"
+                >
+                  <Lock className="h-3.5 w-3.5 text-teal-600" />
+                  Reconcile
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Balance Equation Bar */}
         <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs">
           <div>
             <span className="text-slate-500">Cleared Balance: </span>
-            <span className="font-bold tabular-nums text-slate-900">
+            <span
+              data-money="true"
+              className="font-bold tabular-nums text-slate-900"
+            >
               {formatMoney(BigInt(clearedBalance), plan)}
             </span>
           </div>
           <span className="text-slate-300">+</span>
           <div>
             <span className="text-slate-500">Uncleared Balance: </span>
-            <span className="font-bold tabular-nums text-slate-900">
+            <span
+              data-money="true"
+              className="font-bold tabular-nums text-slate-900"
+            >
               {formatMoney(BigInt(unclearedBalance), plan)}
             </span>
           </div>
@@ -444,6 +729,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           <div>
             <span className="text-slate-500">Working Balance: </span>
             <span
+              data-money="true"
               className={`font-extrabold tabular-nums ${
                 BigInt(workingBalance) < 0n
                   ? "text-rose-700"
@@ -458,7 +744,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
 
       {/* Register Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {accounts.length === 0 ? (
             <button
               type="button"
@@ -469,20 +755,304 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
               Add Your First Account
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setEditingTxId(null);
-                setAddingTx(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-teal-700"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Transaction
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingTxId(null);
+                  setAddingTx(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-teal-700"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Transaction
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                <FileUp className="h-3.5 w-3.5 text-slate-500" />
+                File Import
+              </button>
+            </>
           )}
 
-          {/* View Options Popover (FR-068) */}
+          {/* Undo / Redo */}
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white">
+            <button
+              type="button"
+              disabled={!canUndo || undoBusy}
+              onClick={undo}
+              title="Undo (⌘Z)"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <span className="h-4 w-px bg-slate-200" />
+            <button
+              type="button"
+              disabled={!canRedo || undoBusy}
+              onClick={redo}
+              title="Redo (⌘⇧Z)"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Bulk Edit Dropdown (FR-067) */}
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                disabled={selectedIds.length === 0}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              >
+                Edit{selectedIds.length > 0 ? ` (${selectedIds.length})` : ""}
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                sideOffset={6}
+                align="start"
+                className="z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 text-xs text-slate-900 shadow-xl"
+              >
+                <DropdownMenu.Item
+                  onSelect={() =>
+                    runBulkAction({
+                      action: "approve",
+                      transactionIds: selectedIds,
+                    })
+                  }
+                  className="flex cursor-pointer justify-between rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                >
+                  <span>Approve</span>
+                  <span className="font-mono text-slate-400">A</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={() =>
+                    runBulkAction({
+                      action: "reject",
+                      transactionIds: selectedIds,
+                    })
+                  }
+                  className="flex cursor-pointer justify-between rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                >
+                  <span>Reject Unapproved</span>
+                  <span className="font-mono text-slate-400">⇧R</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={() =>
+                    runBulkAction({
+                      action: "toggle_cleared",
+                      transactionIds: selectedIds,
+                    })
+                  }
+                  className="flex cursor-pointer justify-between rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                >
+                  <span>Toggle Cleared</span>
+                  <span className="font-mono text-slate-400">C</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={() =>
+                    runBulkAction({
+                      action: "duplicate",
+                      transactionIds: selectedIds,
+                    })
+                  }
+                  className="flex cursor-pointer justify-between rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                >
+                  <span>Duplicate</span>
+                  <span className="font-mono text-slate-400">⇧D</span>
+                </DropdownMenu.Item>
+                {selectedIds.length === 2 && (
+                  <DropdownMenu.Item
+                    onSelect={() =>
+                      runBulkAction({
+                        action: "match",
+                        transactionIds: selectedIds,
+                      })
+                    }
+                    className="flex cursor-pointer justify-between rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                  >
+                    <span>Match Selected (2)</span>
+                    <span className="font-mono text-slate-400">M</span>
+                  </DropdownMenu.Item>
+                )}
+                <DropdownMenu.Item
+                  onSelect={() =>
+                    runBulkAction({
+                      action: "unmatch",
+                      transactionIds: selectedIds,
+                    })
+                  }
+                  className="flex cursor-pointer justify-between rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                >
+                  <span>Unmatch</span>
+                  <span className="font-mono text-slate-400">⇧U</span>
+                </DropdownMenu.Item>
+
+                <DropdownMenu.Separator className="my-1 h-px bg-slate-200" />
+                <DropdownMenu.Sub>
+                  <DropdownMenu.SubTrigger className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100">
+                    <span>Categorize</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-slate-400">
+                      K <ChevronRight className="h-3 w-3" />
+                    </span>
+                  </DropdownMenu.SubTrigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.SubContent className="z-50 max-h-64 w-56 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 text-xs text-slate-900 shadow-xl">
+                      <DropdownMenu.Item
+                        onSelect={() =>
+                          runBulkAction({
+                            action: "categorize",
+                            transactionIds: selectedIds,
+                            categoryId: null,
+                          })
+                        }
+                        className="cursor-pointer rounded-lg px-2.5 py-1.5 italic text-slate-500 outline-none hover:bg-slate-100"
+                      >
+                        Uncategorized (Clear)
+                      </DropdownMenu.Item>
+                      {categories.map((cat) => (
+                        <DropdownMenu.Item
+                          key={cat.id}
+                          onSelect={() =>
+                            runBulkAction({
+                              action: "categorize",
+                              transactionIds: selectedIds,
+                              categoryId: cat.id,
+                            })
+                          }
+                          className="cursor-pointer truncate rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                        >
+                          {cat.groupName ? `${cat.groupName}: ` : ""}
+                          {cat.name}
+                        </DropdownMenu.Item>
+                      ))}
+                    </DropdownMenu.SubContent>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Sub>
+
+                <DropdownMenu.Sub>
+                  <DropdownMenu.SubTrigger className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100">
+                    <span>Move to Account</span>
+                    <ChevronRight className="h-3 w-3 text-slate-400" />
+                  </DropdownMenu.SubTrigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.SubContent className="z-50 max-h-60 w-52 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 text-xs text-slate-900 shadow-xl">
+                      {openAccounts.map((acc) => (
+                        <DropdownMenu.Item
+                          key={acc.id}
+                          onSelect={() =>
+                            runBulkAction({
+                              action: "move_account",
+                              transactionIds: selectedIds,
+                              targetAccountId: acc.id,
+                            })
+                          }
+                          className="cursor-pointer truncate rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                        >
+                          {acc.name}
+                        </DropdownMenu.Item>
+                      ))}
+                    </DropdownMenu.SubContent>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Sub>
+
+                <DropdownMenu.Item
+                  onSelect={() => {
+                    const firstTx = transactions.find(
+                      (t) => t.id === selectedIds[0],
+                    );
+                    if (!firstTx) return;
+                    void apiFetch(`/api/plans/${plan.id}/scheduled`, {
+                      method: "POST",
+                      body: JSON.stringify({
+                        accountId: firstTx.accountId,
+                        nextOccurrenceDate: firstTx.date,
+                        frequency: "monthly",
+                        payeeId: firstTx.payeeId,
+                        payeeName: firstTx.payeeName,
+                        categoryId: firstTx.categoryId,
+                        memo: firstTx.memo,
+                        amountMilliunits: firstTx.amountMilliunits,
+                        flagColor: firstTx.flagColor,
+                      }),
+                    }).then(() => {
+                      setSelectedIds([]);
+                      void fetchData();
+                      bumpDataVersion();
+                    });
+                  }}
+                  className="flex cursor-pointer justify-between rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                >
+                  <span>Make Repeating (Monthly)</span>
+                  <span className="font-mono text-slate-400">⇧T</span>
+                </DropdownMenu.Item>
+
+                <DropdownMenu.Separator className="my-1 h-px bg-slate-200" />
+                <div className="px-2.5 py-1 text-[10px] font-bold uppercase text-slate-400">
+                  Set Flag
+                </div>
+                <div className="flex items-center gap-1 px-2 py-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      runBulkAction({
+                        action: "set_flag",
+                        transactionIds: selectedIds,
+                        flagColor: null,
+                      })
+                    }
+                    className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-500 hover:bg-slate-100"
+                  >
+                    None
+                  </button>
+                  {FLAG_COLORS.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      title={flagLabels[color]}
+                      onClick={() =>
+                        runBulkAction({
+                          action: "set_flag",
+                          transactionIds: selectedIds,
+                          flagColor: color,
+                        })
+                      }
+                      className={`h-5 w-5 rounded-full ${FLAG_COLOR_STYLES[color].dot} hover:scale-110`}
+                    />
+                  ))}
+                </div>
+
+                <DropdownMenu.Separator className="my-1 h-px bg-slate-200" />
+                <DropdownMenu.Item
+                  onSelect={() => {
+                    if (
+                      window.confirm(
+                        `Delete ${selectedIds.length} transaction(s)?`,
+                      )
+                    ) {
+                      void runBulkAction({
+                        action: "delete",
+                        transactionIds: selectedIds,
+                      });
+                    }
+                  }}
+                  className="flex cursor-pointer justify-between rounded-lg px-2.5 py-1.5 text-red-600 outline-none hover:bg-red-50"
+                >
+                  <span>Delete Selected</span>
+                  <span className="font-mono">Del</span>
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+
+          {/* View Options Popover */}
           <Popover.Root>
             <Popover.Trigger asChild>
               <button
@@ -580,13 +1150,21 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                       Show Running Balance
                     </label>
                   )}
+                  <label className="flex cursor-pointer items-center gap-2 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={showFlags}
+                      onChange={(e) => setShowFlags(e.target.checked)}
+                    />
+                    Show Flags
+                  </label>
                 </div>
               </Popover.Content>
             </Popover.Portal>
           </Popover.Root>
         </div>
 
-        {/* Search Input (FR-069) */}
+        {/* Search Input */}
         <div className="relative w-64">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
@@ -609,15 +1187,118 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           showAccountColumn={isAllAccounts}
           payees={payees}
           categories={categories}
+          flagLabels={flagLabels}
           onSave={handleCreateTx}
           onCancel={() => setAddingTx(false)}
         />
       )}
 
-      {/* Table Header (Sortable per FR-070) */}
+      {/* Collapsible Scheduled Transactions Drawer (FR-063) */}
+      {scheduled.length > 0 && (
+        <div className="border-b border-slate-200 bg-blue-50/40">
+          <button
+            type="button"
+            onClick={() => setScheduledOpen((v) => !v)}
+            className="flex w-full items-center justify-between px-4 py-2 text-xs font-bold text-blue-900 hover:bg-blue-50"
+          >
+            <span className="flex items-center gap-1.5">
+              {scheduledOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+              <CalendarClock className="h-3.5 w-3.5 text-blue-600" />
+              Scheduled Transactions ({scheduled.length})
+            </span>
+          </button>
+
+          {scheduledOpen && (
+            <div className="divide-y divide-blue-100 border-t border-blue-100">
+              {scheduled.map((s) => {
+                const amt = BigInt(s.amountMilliunits);
+                return (
+                  <div
+                    key={s.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-6 py-2 text-xs text-slate-700"
+                  >
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-semibold tabular-nums text-blue-800">
+                        {formatDate(s.nextOccurrenceDate, plan.dateFormat)}
+                      </span>
+                      <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
+                        {SCHEDULED_FREQUENCY_LABELS[s.frequency]}
+                      </span>
+                      {isAllAccounts && (
+                        <span className="font-medium text-slate-600">
+                          {s.accountName}
+                        </span>
+                      )}
+                      <span className="font-semibold text-slate-900">
+                        {s.payeeName || "—"}
+                      </span>
+                      <span className="text-slate-600">
+                        {s.categoryName || "Uncategorized"}
+                      </span>
+                      {s.memo && (
+                        <span className="text-slate-400">• {s.memo}</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <span
+                        data-money="true"
+                        className={`font-bold tabular-nums ${
+                          amt >= 0n ? "text-emerald-700" : "text-slate-900"
+                        }`}
+                      >
+                        {formatMoney(amt, plan)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleEnterScheduledNow(s.id)}
+                        title="Enter Now (E)"
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
+                      >
+                        <Play className="h-3 w-3" />
+                        Enter Now
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteScheduled(s.id)}
+                        className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Table Header */}
       <div
-        className={`grid ${gridTemplate} items-center border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500`}
+        style={{ gridTemplateColumns }}
+        className="grid items-center border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500"
       >
+        <div>
+          <input
+            type="checkbox"
+            checked={allChecked}
+            aria-label="Select all transactions"
+            onChange={() =>
+              setSelectedIds(allChecked ? [] : transactions.map((t) => t.id))
+            }
+            className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
+          />
+        </div>
+        {showFlags && (
+          <div className="flex justify-center">
+            <Flag className="h-3 w-3 text-slate-400" />
+          </div>
+        )}
         {isAllAccounts && (
           <button
             type="button"
@@ -681,7 +1362,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         </button>
       </div>
 
-      {/* Virtualized Transaction List (NFR-005) */}
+      {/* Virtualized Transaction List */}
       <div ref={scrollContainerRef} className="flex-1 overflow-y-auto">
         {loading && transactions.length === 0 ? (
           <div className="py-12 text-center text-sm text-slate-400">
@@ -690,7 +1371,8 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         ) : transactions.length === 0 ? (
           <div className="py-16 text-center text-sm text-slate-500">
             No transactions match your current filter. Click{" "}
-            <strong>Add Transaction</strong> to record one.
+            <strong>Add Transaction</strong> or <strong>File Import</strong> to
+            add entries.
           </div>
         ) : (
           <div
@@ -703,6 +1385,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
             {rowVirtualizer.getVirtualItems().map((vRow) => {
               const tx = transactions[vRow.index]!;
               const isEditing = tx.id === editingTxId;
+              const isSelected = selectedIds.includes(tx.id);
               const amt = BigInt(tx.amountMilliunits);
               const outflowAmt = amt < 0n ? absBigInt(amt) : null;
               const inflowAmt = amt > 0n ? amt : null;
@@ -728,19 +1411,109 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                       showAccountColumn={isAllAccounts}
                       payees={payees}
                       categories={categories}
+                      flagLabels={flagLabels}
                       initialTx={tx}
                       onSave={(payload) => handleUpdateTx(tx.id, payload)}
                       onCancel={() => setEditingTxId(null)}
                     />
                   ) : (
-                    <div className="border-b border-slate-100 hover:bg-slate-50/90">
+                    <div
+                      className={`border-b border-slate-100 ${
+                        isSelected
+                          ? "bg-teal-50/70"
+                          : !tx.approved
+                            ? "bg-blue-50/30 hover:bg-blue-50/60"
+                            : "hover:bg-slate-50/90"
+                      }`}
+                    >
                       <div
+                        style={{ gridTemplateColumns }}
                         onClick={() => {
                           setAddingTx(false);
                           setEditingTxId(tx.id);
                         }}
-                        className={`group grid ${gridTemplate} cursor-pointer items-center px-4 py-2.5 text-xs`}
+                        className="group grid cursor-pointer items-center px-4 py-2.5 text-xs"
                       >
+                        <div onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCheckRow(vRow.index, tx.id, e.shiftKey);
+                            }}
+                            onChange={() => {}}
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
+                          />
+                        </div>
+
+                        {showFlags && (
+                          <div
+                            className="flex justify-center"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <DropdownMenu.Root>
+                              <DropdownMenu.Trigger asChild>
+                                <button
+                                  type="button"
+                                  title={
+                                    tx.flagColor
+                                      ? flagLabels[tx.flagColor]
+                                      : "Set flag"
+                                  }
+                                  className="rounded p-1 hover:bg-slate-100"
+                                >
+                                  <Flag
+                                    className={`h-3.5 w-3.5 ${
+                                      tx.flagColor
+                                        ? `${FLAG_COLOR_STYLES[tx.flagColor].text} fill-current`
+                                        : "text-slate-300 opacity-0 group-hover:opacity-100"
+                                    }`}
+                                  />
+                                </button>
+                              </DropdownMenu.Trigger>
+                              <DropdownMenu.Portal>
+                                <DropdownMenu.Content
+                                  sideOffset={4}
+                                  align="start"
+                                  className="z-50 w-40 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-xl"
+                                >
+                                  <DropdownMenu.Item
+                                    onSelect={() =>
+                                      runBulkAction({
+                                        action: "set_flag",
+                                        transactionIds: [tx.id],
+                                        flagColor: null,
+                                      })
+                                    }
+                                    className="cursor-pointer rounded-lg px-2.5 py-1.5 text-slate-600 outline-none hover:bg-slate-100"
+                                  >
+                                    No Flag
+                                  </DropdownMenu.Item>
+                                  {FLAG_COLORS.map((color) => (
+                                    <DropdownMenu.Item
+                                      key={color}
+                                      onSelect={() =>
+                                        runBulkAction({
+                                          action: "set_flag",
+                                          transactionIds: [tx.id],
+                                          flagColor: color,
+                                        })
+                                      }
+                                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
+                                    >
+                                      <span
+                                        className={`h-2.5 w-2.5 rounded-full ${FLAG_COLOR_STYLES[color].dot}`}
+                                      />
+                                      {flagLabels[color]}
+                                    </DropdownMenu.Item>
+                                  ))}
+                                </DropdownMenu.Content>
+                              </DropdownMenu.Portal>
+                            </DropdownMenu.Root>
+                          </div>
+                        )}
+
                         {isAllAccounts && (
                           <div className="truncate pr-2 font-medium text-slate-700">
                             {tx.accountName}
@@ -749,12 +1522,35 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                         <div className="tabular-nums text-slate-600">
                           {formatDate(tx.date, plan.dateFormat)}
                         </div>
-                        <div className="truncate pr-2 font-medium text-slate-900">
-                          {tx.payeeName || (
-                            <span className="italic text-slate-400">
-                              No payee
+                        <div className="flex min-w-0 items-center gap-1.5 pr-2">
+                          {!tx.approved && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void runBulkAction({
+                                  action: "approve",
+                                  transactionIds: [tx.id],
+                                });
+                              }}
+                              title="Click to Approve"
+                              className="shrink-0 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-blue-700"
+                            >
+                              Approve
+                            </button>
+                          )}
+                          {tx.matchedTransactionId && (
+                            <span title="Matched imported transaction">
+                              <Link2 className="h-3.5 w-3.5 shrink-0 text-blue-600" />
                             </span>
                           )}
+                          <span className="truncate font-medium text-slate-900">
+                            {tx.payeeName || (
+                              <span className="italic text-slate-400">
+                                No payee
+                              </span>
+                            )}
+                          </span>
                         </div>
                         <div className="truncate pr-2 text-slate-700">
                           {tx.categoryName ? (
@@ -774,25 +1570,35 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                         <div className="truncate pr-2 text-slate-500">
                           {tx.memo}
                         </div>
-                        <div className="text-right font-medium tabular-nums text-slate-900">
+                        <div
+                          data-money="true"
+                          className="text-right font-medium tabular-nums text-slate-900"
+                        >
                           {outflowAmt !== null
                             ? formatMoney(outflowAmt, plan)
                             : ""}
                         </div>
-                        <div className="text-right font-medium tabular-nums text-emerald-700">
+                        <div
+                          data-money="true"
+                          className="text-right font-medium tabular-nums text-emerald-700"
+                        >
                           {inflowAmt !== null
                             ? formatMoney(inflowAmt, plan)
                             : ""}
                         </div>
                         {!isAllAccounts && showRunningBalance && (
                           <div
+                            data-money="true"
                             className={`text-right tabular-nums ${
                               BigInt(tx.runningBalance ?? "0") < 0n
                                 ? "text-rose-600"
                                 : "text-slate-600"
                             }`}
                           >
-                            {formatMoney(BigInt(tx.runningBalance ?? "0"), plan)}
+                            {formatMoney(
+                              BigInt(tx.runningBalance ?? "0"),
+                              plan,
+                            )}
                           </div>
                         )}
                         <div
@@ -834,7 +1640,6 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                         </div>
                       </div>
 
-                      {/* Display Split Sub-Rows */}
                       {tx.isSplit && tx.subTransactions.length > 0 && (
                         <div className="bg-slate-50/70 pb-1.5">
                           {tx.subTransactions.map((s) => {
@@ -842,8 +1647,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                             return (
                               <div
                                 key={s.id}
-                                className={`grid ${gridTemplate} items-center px-4 py-1 text-[11px] text-slate-600`}
+                                style={{ gridTemplateColumns }}
+                                className="grid items-center px-4 py-1 text-[11px] text-slate-600"
                               >
+                                <div />
+                                {showFlags && <div />}
                                 {isAllAccounts && <div />}
                                 <div />
                                 <div className="truncate pl-4 text-slate-500">
@@ -858,12 +1666,18 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                                 <div className="truncate text-slate-500">
                                   {s.memo}
                                 </div>
-                                <div className="text-right tabular-nums">
+                                <div
+                                  data-money="true"
+                                  className="text-right tabular-nums"
+                                >
                                   {sAmt < 0n
                                     ? formatMoney(absBigInt(sAmt), plan)
                                     : ""}
                                 </div>
-                                <div className="text-right tabular-nums text-emerald-700">
+                                <div
+                                  data-money="true"
+                                  className="text-right tabular-nums text-emerald-700"
+                                >
                                   {sAmt > 0n ? formatMoney(sAmt, plan) : ""}
                                 </div>
                                 {!isAllAccounts && showRunningBalance && <div />}
@@ -882,7 +1696,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         )}
       </div>
 
-      {/* Reconcile Modal */}
+      {/* Modals */}
       {currentAccount && (
         <ReconcileModal
           open={reconcileOpen}
@@ -891,6 +1705,20 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           account={currentAccount}
           clearedBalance={BigInt(clearedBalance)}
           onReconciled={async () => {
+            await Promise.all([fetchData(), refreshAccounts()]);
+            bumpDataVersion();
+          }}
+        />
+      )}
+
+      {defaultNewAccountId && (
+        <FileImportModal
+          open={importOpen}
+          onOpenChange={setImportOpen}
+          plan={plan}
+          accounts={accounts}
+          defaultAccountId={defaultNewAccountId}
+          onImported={async () => {
             await Promise.all([fetchData(), refreshAccounts()]);
             bumpDataVersion();
           }}

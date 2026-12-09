@@ -79,15 +79,22 @@ export function IncomeVsExpenseView({
                 {data.months.map((m) => (
                   <td
                     key={m}
+                    data-money="true"
                     className="px-3 py-2 text-right tabular-nums text-slate-700"
                   >
                     {formatMoney(BigInt(row.byMonth[m] ?? "0"), plan)}
                   </td>
                 ))}
-                <td className="border-l border-slate-100 px-3 py-2 text-right tabular-nums text-slate-700">
+                <td
+                  data-money="true"
+                  className="border-l border-slate-100 px-3 py-2 text-right tabular-nums text-slate-700"
+                >
                   {formatMoney(BigInt(row.average), plan)}
                 </td>
-                <td className="px-4 py-2 text-right font-semibold tabular-nums text-emerald-700">
+                <td
+                  data-money="true"
+                  className="px-4 py-2 text-right font-semibold tabular-nums text-emerald-700"
+                >
                   {formatMoney(BigInt(row.total), plan)}
                 </td>
               </tr>
@@ -100,15 +107,22 @@ export function IncomeVsExpenseView({
             {data.months.map((m) => (
               <td
                 key={m}
+                data-money="true"
                 className="px-3 py-2.5 text-right tabular-nums text-emerald-700"
               >
                 {formatMoney(BigInt(data.totalIncome.byMonth[m] ?? "0"), plan)}
               </td>
             ))}
-            <td className="border-l border-slate-200 px-3 py-2.5 text-right tabular-nums">
+            <td
+              data-money="true"
+              className="border-l border-slate-200 px-3 py-2.5 text-right tabular-nums"
+            >
               {formatMoney(BigInt(data.totalIncome.average), plan)}
             </td>
-            <td className="px-4 py-2.5 text-right tabular-nums text-emerald-700">
+            <td
+              data-money="true"
+              className="px-4 py-2.5 text-right tabular-nums text-emerald-700"
+            >
               {formatMoney(BigInt(data.totalIncome.total), plan)}
             </td>
           </tr>
@@ -147,14 +161,24 @@ export function IncomeVsExpenseView({
                     </button>
                   </td>
                   {data.months.map((m) => (
-                    <td key={m} className="px-3 py-2 text-right tabular-nums">
+                    <td
+                      key={m}
+                      data-money="true"
+                      className="px-3 py-2 text-right tabular-nums"
+                    >
                       {formatMoney(BigInt(grp.byMonth[m] ?? "0"), plan)}
                     </td>
                   ))}
-                  <td className="border-l border-slate-200 px-3 py-2 text-right tabular-nums">
+                  <td
+                    data-money="true"
+                    className="border-l border-slate-200 px-3 py-2 text-right tabular-nums"
+                  >
                     {formatMoney(BigInt(grp.average), plan)}
                   </td>
-                  <td className="px-4 py-2 text-right tabular-nums">
+                  <td
+                    data-money="true"
+                    className="px-4 py-2 text-right tabular-nums"
+                  >
                     {formatMoney(BigInt(grp.total), plan)}
                   </td>
                 </tr>
@@ -171,15 +195,22 @@ export function IncomeVsExpenseView({
                       {data.months.map((m) => (
                         <td
                           key={m}
+                          data-money="true"
                           className="px-3 py-2 text-right tabular-nums text-slate-600"
                         >
                           {formatMoney(BigInt(cat.byMonth[m] ?? "0"), plan)}
                         </td>
                       ))}
-                      <td className="border-l border-slate-100 px-3 py-2 text-right tabular-nums text-slate-600">
+                      <td
+                        data-money="true"
+                        className="border-l border-slate-100 px-3 py-2 text-right tabular-nums text-slate-600"
+                      >
                         {formatMoney(BigInt(cat.average), plan)}
                       </td>
-                      <td className="px-4 py-2 text-right tabular-nums text-slate-800">
+                      <td
+                        data-money="true"
+                        className="px-4 py-2 text-right tabular-nums text-slate-800"
+                      >
                         {formatMoney(BigInt(cat.total), plan)}
                       </td>
                     </tr>
@@ -193,14 +224,24 @@ export function IncomeVsExpenseView({
               Total Expense
             </td>
             {data.months.map((m) => (
-              <td key={m} className="px-3 py-2.5 text-right tabular-nums">
+              <td
+                key={m}
+                data-money="true"
+                className="px-3 py-2.5 text-right tabular-nums"
+              >
                 {formatMoney(BigInt(data.totalExpense.byMonth[m] ?? "0"), plan)}
               </td>
             ))}
-            <td className="border-l border-slate-200 px-3 py-2.5 text-right tabular-nums">
+            <td
+              data-money="true"
+              className="border-l border-slate-200 px-3 py-2.5 text-right tabular-nums"
+            >
               {formatMoney(BigInt(data.totalExpense.average), plan)}
             </td>
-            <td className="px-4 py-2.5 text-right tabular-nums">
+            <td
+              data-money="true"
+              className="px-4 py-2.5 text-right tabular-nums"
+            >
               {formatMoney(BigInt(data.totalExpense.total), plan)}
             </td>
           </tr>
@@ -213,6 +254,7 @@ export function IncomeVsExpenseView({
               return (
                 <td
                   key={m}
+                  data-money="true"
                   className={`px-3 py-3 text-right tabular-nums ${
                     val >= 0n ? "text-emerald-300" : "text-rose-300"
                   }`}
@@ -221,10 +263,14 @@ export function IncomeVsExpenseView({
                 </td>
               );
             })}
-            <td className="border-l border-slate-700 px-3 py-3 text-right tabular-nums">
+            <td
+              data-money="true"
+              className="border-l border-slate-700 px-3 py-3 text-right tabular-nums"
+            >
               {formatMoney(BigInt(data.netIncome.average), plan)}
             </td>
             <td
+              data-money="true"
               className={`px-4 py-3 text-right tabular-nums ${
                 BigInt(data.netIncome.total) >= 0n
                   ? "text-emerald-300"

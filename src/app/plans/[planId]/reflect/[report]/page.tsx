@@ -6,8 +6,10 @@ import {
 
 const VALID_REPORTS = new Set<ReportType>([
   "spending-breakdown",
+  "spending-trends",
   "net-worth",
   "income-expense",
+  "age-of-money",
 ]);
 
 export default async function ReflectReportPage({

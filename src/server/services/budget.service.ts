@@ -1,4 +1,5 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import crypto from "node:crypto";
+import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
   accounts,
@@ -6,8 +7,11 @@ import {
   categories,
   categoryGroups,
   categoryMonthBudgets,
+  focusedViews,
   moneyMoveLogs,
   payees,
+  plans,
+  scheduledTransactions,
   subTransactions,
   targets,
   transactions,
@@ -18,13 +22,28 @@ import {
   type EngineSubTransaction,
   type EngineTransaction,
 } from "@/domain/budget-engine";
-import { evaluateCategoryTarget } from "@/domain/target-engine";
-import { currentMonthKey, dateToMonthKey, parseMonthKey } from "@/domain/formatting";
+import {
+  evaluateCategoryTarget,
+  type TargetBehavior,
+  type TargetCadence,
+} from "@/domain/target-engine";
+import {
+  addMonths,
+  currentMonthKey,
+  dateToMonthKey,
+  parseMonthKey,
+} from "@/domain/formatting";
+import { getOccurrencesInMonth } from "@/domain/scheduled-dates";
+import { absBigInt, maxBigInt } from "@/domain/milliunits";
 import type {
+  AutoAssignStrategy,
   BudgetMonthViewDTO,
+  CategoryAutoAssignMetricsDTO,
   CategoryBudgetRowDTO,
   CategoryGroupBudgetDTO,
   CategoryOptionDTO,
+  FocusedViewDTO,
+  MoneyMoveLogDTO,
 } from "@/lib/types";
 import { HttpError } from "@/lib/http";
 
@@ -32,10 +51,10 @@ export async function getBudgetMonthView(
   planId: string,
   monthKey: string,
 ): Promise<BudgetMonthViewDTO> {
-  // Validate YYYY-MM
   parseMonthKey(monthKey);
 
   const [
+    planRows,
     accRows,
     groupRows,
     catRows,
@@ -44,7 +63,16 @@ export async function getBudgetMonthView(
     txRows,
     subRows,
     monthNoteRows,
+    schedRows,
+    viewRows,
   ] = await Promise.all([
+    db
+      .select({
+        expectedMonthlyIncomeMilliunits: plans.expectedMonthlyIncomeMilliunits,
+      })
+      .from(plans)
+      .where(eq(plans.id, planId))
+      .limit(1),
     db.select().from(accounts).where(eq(accounts.planId, planId)),
     db
       .select()
@@ -70,6 +98,15 @@ export async function getBudgetMonthView(
         and(eq(budgetMonths.planId, planId), eq(budgetMonths.monthKey, monthKey)),
       )
       .limit(1),
+    db
+      .select()
+      .from(scheduledTransactions)
+      .where(eq(scheduledTransactions.planId, planId)),
+    db
+      .select()
+      .from(focusedViews)
+      .where(eq(focusedViews.planId, planId))
+      .orderBy(asc(focusedViews.sortOrder), asc(focusedViews.name)),
   ]);
 
   const subsByTxId = new Map<string, EngineSubTransaction[]>();
@@ -106,9 +143,110 @@ export async function getBudgetMonthView(
     viewedMonth: monthKey,
   });
 
+  // Compute next month state for Cost to Be Me next-month projection (FR-036)
+  const nextMonthKey = addMonths(monthKey, 1);
+  const nextMonthResult = computeBudgetState({
+    accounts: accRows,
+    categories: catRows,
+    transactions: engineTxs,
+    assignments: assignmentRows,
+    viewedMonth: nextMonthKey,
+  });
+
   const targetByCatId = new Map(targetRows.map((t) => [t.categoryId, t]));
 
-  // Find latest month with assignments or transactions for maxAccessibleMonth
+  // Scheduled outflows in viewedMonth and nextMonth per category (FR-047)
+  const scheduledOutflowsThisMonth = new Map<string, bigint>();
+  const scheduledOutflowsNextMonth = new Map<string, bigint>();
+  for (const s of schedRows) {
+    if (!s.categoryId || s.amountMilliunits >= 0n) continue;
+    const outflow = absBigInt(s.amountMilliunits);
+    const curOcc = getOccurrencesInMonth(
+      s.nextOccurrenceDate,
+      s.frequency,
+      monthKey,
+    );
+    if (curOcc.length > 0) {
+      scheduledOutflowsThisMonth.set(
+        s.categoryId,
+        (scheduledOutflowsThisMonth.get(s.categoryId) ?? 0n) +
+          outflow * BigInt(curOcc.length),
+      );
+    }
+    const nxtOcc = getOccurrencesInMonth(
+      s.nextOccurrenceDate,
+      s.frequency,
+      nextMonthKey,
+    );
+    if (nxtOcc.length > 0) {
+      scheduledOutflowsNextMonth.set(
+        s.categoryId,
+        (scheduledOutflowsNextMonth.get(s.categoryId) ?? 0n) +
+          outflow * BigInt(nxtOcc.length),
+      );
+    }
+  }
+
+  // Historical metrics for Auto-Assign (Last Month & 12-Month Averages, FR-039)
+  const prevMonthKey = addMonths(monthKey, -1);
+  const avgStartMonth = addMonths(monthKey, -12);
+
+  const assignedLastMonthByCat = new Map<string, bigint>();
+  const assignedHistorySumByCat = new Map<string, bigint>();
+  const assignedHistoryMonthsByCat = new Map<string, Set<string>>();
+
+  for (const a of assignmentRows) {
+    if (a.monthKey === prevMonthKey) {
+      assignedLastMonthByCat.set(
+        a.categoryId,
+        (assignedLastMonthByCat.get(a.categoryId) ?? 0n) + a.assignedMilliunits,
+      );
+    }
+    if (a.monthKey >= avgStartMonth && a.monthKey < monthKey && a.assignedMilliunits > 0n) {
+      assignedHistorySumByCat.set(
+        a.categoryId,
+        (assignedHistorySumByCat.get(a.categoryId) ?? 0n) + a.assignedMilliunits,
+      );
+      const s = assignedHistoryMonthsByCat.get(a.categoryId) ?? new Set<string>();
+      s.add(a.monthKey);
+      assignedHistoryMonthsByCat.set(a.categoryId, s);
+    }
+  }
+
+  const accById = new Map(accRows.map((a) => [a.id, a]));
+  const spentLastMonthByCat = new Map<string, bigint>();
+  const spentHistorySumByCat = new Map<string, bigint>();
+  const spentHistoryMonthsByCat = new Map<string, Set<string>>();
+
+  const trackSpendingLeaf = (mk: string, catId: string | null, amt: bigint) => {
+    if (!catId || amt >= 0n) return;
+    const spent = absBigInt(amt);
+    if (mk === prevMonthKey) {
+      spentLastMonthByCat.set(catId, (spentLastMonthByCat.get(catId) ?? 0n) + spent);
+    }
+    if (mk >= avgStartMonth && mk < monthKey) {
+      spentHistorySumByCat.set(catId, (spentHistorySumByCat.get(catId) ?? 0n) + spent);
+      const s = spentHistoryMonthsByCat.get(catId) ?? new Set<string>();
+      s.add(mk);
+      spentHistoryMonthsByCat.set(catId, s);
+    }
+  };
+
+  for (const t of txRows) {
+    const acc = accById.get(t.accountId);
+    if (!acc || (acc.accountGroup !== "cash" && acc.accountGroup !== "credit")) continue;
+    const mk = dateToMonthKey(t.date);
+    if (mk >= monthKey || mk < avgStartMonth) continue;
+    if (t.isSplit) {
+      for (const s of subsByTxId.get(t.id) ?? []) {
+        trackSpendingLeaf(mk, s.categoryId, s.amountMilliunits);
+      }
+    } else {
+      trackSpendingLeaf(mk, t.categoryId, t.amountMilliunits);
+    }
+  }
+
+  // Max accessible month calculation
   let latestActivityMonth = currentMonthKey();
   for (const a of assignmentRows) {
     if (a.assignedMilliunits !== 0n && a.monthKey > latestActivityMonth) {
@@ -120,14 +258,120 @@ export async function getBudgetMonthView(
     if (mk > latestActivityMonth) latestActivityMonth = mk;
   }
 
-  // Group visible categories into their Category Groups (exclude internal RTA group; hide empty CC Payments group)
+  // Build DTO helper for any category
+  const buildCategoryRowDTO = (cat: (typeof catRows)[number]): CategoryBudgetRowDTO => {
+    const comp = engineResult.categoriesById[cat.id] ?? {
+      categoryId: cat.id,
+      monthKey,
+      isCreditCardPayment: cat.isCreditCardPayment,
+      linkedAccountId: cat.linkedAccountId,
+      carryover: 0n,
+      assigned: 0n,
+      cashActivity: 0n,
+      creditActivity: 0n,
+      activity: 0n,
+      available: 0n,
+      cashOverspent: 0n,
+      creditOverspent: 0n,
+      targetSnoozed: false,
+    };
+    const target = targetByCatId.get(cat.id) ?? null;
+    const schedOut = scheduledOutflowsThisMonth.get(cat.id) ?? 0n;
+    const targetEval = evaluateCategoryTarget(comp, target, {
+      scheduledOutflowsMilliunits: schedOut,
+    });
+
+    const assignedLast = maxBigInt(0n, assignedLastMonthByCat.get(cat.id) ?? 0n);
+    const spentLast = maxBigInt(0n, spentLastMonthByCat.get(cat.id) ?? 0n);
+    const avgAssignedCount = BigInt(
+      Math.max(1, assignedHistoryMonthsByCat.get(cat.id)?.size ?? 0),
+    );
+    const avgAssigned =
+      (assignedHistorySumByCat.get(cat.id) ?? 0n) / avgAssignedCount;
+    const avgSpentCount = BigInt(
+      Math.max(1, spentHistoryMonthsByCat.get(cat.id)?.size ?? 0),
+    );
+    const avgSpent = (spentHistorySumByCat.get(cat.id) ?? 0n) / avgSpentCount;
+
+    const autoAssign: CategoryAutoAssignMetricsDTO = {
+      underfunded: targetEval.underfunded.toString(),
+      assignedLastMonth: assignedLast.toString(),
+      spentLastMonth: spentLast.toString(),
+      averageAssigned: avgAssigned.toString(),
+      averageSpent: avgSpent.toString(),
+      // Delta needed to bring Available to 0: -available
+      resetAvailableDelta: (-comp.available).toString(),
+      // Delta needed to bring Assigned to 0: -assigned
+      resetAssignedDelta: (-comp.assigned).toString(),
+    };
+
+    return {
+      id: cat.id,
+      groupId: cat.groupId,
+      name: cat.name,
+      note: cat.note,
+      hidden: cat.hidden,
+      sortOrder: cat.sortOrder,
+      isCreditCardPayment: cat.isCreditCardPayment,
+      linkedAccountId: cat.linkedAccountId,
+      carryover: comp.carryover.toString(),
+      assigned: comp.assigned.toString(),
+      cashActivity: comp.cashActivity.toString(),
+      creditActivity: comp.creditActivity.toString(),
+      activity: comp.activity.toString(),
+      available: comp.available.toString(),
+      cashOverspent: comp.cashOverspent.toString(),
+      creditOverspent: comp.creditOverspent.toString(),
+      targetSnoozed: comp.targetSnoozed,
+      scheduledOutflows: schedOut.toString(),
+      target: target
+        ? {
+            id: target.id,
+            categoryId: target.categoryId,
+            cadence: target.cadence,
+            behavior: target.behavior,
+            targetAmountMilliunits: target.targetAmountMilliunits.toString(),
+            dayOfWeek: target.dayOfWeek,
+            dayOfMonth: target.dayOfMonth,
+            isLastDayOfMonth: target.isLastDayOfMonth,
+            dueDate: target.dueDate,
+            repeatEveryN: target.repeatEveryN,
+            repeatUnit: target.repeatUnit,
+          }
+        : null,
+      targetEval: {
+        hasTarget: targetEval.hasTarget,
+        status: targetEval.status,
+        totalToAssign: targetEval.totalToAssign.toString(),
+        assignedSoFar: targetEval.assignedSoFar.toString(),
+        toGo: targetEval.toGo.toString(),
+        underfunded: targetEval.underfunded.toString(),
+        scheduledNeed: targetEval.scheduledNeed.toString(),
+        progressPct: targetEval.progressPct,
+        spentMilliunits: targetEval.spentMilliunits.toString(),
+        isEventually: targetEval.isEventually,
+        occurrencesInMonth: targetEval.occurrencesInMonth,
+      },
+      autoAssign,
+    };
+  };
+
+  // Partition visible vs hidden categories
   const catsByGroupId = new Map<string, typeof catRows>();
+  const hiddenCatRows: typeof catRows = [];
   for (const cat of catRows) {
-    if (cat.systemType === "rta_inflow" || cat.hidden) continue;
+    if (cat.systemType === "rta_inflow") continue;
+    if (cat.hidden) {
+      hiddenCatRows.push(cat);
+      continue;
+    }
     const list = catsByGroupId.get(cat.groupId) ?? [];
     list.push(cat);
     catsByGroupId.set(cat.groupId, list);
   }
+
+  let targetsThisMonth = 0n;
+  let targetsNextMonth = 0n;
 
   const groups: CategoryGroupBudgetDTO[] = [];
   for (const grp of groupRows) {
@@ -141,68 +385,26 @@ export async function getBudgetMonthView(
     let grpActivity = 0n;
     let grpAvailable = 0n;
 
-    const categoryDTOs: CategoryBudgetRowDTO[] = childCats.map((cat) => {
-      const comp = engineResult.categoriesById[cat.id] ?? {
-        categoryId: cat.id,
-        monthKey,
-        isCreditCardPayment: cat.isCreditCardPayment,
-        linkedAccountId: cat.linkedAccountId,
-        carryover: 0n,
-        assigned: 0n,
-        cashActivity: 0n,
-        creditActivity: 0n,
-        activity: 0n,
-        available: 0n,
-        cashOverspent: 0n,
-        creditOverspent: 0n,
-        targetSnoozed: false,
-      };
-      const target = targetByCatId.get(cat.id) ?? null;
-      const targetEval = evaluateCategoryTarget(comp, target);
+    const categoryDTOs = childCats.map((cat) => {
+      const dto = buildCategoryRowDTO(cat);
+      grpAssigned += BigInt(dto.assigned);
+      grpActivity += BigInt(dto.activity);
+      grpAvailable += BigInt(dto.available);
 
-      grpAssigned += comp.assigned;
-      grpActivity += comp.activity;
-      grpAvailable += comp.available;
-
-      return {
-        id: cat.id,
-        groupId: cat.groupId,
-        name: cat.name,
-        note: cat.note,
-        hidden: cat.hidden,
-        sortOrder: cat.sortOrder,
-        isCreditCardPayment: cat.isCreditCardPayment,
-        linkedAccountId: cat.linkedAccountId,
-        carryover: comp.carryover.toString(),
-        assigned: comp.assigned.toString(),
-        cashActivity: comp.cashActivity.toString(),
-        creditActivity: comp.creditActivity.toString(),
-        activity: comp.activity.toString(),
-        available: comp.available.toString(),
-        cashOverspent: comp.cashOverspent.toString(),
-        creditOverspent: comp.creditOverspent.toString(),
-        target: target
-          ? {
-              id: target.id,
-              categoryId: target.categoryId,
-              cadence: target.cadence,
-              behavior: target.behavior,
-              targetAmountMilliunits: target.targetAmountMilliunits.toString(),
-              dayOfMonth: target.dayOfMonth,
-              isLastDayOfMonth: target.isLastDayOfMonth,
-            }
-          : null,
-        targetEval: {
-          hasTarget: targetEval.hasTarget,
-          status: targetEval.status,
-          totalToAssign: targetEval.totalToAssign.toString(),
-          assignedSoFar: targetEval.assignedSoFar.toString(),
-          toGo: targetEval.toGo.toString(),
-          underfunded: targetEval.underfunded.toString(),
-          progressPct: targetEval.progressPct,
-          spentMilliunits: targetEval.spentMilliunits.toString(),
-        },
-      };
+      // Cost to Be Me totals (active non-snoozed targets & scheduled outflows)
+      if (!dto.isCreditCardPayment && !dto.targetSnoozed && dto.target) {
+        targetsThisMonth += BigInt(dto.targetEval.totalToAssign);
+        const nxtComp = nextMonthResult.categoriesById[cat.id];
+        const target = targetByCatId.get(cat.id);
+        if (nxtComp && target) {
+          const nxtEval = evaluateCategoryTarget(nxtComp, target, {
+            scheduledOutflowsMilliunits:
+              scheduledOutflowsNextMonth.get(cat.id) ?? 0n,
+          });
+          targetsNextMonth += nxtEval.totalToAssign;
+        }
+      }
+      return dto;
     });
 
     groups.push({
@@ -218,6 +420,26 @@ export async function getBudgetMonthView(
       categories: categoryDTOs,
     });
   }
+
+  // Hidden categories summary (FR-025)
+  let hidAssigned = 0n;
+  let hidActivity = 0n;
+  let hidAvailable = 0n;
+  const hiddenCategoryDTOs = hiddenCatRows.map((cat) => {
+    const dto = buildCategoryRowDTO(cat);
+    hidAssigned += BigInt(dto.assigned);
+    hidActivity += BigInt(dto.activity);
+    hidAvailable += BigInt(dto.available);
+    return dto;
+  });
+
+  const focusedViewDTOs: FocusedViewDTO[] = viewRows.map((v) => ({
+    id: v.id,
+    name: v.name,
+    icon: v.icon,
+    sortOrder: v.sortOrder,
+    categoryIds: v.categoryIds,
+  }));
 
   return {
     planId,
@@ -248,12 +470,85 @@ export async function getBudgetMonthView(
       activityInMonth: engineResult.monthSummary.activityInMonth.toString(),
       availableInMonth: engineResult.monthSummary.availableInMonth.toString(),
     },
+    costToBeMe: {
+      targetsThisMonth: targetsThisMonth.toString(),
+      targetsNextMonth: targetsNextMonth.toString(),
+      expectedMonthlyIncome: (
+        planRows[0]?.expectedMonthlyIncomeMilliunits ?? 0n
+      ).toString(),
+    },
     groups,
+    hiddenCategories: {
+      assigned: hidAssigned.toString(),
+      activity: hidActivity.toString(),
+      available: hidAvailable.toString(),
+      categories: hiddenCategoryDTOs,
+    },
+    focusedViews: focusedViewDTOs,
     futureAssignedByMonth: engineResult.futureAssignedByMonth.map((f) => ({
       monthKey: f.monthKey,
       assigned: f.assigned.toString(),
     })),
   };
+}
+
+export async function setBudgetMonthNote(
+  planId: string,
+  monthKey: string,
+  note: string,
+): Promise<void> {
+  parseMonthKey(monthKey);
+  const [existing] = await db
+    .select()
+    .from(budgetMonths)
+    .where(
+      and(eq(budgetMonths.planId, planId), eq(budgetMonths.monthKey, monthKey)),
+    )
+    .limit(1);
+
+  if (existing) {
+    await db
+      .update(budgetMonths)
+      .set({ note })
+      .where(eq(budgetMonths.id, existing.id));
+  } else {
+    await db.insert(budgetMonths).values({ planId, monthKey, note });
+  }
+}
+
+export async function setTargetSnoozed(
+  planId: string,
+  categoryId: string,
+  monthKey: string,
+  snoozed: boolean,
+): Promise<void> {
+  parseMonthKey(monthKey);
+  const [existing] = await db
+    .select()
+    .from(categoryMonthBudgets)
+    .where(
+      and(
+        eq(categoryMonthBudgets.planId, planId),
+        eq(categoryMonthBudgets.categoryId, categoryId),
+        eq(categoryMonthBudgets.monthKey, monthKey),
+      ),
+    )
+    .limit(1);
+
+  if (existing) {
+    await db
+      .update(categoryMonthBudgets)
+      .set({ targetSnoozed: snoozed })
+      .where(eq(categoryMonthBudgets.id, existing.id));
+  } else {
+    await db.insert(categoryMonthBudgets).values({
+      planId,
+      categoryId,
+      monthKey,
+      assignedMilliunits: 0n,
+      targetSnoozed: snoozed,
+    });
+  }
 }
 
 export async function setCategoryAssigned(
@@ -319,8 +614,8 @@ export async function moveMoney(
   planId: string,
   monthKey: string,
   params: {
-    sourceCategoryId: string | null; // null = Ready to Assign
-    targetCategoryId: string | null; // null = Ready to Assign
+    sourceCategoryId: string | null;
+    targetCategoryId: string | null;
     amountMilliunits: bigint;
   },
 ): Promise<void> {
@@ -389,6 +684,287 @@ export async function moveMoney(
       amountMilliunits: params.amountMilliunits,
     });
   });
+}
+
+/**
+ * Executes any of the 7 Auto-Assign strategies globally or scoped to selected categories (FR-039).
+ * Returns previous assignments so the client can push an exact multi-category Undo entry!
+ */
+export async function executeAutoAssign(
+  planId: string,
+  monthKey: string,
+  strategy: AutoAssignStrategy,
+  categoryIds?: string[],
+): Promise<{
+  previousAssignments: Array<{ categoryId: string; assignedMilliunits: string }>;
+  updatedCount: number;
+}> {
+  const view = await getBudgetMonthView(planId, monthKey);
+  const allCats = view.groups.flatMap((g) => g.categories);
+  const idSet = categoryIds && categoryIds.length > 0 ? new Set(categoryIds) : null;
+  const targetsToRun = allCats.filter((c) => {
+    if (idSet) return idSet.has(c.id);
+    return !c.isCreditCardPayment;
+  });
+
+  const previousAssignments: Array<{
+    categoryId: string;
+    assignedMilliunits: string;
+  }> = [];
+  const changes: Array<{
+    categoryId: string;
+    prevAssigned: bigint;
+    nextAssigned: bigint;
+    delta: bigint;
+  }> = [];
+
+  for (const cat of targetsToRun) {
+    const prevAssigned = BigInt(cat.assigned);
+    let nextAssigned = prevAssigned;
+
+    switch (strategy) {
+      case "underfunded": {
+        const need = BigInt(cat.autoAssign.underfunded);
+        if (need > 0n) nextAssigned = prevAssigned + need;
+        break;
+      }
+      case "assigned_last_month": {
+        const val = BigInt(cat.autoAssign.assignedLastMonth);
+        if (val > 0n) nextAssigned = val;
+        break;
+      }
+      case "spent_last_month": {
+        const val = BigInt(cat.autoAssign.spentLastMonth);
+        if (val > 0n) nextAssigned = val;
+        break;
+      }
+      case "average_assigned": {
+        const val = BigInt(cat.autoAssign.averageAssigned);
+        if (val > 0n) nextAssigned = val;
+        break;
+      }
+      case "average_spent": {
+        const val = BigInt(cat.autoAssign.averageSpent);
+        if (val > 0n) nextAssigned = val;
+        break;
+      }
+      case "reset_available": {
+        const delta = BigInt(cat.autoAssign.resetAvailableDelta);
+        nextAssigned = prevAssigned + delta;
+        break;
+      }
+      case "reset_assigned": {
+        nextAssigned = 0n;
+        break;
+      }
+    }
+
+    const delta = nextAssigned - prevAssigned;
+    if (delta !== 0n) {
+      previousAssignments.push({
+        categoryId: cat.id,
+        assignedMilliunits: prevAssigned.toString(),
+      });
+      changes.push({ categoryId: cat.id, prevAssigned, nextAssigned, delta });
+    }
+  }
+
+  if (changes.length === 0) {
+    return { previousAssignments: [], updatedCount: 0 };
+  }
+
+  const batchId = crypto.randomUUID();
+  await db.transaction(async (tx) => {
+    for (const ch of changes) {
+      const [existing] = await tx
+        .select()
+        .from(categoryMonthBudgets)
+        .where(
+          and(
+            eq(categoryMonthBudgets.planId, planId),
+            eq(categoryMonthBudgets.categoryId, ch.categoryId),
+            eq(categoryMonthBudgets.monthKey, monthKey),
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        await tx
+          .update(categoryMonthBudgets)
+          .set({ assignedMilliunits: ch.nextAssigned })
+          .where(eq(categoryMonthBudgets.id, existing.id));
+      } else {
+        await tx.insert(categoryMonthBudgets).values({
+          planId,
+          categoryId: ch.categoryId,
+          monthKey,
+          assignedMilliunits: ch.nextAssigned,
+        });
+      }
+
+      await tx.insert(moneyMoveLogs).values({
+        planId,
+        monthKey,
+        moveType: "auto_assigned",
+        method: strategy,
+        sourceCategoryId: ch.delta > 0n ? null : ch.categoryId,
+        targetCategoryId: ch.delta > 0n ? ch.categoryId : null,
+        amountMilliunits: ch.delta > 0n ? ch.delta : -ch.delta,
+        batchId,
+      });
+    }
+  });
+
+  return { previousAssignments, updatedCount: changes.length };
+}
+
+/**
+ * Batch restores exact assignments (used by Global Undo/Redo for Auto-Assign batches).
+ */
+export async function restoreBatchAssignments(
+  planId: string,
+  monthKey: string,
+  entries: Array<{ categoryId: string; assignedMilliunits: bigint }>,
+): Promise<void> {
+  parseMonthKey(monthKey);
+  await db.transaction(async (tx) => {
+    for (const entry of entries) {
+      const [existing] = await tx
+        .select()
+        .from(categoryMonthBudgets)
+        .where(
+          and(
+            eq(categoryMonthBudgets.planId, planId),
+            eq(categoryMonthBudgets.categoryId, entry.categoryId),
+            eq(categoryMonthBudgets.monthKey, monthKey),
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        await tx
+          .update(categoryMonthBudgets)
+          .set({ assignedMilliunits: entry.assignedMilliunits })
+          .where(eq(categoryMonthBudgets.id, existing.id));
+      } else {
+        await tx.insert(categoryMonthBudgets).values({
+          planId,
+          categoryId: entry.categoryId,
+          monthKey,
+          assignedMilliunits: entry.assignedMilliunits,
+        });
+      }
+    }
+  });
+}
+
+/**
+ * Rolling 34-day Recent Moves audit log (FR-034, NFR-008).
+ */
+export async function listRecentMoves(planId: string): Promise<MoneyMoveLogDTO[]> {
+  const cutoff = new Date(Date.now() - 34 * 24 * 60 * 60 * 1000);
+  const [logRows, catRows] = await Promise.all([
+    db
+      .select()
+      .from(moneyMoveLogs)
+      .where(
+        and(
+          eq(moneyMoveLogs.planId, planId),
+          gte(moneyMoveLogs.timestamp, cutoff),
+        ),
+      )
+      .orderBy(desc(moneyMoveLogs.timestamp))
+      .limit(500),
+    db
+      .select({ id: categories.id, name: categories.name })
+      .from(categories)
+      .where(eq(categories.planId, planId)),
+  ]);
+
+  const catMap = new Map(catRows.map((c) => [c.id, c.name]));
+
+  return logRows.map((l) => ({
+    id: l.id,
+    timestamp: l.timestamp.toISOString(),
+    monthKey: l.monthKey,
+    moveType: l.moveType,
+    method: l.method,
+    sourceCategoryId: l.sourceCategoryId,
+    sourceCategoryName: l.sourceCategoryId
+      ? (catMap.get(l.sourceCategoryId) ?? "Deleted Category")
+      : "Ready to Assign",
+    targetCategoryId: l.targetCategoryId,
+    targetCategoryName: l.targetCategoryId
+      ? (catMap.get(l.targetCategoryId) ?? "Deleted Category")
+      : "Ready to Assign",
+    amountMilliunits: l.amountMilliunits.toString(),
+    batchId: l.batchId,
+  }));
+}
+
+// Focused Views CRUD (FR-033)
+export async function createFocusedView(
+  planId: string,
+  input: { name: string; icon?: string | null; categoryIds: string[] },
+): Promise<FocusedViewDTO> {
+  const existing = await db
+    .select({ id: focusedViews.id })
+    .from(focusedViews)
+    .where(eq(focusedViews.planId, planId));
+
+  const [created] = await db
+    .insert(focusedViews)
+    .values({
+      planId,
+      name: input.name.trim(),
+      icon: input.icon?.trim() || null,
+      sortOrder: (existing.length + 1) * 10,
+      categoryIds: input.categoryIds,
+    })
+    .returning();
+
+  return {
+    id: created!.id,
+    name: created!.name,
+    icon: created!.icon,
+    sortOrder: created!.sortOrder,
+    categoryIds: created!.categoryIds,
+  };
+}
+
+export async function updateFocusedView(
+  planId: string,
+  viewId: string,
+  input: { name?: string; icon?: string | null; categoryIds?: string[]; sortOrder?: number },
+): Promise<FocusedViewDTO> {
+  const [updated] = await db
+    .update(focusedViews)
+    .set({
+      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+      ...(input.icon !== undefined ? { icon: input.icon } : {}),
+      ...(input.categoryIds !== undefined ? { categoryIds: input.categoryIds } : {}),
+      ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+    })
+    .where(and(eq(focusedViews.id, viewId), eq(focusedViews.planId, planId)))
+    .returning();
+
+  if (!updated) throw new HttpError(404, "Focused view not found");
+  return {
+    id: updated.id,
+    name: updated.name,
+    icon: updated.icon,
+    sortOrder: updated.sortOrder,
+    categoryIds: updated.categoryIds,
+  };
+}
+
+export async function deleteFocusedView(
+  planId: string,
+  viewId: string,
+): Promise<void> {
+  await db
+    .delete(focusedViews)
+    .where(and(eq(focusedViews.id, viewId), eq(focusedViews.planId, planId)));
 }
 
 export async function createCategoryGroup(planId: string, name: string) {
@@ -632,14 +1208,22 @@ export async function reorderBudgetStructure(
   });
 }
 
-export async function upsertMonthlyTarget(
+/**
+ * Unified Target Upsert supporting Weekly, Monthly, Yearly, and Custom cadences (FR-041–FR-044).
+ */
+export async function upsertTarget(
   planId: string,
   categoryId: string,
   input: {
-    behavior: "set_aside" | "refill";
+    cadence: TargetCadence;
+    behavior: TargetBehavior;
     targetAmountMilliunits: bigint;
-    dayOfMonth: number | null;
-    isLastDayOfMonth: boolean;
+    dayOfWeek?: number | null;
+    dayOfMonth?: number | null;
+    isLastDayOfMonth?: boolean;
+    dueDate?: string | null;
+    repeatEveryN?: number | null;
+    repeatUnit?: "month" | "year" | null;
   },
 ) {
   if (input.targetAmountMilliunits <= 0n) {
@@ -653,6 +1237,26 @@ export async function upsertMonthlyTarget(
     .limit(1);
   if (!cat) throw new HttpError(404, "Category not found");
 
+  const values = {
+    cadence: input.cadence,
+    behavior: input.behavior,
+    targetAmountMilliunits: input.targetAmountMilliunits,
+    dayOfWeek: input.cadence === "weekly" ? (input.dayOfWeek ?? 0) : null,
+    dayOfMonth:
+      input.cadence === "monthly" && !input.isLastDayOfMonth
+        ? (input.dayOfMonth ?? 1)
+        : null,
+    isLastDayOfMonth:
+      input.cadence === "monthly" ? Boolean(input.isLastDayOfMonth) : false,
+    dueDate:
+      input.cadence === "yearly" || input.cadence === "custom"
+        ? (input.dueDate ?? null)
+        : null,
+    repeatEveryN:
+      input.cadence === "custom" ? (input.repeatEveryN ?? null) : null,
+    repeatUnit: input.cadence === "custom" ? (input.repeatUnit ?? null) : null,
+  };
+
   const [existing] = await db
     .select()
     .from(targets)
@@ -662,14 +1266,7 @@ export async function upsertMonthlyTarget(
   if (existing) {
     const [updated] = await db
       .update(targets)
-      .set({
-        cadence: "monthly",
-        behavior: input.behavior,
-        targetAmountMilliunits: input.targetAmountMilliunits,
-        dayOfMonth: input.isLastDayOfMonth ? null : input.dayOfMonth,
-        isLastDayOfMonth: input.isLastDayOfMonth,
-        updatedAt: new Date(),
-      })
+      .set({ ...values, updatedAt: new Date() })
       .where(eq(targets.id, existing.id))
       .returning();
     return updated;
@@ -680,11 +1277,7 @@ export async function upsertMonthlyTarget(
     .values({
       planId,
       categoryId,
-      cadence: "monthly",
-      behavior: input.behavior,
-      targetAmountMilliunits: input.targetAmountMilliunits,
-      dayOfMonth: input.isLastDayOfMonth ? null : input.dayOfMonth,
-      isLastDayOfMonth: input.isLastDayOfMonth,
+      ...values,
     })
     .returning();
   return created;
@@ -778,7 +1371,8 @@ export async function getCategoryActivityTransactions(
         accountId: acc.id,
         accountName: acc.name,
         date: tx.date,
-        payeeName: (tx.payeeId ? payeeById.get(tx.payeeId)?.name : undefined) ?? "",
+        payeeName:
+          (tx.payeeId ? payeeById.get(tx.payeeId)?.name : undefined) ?? "",
         memo: tx.memo,
         amountMilliunits: tx.amountMilliunits.toString(),
       });

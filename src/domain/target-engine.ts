@@ -1,5 +1,10 @@
 import type { CategoryMonthComputed } from "./budget-engine";
+import { dateToMonthKey, parseMonthKey } from "./formatting";
 import { absBigInt, maxBigInt, minBigInt } from "./milliunits";
+import {
+  countWeekdaysInMonth,
+  monthsBetweenInclusive,
+} from "./scheduled-dates";
 
 export type TargetCadence = "weekly" | "monthly" | "yearly" | "custom";
 export type TargetBehavior = "set_aside" | "refill" | "balance";
@@ -27,6 +32,15 @@ export type TargetStatus =
   | "overspent_credit"
   | "snoozed";
 
+export interface TargetEvalContext {
+  /** Sum of upcoming unentered scheduled outflows in this category during viewedMonth (>= 0n) */
+  scheduledOutflowsMilliunits?: bigint;
+  /** Total assigned in earlier months of the current target cycle (for yearly/custom set_aside) */
+  assignedPriorInCycleMilliunits?: bigint;
+  /** Carryover at start of target cycle (for yearly/custom refill) */
+  cycleStartCarryoverMilliunits?: bigint;
+}
+
 export interface TargetEvaluation {
   hasTarget: boolean;
   status: TargetStatus;
@@ -34,48 +48,235 @@ export interface TargetEvaluation {
   assignedSoFar: bigint;
   toGo: bigint;
   underfunded: bigint;
+  scheduledNeed: bigint;
   progressPct: number; // 0..100
   spentMilliunits: bigint; // >= 0n
+  isEventually?: boolean;
+  occurrencesInMonth?: number;
+}
+
+function ceilDivMilliunits(numerator: bigint, denominator: bigint): bigint {
+  if (denominator <= 0n || numerator <= 0n) return 0n;
+  // Round up to nearest 10 milliunits (1 cent) when > 0, or exact milliunit ceil
+  return (numerator + denominator - 1n) / denominator;
 }
 
 /**
- * Evaluates a category's Target progress for the viewed month (docs/02 §5).
- * Phase 1 implements Monthly (`set_aside` and `refill`); Weekly/Yearly/Custom
- * cadences plug into the switch below in Phase 2 without changing callers.
+ * Resolves the effective cycle due month (`YYYY-MM`) for a Yearly or repeating Custom target
+ * relative to the viewed month `M`.
+ */
+export function resolveActiveDueMonth(
+  target: EngineTarget,
+  viewedMonth: string,
+): string | null {
+  if (!target.dueDate) return null;
+  const baseDueMonth = dateToMonthKey(target.dueDate);
+  if (baseDueMonth >= viewedMonth) return baseDueMonth;
+
+  if (target.cadence === "yearly") {
+    const v = parseMonthKey(viewedMonth);
+    const d = parseMonthKey(baseDueMonth);
+    const nextYear = d.month >= v.month ? v.year : v.year + 1;
+    return `${nextYear.toString().padStart(4, "0")}-${d.month
+      .toString()
+      .padStart(2, "0")}`;
+  }
+
+  if (target.cadence === "custom" && target.repeatEveryN && target.repeatUnit) {
+    const stepMonths =
+      target.repeatUnit === "year"
+        ? target.repeatEveryN * 12
+        : target.repeatEveryN;
+    if (stepMonths <= 0) return baseDueMonth;
+    const diff = monthsBetweenInclusive(baseDueMonth, viewedMonth) - 1;
+    const cycles = Math.ceil(diff / stepMonths);
+    const base = parseMonthKey(baseDueMonth);
+    const total = base.year * 12 + (base.month - 1) + cycles * stepMonths;
+    const ny = Math.floor(total / 12);
+    const nm = ((total % 12) + 12) % 12 + 1;
+    return `${ny.toString().padStart(4, "0")}-${nm.toString().padStart(2, "0")}`;
+  }
+
+  return baseDueMonth;
+}
+
+/**
+ * Evaluates a category's unified Target & Scheduled Transaction progress (docs/02 §5, FR-041–FR-047).
  */
 export function evaluateCategoryTarget(
   category: CategoryMonthComputed,
   target: EngineTarget | null | undefined,
+  ctx?: TargetEvalContext,
 ): TargetEvaluation {
   const spentMilliunits = category.activity < 0n ? absBigInt(category.activity) : 0n;
+  const scheduledOutflows = maxBigInt(0n, ctx?.scheduledOutflowsMilliunits ?? 0n);
+  const scheduledNeed =
+    scheduledOutflows > 0n
+      ? maxBigInt(0n, scheduledOutflows - category.available)
+      : 0n;
+
+  // Compute raw target monthly requirement first so Weekly/Yearly/Custom targets
+  // report accurate totalToAssign & underfunded even when overspent or snoozed.
+  let totalToAssign = 0n;
+  let assignedSoFar = maxBigInt(0n, category.assigned);
+  let targetUnderfunded = 0n;
+  let isEventually = false;
+  let occurrencesInMonth: number | undefined;
+
+  if (target) {
+    const T = maxBigInt(0n, target.targetAmountMilliunits);
+    totalToAssign = T;
+
+    switch (target.cadence) {
+      case "weekly": {
+        const dow = target.dayOfWeek ?? 0;
+        const k = countWeekdaysInMonth(category.monthKey, dow);
+        occurrencesInMonth = k;
+        const monthlyNeed = T * BigInt(k);
+        if (target.behavior === "refill") {
+          totalToAssign = maxBigInt(0n, monthlyNeed - category.carryover);
+        } else {
+          totalToAssign = monthlyNeed;
+        }
+        targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+        break;
+      }
+
+      case "monthly": {
+        if (target.behavior === "refill") {
+          totalToAssign = maxBigInt(0n, T - category.carryover);
+        } else {
+          totalToAssign = T;
+        }
+        targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+        break;
+      }
+
+      case "yearly":
+      case "custom": {
+        const activeDueMonth = resolveActiveDueMonth(target, category.monthKey);
+
+        // Custom: Have a balance of T (No Due Date / Eventually)
+        if (!activeDueMonth) {
+          isEventually = true;
+          if (target.behavior === "balance") {
+            totalToAssign = T;
+            assignedSoFar = maxBigInt(0n, category.available);
+            targetUnderfunded = maxBigInt(0n, T - category.available);
+          } else if (target.behavior === "refill") {
+            totalToAssign = maxBigInt(0n, T - category.carryover);
+            targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+          } else {
+            totalToAssign = T;
+            targetUnderfunded = maxBigInt(0n, T - assignedSoFar);
+          }
+          break;
+        }
+
+        const nMonths = BigInt(
+          Math.max(1, monthsBetweenInclusive(category.monthKey, activeDueMonth)),
+        );
+        const priorAssigned = maxBigInt(0n, ctx?.assignedPriorInCycleMilliunits ?? 0n);
+        const cycleCarry = maxBigInt(0n, ctx?.cycleStartCarryoverMilliunits ?? 0n);
+
+        if (target.behavior === "balance") {
+          const remaining = maxBigInt(
+            0n,
+            T - (category.carryover + category.activity),
+          );
+          totalToAssign = ceilDivMilliunits(remaining, nMonths);
+          targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+        } else if (target.behavior === "refill") {
+          const fundedPrior = priorAssigned + cycleCarry;
+          const remaining = maxBigInt(0n, T - fundedPrior);
+          totalToAssign = ceilDivMilliunits(remaining, nMonths);
+          targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+        } else {
+          const remaining = maxBigInt(0n, T - priorAssigned);
+          totalToAssign = ceilDivMilliunits(remaining, nMonths);
+          targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+        }
+        break;
+      }
+    }
+  }
 
   if (category.cashOverspent < 0n) {
+    const deficit = absBigInt(category.cashOverspent);
+    const need = maxBigInt(maxBigInt(deficit, targetUnderfunded), scheduledNeed);
     return {
       hasTarget: Boolean(target),
       status: "overspent_cash",
-      totalToAssign: target?.targetAmountMilliunits ?? 0n,
+      totalToAssign: target ? totalToAssign : deficit,
       assignedSoFar: maxBigInt(0n, category.assigned),
-      toGo: absBigInt(category.cashOverspent),
-      underfunded: absBigInt(category.cashOverspent),
+      toGo: need,
+      underfunded: need,
+      scheduledNeed,
       progressPct: 100,
       spentMilliunits,
+      isEventually,
+      occurrencesInMonth,
     };
   }
 
   if (category.creditOverspent < 0n) {
+    const deficit = absBigInt(category.creditOverspent);
+    const need = maxBigInt(maxBigInt(deficit, targetUnderfunded), scheduledNeed);
     return {
       hasTarget: Boolean(target),
       status: "overspent_credit",
-      totalToAssign: target?.targetAmountMilliunits ?? 0n,
+      totalToAssign: target ? totalToAssign : deficit,
       assignedSoFar: maxBigInt(0n, category.assigned),
-      toGo: absBigInt(category.creditOverspent),
-      underfunded: absBigInt(category.creditOverspent),
+      toGo: need,
+      underfunded: need,
+      scheduledNeed,
       progressPct: 100,
       spentMilliunits,
+      isEventually,
+      occurrencesInMonth,
     };
   }
 
+  if (category.targetSnoozed && target) {
+    return {
+      hasTarget: true,
+      status: "snoozed",
+      totalToAssign,
+      assignedSoFar: maxBigInt(0n, category.assigned),
+      toGo: 0n,
+      underfunded: scheduledNeed,
+      scheduledNeed,
+      progressPct: 100,
+      spentMilliunits,
+      isEventually,
+      occurrencesInMonth,
+    };
+  }
+
+  // No explicit target — still honor scheduled outflows (FR-047)
   if (!target) {
+    if (scheduledOutflows > 0n) {
+      const progressPct =
+        scheduledOutflows === 0n
+          ? 100
+          : Number(
+              minBigInt(
+                100n,
+                (maxBigInt(0n, category.available) * 100n) / scheduledOutflows,
+              ),
+            );
+      return {
+        hasTarget: false,
+        status: scheduledNeed > 0n ? "underfunded" : "funded",
+        totalToAssign: scheduledOutflows,
+        assignedSoFar: maxBigInt(0n, category.available),
+        toGo: scheduledNeed,
+        underfunded: scheduledNeed,
+        scheduledNeed,
+        progressPct,
+        spentMilliunits,
+      };
+    }
     return {
       hasTarget: false,
       status: "none",
@@ -83,66 +284,37 @@ export function evaluateCategoryTarget(
       assignedSoFar: maxBigInt(0n, category.assigned),
       toGo: 0n,
       underfunded: 0n,
+      scheduledNeed: 0n,
       progressPct: 0,
       spentMilliunits,
     };
   }
 
-  if (category.targetSnoozed) {
-    return {
-      hasTarget: true,
-      status: "snoozed",
-      totalToAssign: target.targetAmountMilliunits,
-      assignedSoFar: maxBigInt(0n, category.assigned),
-      toGo: 0n,
-      underfunded: 0n,
-      progressPct: 100,
-      spentMilliunits,
-    };
-  }
-
-  const T = maxBigInt(0n, target.targetAmountMilliunits);
-  let totalToAssign = T;
-  let fundedTowardGoal = maxBigInt(0n, category.assigned);
-
-  switch (target.cadence) {
-    case "monthly": {
-      if (target.behavior === "refill") {
-        // Refill up to T: needed this month = max(0, T - Carryover)
-        totalToAssign = maxBigInt(0n, T - category.carryover);
-        fundedTowardGoal = maxBigInt(0n, category.assigned);
-      } else {
-        // Set aside another T: needed this month = T
-        totalToAssign = T;
-        fundedTowardGoal = maxBigInt(0n, category.assigned);
-      }
-      break;
-    }
-    default: {
-      // Fallback for future Phase 2 cadences
-      totalToAssign =
-        target.behavior === "refill" ? maxBigInt(0n, T - category.carryover) : T;
-      fundedTowardGoal = maxBigInt(0n, category.assigned);
-      break;
-    }
-  }
-
-  const underfunded = maxBigInt(0n, totalToAssign - fundedTowardGoal);
+  const effectiveUnderfunded = maxBigInt(targetUnderfunded, scheduledNeed);
+  const progressBase = maxBigInt(totalToAssign, scheduledOutflows);
   const progressPct =
-    totalToAssign === 0n
+    progressBase === 0n
       ? 100
-      : Number(minBigInt(100n, (fundedTowardGoal * 100n) / totalToAssign));
+      : Number(minBigInt(100n, (assignedSoFar * 100n) / progressBase));
 
-  const status: TargetStatus = underfunded > 0n ? "underfunded" : "funded";
+  const status: TargetStatus =
+    effectiveUnderfunded > 0n
+      ? isEventually && scheduledNeed === 0n
+        ? "on_track"
+        : "underfunded"
+      : "funded";
 
   return {
     hasTarget: true,
     status,
     totalToAssign,
-    assignedSoFar: fundedTowardGoal,
-    toGo: underfunded,
-    underfunded,
+    assignedSoFar,
+    toGo: effectiveUnderfunded,
+    underfunded: effectiveUnderfunded,
+    scheduledNeed,
     progressPct,
     spentMilliunits,
+    isEventually,
+    occurrencesInMonth,
   };
 }

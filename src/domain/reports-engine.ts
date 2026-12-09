@@ -1,10 +1,11 @@
 import {
+  addMonths,
   dateToMonthKey,
   getMonthSequence,
   parseMonthKey,
 } from "./formatting";
 import { absBigInt, maxBigInt } from "./milliunits";
-import type { AccountGroup } from "./budget-engine";
+import { isOnBudgetAccount, type AccountGroup } from "./budget-engine";
 
 export interface ReportAccount {
   id: string;
@@ -68,8 +69,8 @@ export interface SpendingBreakdownRow {
   name: string;
   groupId?: string;
   groupName?: string;
-  totalMilliunits: bigint; // positive for spending rows, positive for positive-inflow rows
-  percentage: number;      // 0..100
+  totalMilliunits: bigint;
+  percentage: number;
   transactionCount: number;
 }
 
@@ -96,9 +97,15 @@ function daysBetweenInclusive(startDate: string, endDate: string): number {
   return Math.floor((e - s) / (1000 * 60 * 60 * 24)) + 1;
 }
 
+function daysDiff(laterIso: string, earlierIso: string): number {
+  const a = new Date(`${laterIso}T00:00:00Z`).getTime();
+  const b = new Date(`${earlierIso}T00:00:00Z`).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.max(0, Math.floor((a - b) / (1000 * 60 * 60 * 24)));
+}
+
 /**
  * Spending Breakdown Report (FR-080).
- * Excludes internal transfers and `Inflow: Ready to Assign`.
  */
 export function computeSpendingBreakdown(params: {
   transactions: ReportTransaction[];
@@ -233,7 +240,6 @@ export function computeSpendingBreakdown(params: {
     transactionCount: c.count,
   }));
 
-  // Roll up by Category Group
   const groupTotals = new Map<
     string,
     { id: string; name: string; total: bigint; count: number }
@@ -262,7 +268,6 @@ export function computeSpendingBreakdown(params: {
       transactionCount: g.count,
     }));
 
-  // Most frequent spending category
   let mostFrequentCategory: { name: string; count: number } | null = null;
   for (const c of spendingCats) {
     if (!mostFrequentCategory || c.count > mostFrequentCategory.count) {
@@ -291,11 +296,111 @@ export function computeSpendingBreakdown(params: {
   };
 }
 
+export interface SpendingTrendMonth {
+  monthKey: string;
+  totalSpending: bigint;
+  deltaFromAverage: bigint;
+  deltaPct: number | null;
+}
+
+export interface SpendingTrendsResult {
+  totalSpending: bigint;
+  averageMonthlySpending: bigint;
+  months: SpendingTrendMonth[];
+}
+
+/**
+ * Spending Trends Report (FR-081): monthly spending bars & comparison to average.
+ */
+export function computeSpendingTrends(params: {
+  transactions: ReportTransaction[];
+  categories: ReportCategory[];
+  startMonth: string;
+  endMonth: string;
+  accountIds?: string[];
+  categoryIds?: string[];
+}): SpendingTrendsResult {
+  const { transactions, categories, startMonth, endMonth, accountIds, categoryIds } =
+    params;
+  const months = getMonthSequence(startMonth, endMonth);
+  const catById = new Map(categories.map((c) => [c.id, c]));
+  const accountSet = accountIds ? new Set(accountIds) : null;
+  const categorySet = categoryIds ? new Set(categoryIds) : null;
+
+  const netByMonth = new Map<string, bigint>();
+  for (const mk of months) netByMonth.set(mk, 0n);
+
+  const processLeaf = (
+    monthKey: string,
+    categoryId: string | null,
+    amount: bigint,
+    isTransfer: boolean,
+  ) => {
+    if (isTransfer && !categoryId) return;
+    if (!categoryId) return;
+    const cat = catById.get(categoryId);
+    if (!cat || cat.systemType === "rta_inflow" || cat.isCreditCardPayment) return;
+    if (categorySet && !categorySet.has(categoryId)) return;
+    // Outflows are negative; spending is -amount
+    netByMonth.set(monthKey, (netByMonth.get(monthKey) ?? 0n) - amount);
+  };
+
+  for (const tx of transactions) {
+    if (accountSet && !accountSet.has(tx.accountId)) continue;
+    const mk = dateToMonthKey(tx.date);
+    if (mk < startMonth || mk > endMonth) continue;
+
+    if (tx.isSplit && tx.subTransactions && tx.subTransactions.length > 0) {
+      for (const sub of tx.subTransactions) {
+        processLeaf(
+          mk,
+          sub.categoryId,
+          sub.amountMilliunits,
+          Boolean(sub.transferTransactionId),
+        );
+      }
+    } else {
+      processLeaf(
+        mk,
+        tx.categoryId,
+        tx.amountMilliunits,
+        Boolean(tx.transferTransactionId),
+      );
+    }
+  }
+
+  let totalSpending = 0n;
+  const monthlyVals = months.map((mk) => {
+    const val = maxBigInt(0n, netByMonth.get(mk) ?? 0n);
+    totalSpending += val;
+    return { monthKey: mk, totalSpending: val };
+  });
+
+  const avg =
+    months.length > 0 ? totalSpending / BigInt(months.length) : 0n;
+
+  return {
+    totalSpending,
+    averageMonthlySpending: avg,
+    months: monthlyVals.map((m) => {
+      const delta = m.totalSpending - avg;
+      const deltaPct =
+        avg > 0n ? Number((delta * 10000n) / avg) / 100 : null;
+      return {
+        monthKey: m.monthKey,
+        totalSpending: m.totalSpending,
+        deltaFromAverage: delta,
+        deltaPct,
+      };
+    }),
+  };
+}
+
 export interface NetWorthMonthPoint {
   monthKey: string;
-  assets: bigint;   // >= 0n
-  debts: bigint;    // >= 0n (magnitude of negative balances)
-  netWorth: bigint; // assets - debts
+  assets: bigint;
+  debts: bigint;
+  netWorth: bigint;
   monthlyChange: bigint;
   monthlyChangePct: number | null;
 }
@@ -310,13 +415,13 @@ export interface NetWorthResult {
 }
 
 /**
- * Net Worth Report (FR-082): end-of-month Assets, Debts, and Net Worth across range.
+ * Net Worth Report (FR-082).
  */
 export function computeNetWorth(params: {
   accounts: ReportAccount[];
   transactions: ReportTransaction[];
-  startMonth: string; // YYYY-MM
-  endMonth: string;   // YYYY-MM
+  startMonth: string;
+  endMonth: string;
   accountIds?: string[];
 }): NetWorthResult {
   const { accounts, transactions, startMonth, endMonth, accountIds } = params;
@@ -327,7 +432,6 @@ export function computeNetWorth(params: {
   const selectedIds = new Set(selectedAccounts.map((a) => a.id));
 
   const months = getMonthSequence(startMonth, endMonth);
-  // Pre-sum transactions before startMonth and per month per account
   const runningBalanceByAcc = new Map<string, bigint>();
   const deltaByMonthAndAcc = new Map<string, Map<string, bigint>>();
 
@@ -444,8 +548,8 @@ export function computeIncomeVsExpense(params: {
   categories: ReportCategory[];
   categoryGroups: ReportCategoryGroup[];
   payees: ReportPayee[];
-  startMonth: string; // YYYY-MM
-  endMonth: string;   // YYYY-MM
+  startMonth: string;
+  endMonth: string;
   accountIds?: string[];
   categoryIds?: string[];
 }): IncomeVsExpenseResult {
@@ -474,7 +578,10 @@ export function computeIncomeVsExpense(params: {
     return m;
   };
 
-  const incomeByPayee = new Map<string, { id: string; name: string; byMonth: Record<string, bigint> }>();
+  const incomeByPayee = new Map<
+    string,
+    { id: string; name: string; byMonth: Record<string, bigint> }
+  >();
   const expenseByCat = new Map<string, Record<string, bigint>>();
 
   const processLeaf = (
@@ -491,7 +598,8 @@ export function computeIncomeVsExpense(params: {
 
     if (cat.systemType === "rta_inflow") {
       const pid = payeeId ?? "__unknown_payee__";
-      const pname = (payeeId ? payeeById.get(payeeId)?.name : undefined) ?? "Other Income";
+      const pname =
+        (payeeId ? payeeById.get(payeeId)?.name : undefined) ?? "Other Income";
       let entry = incomeByPayee.get(pid);
       if (!entry) {
         entry = { id: pid, name: pname, byMonth: emptyMonthMap() };
@@ -508,7 +616,6 @@ export function computeIncomeVsExpense(params: {
       mMap = emptyMonthMap();
       expenseByCat.set(categoryId, mMap);
     }
-    // Store signed value (outflows negative, refunds positive)
     mMap[monthKey] = (mMap[monthKey] ?? 0n) + amount;
   };
 
@@ -555,12 +662,12 @@ export function computeIncomeVsExpense(params: {
   const totalIncomeMonths = emptyMonthMap();
   for (const r of incomeRows) {
     for (const mk of months) {
-      totalIncomeMonths[mk] = (totalIncomeMonths[mk] ?? 0n) + (r.byMonth[mk] ?? 0n);
+      totalIncomeMonths[mk] =
+        (totalIncomeMonths[mk] ?? 0n) + (r.byMonth[mk] ?? 0n);
     }
   }
   const totalIncome = finalizeRow("total_income", "Total Income", totalIncomeMonths);
 
-  // Build Expense groups
   const groupBuckets = new Map<string, IncomeExpenseRow[]>();
   for (const [catId, mMap] of expenseByCat.entries()) {
     const cat = catById.get(catId);
@@ -600,9 +707,7 @@ export function computeIncomeVsExpense(params: {
   }
   const netIncome = finalizeRow("net_income", "Net Income", netIncomeMonths);
 
-  // Keep parseMonthKey/maxBigInt referenced if needed or clean imports
   void parseMonthKey;
-  void maxBigInt;
 
   return {
     months,
@@ -614,13 +719,127 @@ export function computeIncomeVsExpense(params: {
   };
 }
 
+export interface AgeOfMoneyPoint {
+  monthKey: string;
+  ageDays: number;
+}
+
+export interface AgeOfMoneyResult {
+  currentAgeDays: number;
+  points: AgeOfMoneyPoint[];
+}
+
+/**
+ * Age of Money (FIFO Algorithm — docs/02 §6, FR-084).
+ * Consumes cash inflows in FIFO order for each cash outflow (excluding cash-to-cash
+ * transfers; credit card payments count as cash outflows when paid), and averages
+ * the age over the last 10 cash outflows.
+ */
+export function computeAgeOfMoney(params: {
+  accounts: ReportAccount[];
+  transactions: ReportTransaction[];
+  endMonth: string; // YYYY-MM
+  rangeMonths: 6 | 12 | 24;
+}): AgeOfMoneyResult {
+  const { accounts, transactions, endMonth, rangeMonths } = params;
+  const accById = new Map(accounts.map((a) => [a.id, a]));
+  const txById = new Map(transactions.map((t) => [t.id, t]));
+
+  const isCashAccount = (accountId: string) =>
+    accById.get(accountId)?.accountGroup === "cash";
+
+  // Filter to on-budget cash account transactions, excluding Cash <-> Cash transfers
+  const cashEvents = transactions
+    .filter((tx) => {
+      if (!isCashAccount(tx.accountId)) return false;
+      if (tx.transferTransactionId) {
+        const peer = txById.get(tx.transferTransactionId);
+        if (peer && isCashAccount(peer.accountId)) {
+          return false; // Internal cash <-> cash transfer doesn't age or spend money
+        }
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const d = a.date.localeCompare(b.date);
+      if (d !== 0) return d;
+      // Process inflows before outflows on the same date
+      if (a.amountMilliunits > 0n && b.amountMilliunits < 0n) return -1;
+      if (a.amountMilliunits < 0n && b.amountMilliunits > 0n) return 1;
+      return a.id.localeCompare(b.id);
+    });
+
+  const queue: Array<{ date: string; remaining: bigint }> = [];
+  const outflowAges: Array<{ monthKey: string; ageDays: number }> = [];
+
+  for (const tx of cashEvents) {
+    if (tx.amountMilliunits > 0n) {
+      queue.push({ date: tx.date, remaining: tx.amountMilliunits });
+    } else if (tx.amountMilliunits < 0n) {
+      let toConsume = absBigInt(tx.amountMilliunits);
+      let weightedAgeSum = 0;
+      let consumedTotal = 0;
+
+      while (toConsume > 0n && queue.length > 0) {
+        const head = queue[0]!;
+        const take = head.remaining <= toConsume ? head.remaining : toConsume;
+        const age = daysDiff(tx.date, head.date);
+        const takeNum = Number(take);
+        weightedAgeSum += age * takeNum;
+        consumedTotal += takeNum;
+        head.remaining -= take;
+        toConsume -= take;
+        if (head.remaining === 0n) {
+          queue.shift();
+        }
+      }
+
+      const txAge = consumedTotal > 0 ? weightedAgeSum / consumedTotal : 0;
+      outflowAges.push({ monthKey: dateToMonthKey(tx.date), ageDays: txAge });
+    }
+  }
+
+  const calcAverageForSlice = (
+    items: Array<{ monthKey: string; ageDays: number }>,
+  ): number => {
+    if (items.length === 0) return 0;
+    const recent = items.slice(-10);
+    const avg = recent.reduce((acc, x) => acc + x.ageDays, 0) / recent.length;
+    return Math.round(avg);
+  };
+
+  const startMonth = addMonths(endMonth, -(rangeMonths - 1));
+  const months = getMonthSequence(startMonth, endMonth);
+
+  const points: AgeOfMoneyPoint[] = months.map((mk) => {
+    const upToMonth = outflowAges.filter((o) => o.monthKey <= mk);
+    return {
+      monthKey: mk,
+      ageDays: calcAverageForSlice(upToMonth),
+    };
+  });
+
+  const currentAgeDays = calcAverageForSlice(outflowAges);
+  void isOnBudgetAccount;
+
+  return { currentAgeDays, points };
+}
+
 /**
  * Generates an RFC-4180 CSV string for report exports (FR-079).
  */
-export function toCsv(headers: string[], rows: Array<Array<string | number>>): string {
+export function toCsv(
+  headers: string[],
+  rows: Array<Array<string | number>>,
+): string {
   const escapeCell = (val: string | number): string => {
     const s = String(val);
-    if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+    if (
+      s.includes(",") ||
+      s.includes('"') ||
+      s.includes("\n") ||
+      s.includes("\r")
+    ) {
       return `"${s.replaceAll('"', '""')}"`;
     }
     return s;

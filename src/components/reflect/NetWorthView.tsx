@@ -55,7 +55,10 @@ export function NetWorthView({
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Net Worth
           </div>
-          <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
+          <div
+            data-money="true"
+            className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900"
+          >
             {formatMoney(BigInt(data.currentNetWorth), plan)}
           </div>
         </div>
@@ -63,7 +66,10 @@ export function NetWorthView({
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Assets
           </div>
-          <div className="mt-1 text-2xl font-bold tabular-nums text-emerald-700">
+          <div
+            data-money="true"
+            className="mt-1 text-2xl font-bold tabular-nums text-emerald-700"
+          >
             {formatMoney(BigInt(data.currentAssets), plan)}
           </div>
         </div>
@@ -71,7 +77,10 @@ export function NetWorthView({
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Debts
           </div>
-          <div className="mt-1 text-2xl font-bold tabular-nums text-rose-700">
+          <div
+            data-money="true"
+            className="mt-1 text-2xl font-bold tabular-nums text-rose-700"
+          >
             {formatMoney(BigInt(data.currentDebts), plan)}
           </div>
         </div>
@@ -80,6 +89,7 @@ export function NetWorthView({
             Change in Net Worth
           </div>
           <div
+            data-money="true"
             className={`mt-1 text-2xl font-bold tabular-nums ${
               change >= 0n ? "text-emerald-700" : "text-rose-700"
             }`}
@@ -155,16 +165,26 @@ export function NetWorthView({
                     <td className="py-2.5 font-medium text-slate-900">
                       {formatMonthShort(m.monthKey)}
                     </td>
-                    <td className="py-2.5 text-right tabular-nums text-emerald-700">
+                    <td
+                      data-money="true"
+                      className="py-2.5 text-right tabular-nums text-emerald-700"
+                    >
                       {formatMoney(BigInt(m.assets), plan)}
                     </td>
-                    <td className="py-2.5 text-right tabular-nums text-rose-700">
+                    <td
+                      data-money="true"
+                      className="py-2.5 text-right tabular-nums text-rose-700"
+                    >
                       {formatMoney(BigInt(m.debts), plan)}
                     </td>
-                    <td className="py-2.5 text-right font-bold tabular-nums text-slate-900">
+                    <td
+                      data-money="true"
+                      className="py-2.5 text-right font-bold tabular-nums text-slate-900"
+                    >
                       {formatMoney(BigInt(m.netWorth), plan)}
                     </td>
                     <td
+                      data-money="true"
                       className={`py-2.5 text-right tabular-nums ${
                         mc >= 0n ? "text-emerald-700" : "text-rose-700"
                       }`}

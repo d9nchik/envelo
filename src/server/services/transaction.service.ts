@@ -159,6 +159,7 @@ export async function listTransactions(
       approved: t.approved,
       flagColor: t.flagColor,
       isSplit: t.isSplit,
+      matchedTransactionId: t.matchedTransactionId,
       runningBalance: filter.accountId
         ? (runningBalanceById.get(t.id) ?? 0n).toString()
         : undefined,
@@ -846,5 +847,236 @@ export async function deleteTransaction(
 
     await cleanupPairedTransfers(tx, planId, existing);
     await tx.delete(transactions).where(eq(transactions.id, existing.id));
+  });
+}
+
+export type BulkTransactionAction =
+  | { action: "approve"; transactionIds: string[] }
+  | { action: "approve_all"; accountId?: string }
+  | { action: "reject"; transactionIds: string[] }
+  | { action: "categorize"; transactionIds: string[]; categoryId: string | null }
+  | { action: "move_account"; transactionIds: string[]; targetAccountId: string }
+  | { action: "toggle_cleared"; transactionIds: string[] }
+  | {
+      action: "set_flag";
+      transactionIds: string[];
+      flagColor: "red" | "orange" | "yellow" | "green" | "blue" | "purple" | null;
+    }
+  | { action: "duplicate"; transactionIds: string[] }
+  | { action: "match"; transactionIds: string[] }
+  | { action: "unmatch"; transactionIds: string[] }
+  | { action: "delete"; transactionIds: string[]; confirmReconciledEdit?: boolean };
+
+/**
+ * Bulk transaction operations (FR-067).
+ */
+export async function bulkActionTransactions(
+  planId: string,
+  input: BulkTransactionAction,
+): Promise<{ affectedCount: number }> {
+  return db.transaction(async (tx) => {
+    const now = new Date();
+
+    if (input.action === "approve_all") {
+      const cond = input.accountId
+        ? and(
+            eq(transactions.planId, planId),
+            eq(transactions.accountId, input.accountId),
+            eq(transactions.approved, false),
+          )
+        : and(
+            eq(transactions.planId, planId),
+            eq(transactions.approved, false),
+          );
+      const updated = await tx
+        .update(transactions)
+        .set({ approved: true, updatedAt: now })
+        .where(cond)
+        .returning({ id: transactions.id });
+      return { affectedCount: updated.length };
+    }
+
+    const ids = input.transactionIds;
+    if (ids.length === 0) return { affectedCount: 0 };
+
+    const selected = await tx
+      .select()
+      .from(transactions)
+      .where(and(eq(transactions.planId, planId), inArray(transactions.id, ids)));
+    if (selected.length === 0) return { affectedCount: 0 };
+
+    switch (input.action) {
+      case "approve": {
+        await tx
+          .update(transactions)
+          .set({ approved: true, updatedAt: now })
+          .where(and(eq(transactions.planId, planId), inArray(transactions.id, ids)));
+        return { affectedCount: selected.length };
+      }
+      case "reject": {
+        // Reject unapproved/imported transactions by deleting them
+        for (const row of selected) {
+          if (row.approved) continue;
+          await cleanupPairedTransfers(tx, planId, row);
+          await tx.delete(transactions).where(eq(transactions.id, row.id));
+        }
+        return { affectedCount: selected.filter((r) => !r.approved).length };
+      }
+      case "categorize": {
+        await tx
+          .update(transactions)
+          .set({ categoryId: input.categoryId, updatedAt: now })
+          .where(
+            and(
+              eq(transactions.planId, planId),
+              inArray(transactions.id, ids),
+              eq(transactions.isSplit, false),
+            ),
+          );
+        return { affectedCount: selected.length };
+      }
+      case "move_account": {
+        const [dst] = await tx
+          .select({ id: accounts.id })
+          .from(accounts)
+          .where(
+            and(
+              eq(accounts.id, input.targetAccountId),
+              eq(accounts.planId, planId),
+            ),
+          )
+          .limit(1);
+        if (!dst) throw new HttpError(404, "Target account not found");
+
+        await tx
+          .update(transactions)
+          .set({ accountId: dst.id, updatedAt: now })
+          .where(and(eq(transactions.planId, planId), inArray(transactions.id, ids)));
+        return { affectedCount: selected.length };
+      }
+      case "toggle_cleared": {
+        let count = 0;
+        for (const row of selected) {
+          if (row.cleared === "reconciled") continue;
+          const next = row.cleared === "uncleared" ? "cleared" : "uncleared";
+          await tx
+            .update(transactions)
+            .set({ cleared: next, updatedAt: now })
+            .where(eq(transactions.id, row.id));
+          count++;
+        }
+        return { affectedCount: count };
+      }
+      case "set_flag": {
+        await tx
+          .update(transactions)
+          .set({ flagColor: input.flagColor, updatedAt: now })
+          .where(and(eq(transactions.planId, planId), inArray(transactions.id, ids)));
+        return { affectedCount: selected.length };
+      }
+      case "duplicate": {
+        for (const row of selected) {
+          const [dup] = await tx
+            .insert(transactions)
+            .values({
+              planId,
+              accountId: row.accountId,
+              date: row.date,
+              payeeId: row.payeeId,
+              categoryId: row.categoryId,
+              memo: row.memo,
+              amountMilliunits: row.amountMilliunits,
+              cleared: "uncleared",
+              approved: true,
+              flagColor: row.flagColor,
+              isSplit: row.isSplit,
+            })
+            .returning({ id: transactions.id });
+
+          if (row.isSplit && dup) {
+            const subs = await tx
+              .select()
+              .from(subTransactions)
+              .where(eq(subTransactions.transactionId, row.id));
+            if (subs.length > 0) {
+              await tx.insert(subTransactions).values(
+                subs.map((s) => ({
+                  planId,
+                  transactionId: dup.id,
+                  categoryId: s.categoryId,
+                  payeeId: s.payeeId,
+                  memo: s.memo,
+                  amountMilliunits: s.amountMilliunits,
+                })),
+              );
+            }
+          }
+        }
+        return { affectedCount: selected.length };
+      }
+      case "match": {
+        if (selected.length !== 2) {
+          throw new HttpError(400, "Select exactly 2 transactions of the same amount to match");
+        }
+        const [a, b] = selected as [typeof selected[number], typeof selected[number]];
+        if (
+          a.accountId !== b.accountId ||
+          a.amountMilliunits !== b.amountMilliunits
+        ) {
+          throw new HttpError(
+            400,
+            "Matched transactions must be in the same account and have the exact same amount",
+          );
+        }
+        // Keep the categorized/manual one, merge cleared & importId from the other, delete duplicate
+        const keep = a.categoryId || !b.categoryId ? a : b;
+        const drop = keep.id === a.id ? b : a;
+        await tx
+          .update(transactions)
+          .set({
+            cleared:
+              keep.cleared === "reconciled" || drop.cleared === "reconciled"
+                ? "reconciled"
+                : "cleared",
+            importId: keep.importId ?? drop.importId,
+            matchedTransactionId: keep.id,
+            memo: keep.memo || drop.memo,
+            approved: false,
+            updatedAt: now,
+          })
+          .where(eq(transactions.id, keep.id));
+        await tx.delete(transactions).where(eq(transactions.id, drop.id));
+        return { affectedCount: 1 };
+      }
+      case "unmatch": {
+        let count = 0;
+        for (const row of selected) {
+          if (!row.matchedTransactionId) continue;
+          await tx
+            .update(transactions)
+            .set({ matchedTransactionId: null, updatedAt: now })
+            .where(eq(transactions.id, row.id));
+          count++;
+        }
+        return { affectedCount: count };
+      }
+      case "delete": {
+        if (
+          selected.some((r) => r.cleared === "reconciled") &&
+          !input.confirmReconciledEdit
+        ) {
+          throw new HttpError(
+            409,
+            "Selection includes reconciled transactions. Confirm before deleting.",
+            "RECONCILED_CONFIRM_REQUIRED",
+          );
+        }
+        for (const row of selected) {
+          await cleanupPairedTransfers(tx, planId, row);
+          await tx.delete(transactions).where(eq(transactions.id, row.id));
+        }
+        return { affectedCount: selected.length };
+      }
+    }
   });
 }

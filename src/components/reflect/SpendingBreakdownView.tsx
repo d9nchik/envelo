@@ -81,7 +81,10 @@ export function SpendingBreakdownView({
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Total Spending
           </div>
-          <div className="mt-1 text-xl font-bold tabular-nums text-slate-900">
+          <div
+            data-money="true"
+            className="mt-1 text-xl font-bold tabular-nums text-slate-900"
+          >
             {formatMoney(BigInt(data.totalSpending), plan)}
           </div>
         </div>
@@ -89,7 +92,10 @@ export function SpendingBreakdownView({
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Avg Monthly Spending
           </div>
-          <div className="mt-1 text-xl font-bold tabular-nums text-slate-900">
+          <div
+            data-money="true"
+            className="mt-1 text-xl font-bold tabular-nums text-slate-900"
+          >
             {formatMoney(BigInt(data.averageMonthlySpending), plan)}
           </div>
         </div>
@@ -97,7 +103,10 @@ export function SpendingBreakdownView({
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Avg Daily Spending
           </div>
-          <div className="mt-1 text-xl font-bold tabular-nums text-slate-900">
+          <div
+            data-money="true"
+            className="mt-1 text-xl font-bold tabular-nums text-slate-900"
+          >
             {formatMoney(BigInt(data.averageDailySpending), plan)}
           </div>
         </div>
@@ -120,7 +129,10 @@ export function SpendingBreakdownView({
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Largest Outflow
           </div>
-          <div className="mt-1 text-base font-bold tabular-nums text-slate-900">
+          <div
+            data-money="true"
+            className="mt-1 text-base font-bold tabular-nums text-slate-900"
+          >
             {data.largestOutflow
               ? formatMoney(BigInt(data.largestOutflow.amount), plan)
               : "—"}
@@ -250,7 +262,10 @@ export function SpendingBreakdownView({
                       <td className="py-2.5 text-right tabular-nums text-slate-600">
                         {r.percentage.toFixed(1)}%
                       </td>
-                      <td className="py-2.5 text-right font-semibold tabular-nums text-slate-900">
+                      <td
+                        data-money="true"
+                        className="py-2.5 text-right font-semibold tabular-nums text-slate-900"
+                      >
                         {formatMoney(BigInt(r.totalMilliunits), plan)}
                       </td>
                     </tr>

@@ -3,16 +3,22 @@ import { requirePlanAccess } from "@/lib/auth/plan-guard";
 import { requireUser } from "@/lib/auth/session";
 import { assertSameOrigin, handleRouteError, jsonOk } from "@/lib/http";
 import { parseMilliunits } from "@/domain/milliunits";
-import {
-  deleteTarget,
-  upsertMonthlyTarget,
-} from "@/server/services/budget.service";
+import { deleteTarget, upsertTarget } from "@/server/services/budget.service";
 
 const upsertTargetSchema = z.object({
-  behavior: z.enum(["set_aside", "refill"]),
+  cadence: z.enum(["weekly", "monthly", "yearly", "custom"]).default("monthly"),
+  behavior: z.enum(["set_aside", "refill", "balance"]),
   targetAmountMilliunits: z.string(),
-  dayOfMonth: z.number().int().min(1).max(31).nullable().default(1),
-  isLastDayOfMonth: z.boolean().default(false),
+  dayOfWeek: z.number().int().min(0).max(6).nullable().optional(),
+  dayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
+  isLastDayOfMonth: z.boolean().optional(),
+  dueDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional(),
+  repeatEveryN: z.number().int().min(1).max(120).nullable().optional(),
+  repeatUnit: z.enum(["month", "year"]).nullable().optional(),
 });
 
 export async function PUT(
@@ -26,12 +32,18 @@ export async function PUT(
     await requirePlanAccess(user.id, planId);
     const body = upsertTargetSchema.parse(await request.json());
 
-    const target = await upsertMonthlyTarget(planId, categoryId, {
+    const target = await upsertTarget(planId, categoryId, {
+      cadence: body.cadence,
       behavior: body.behavior,
       targetAmountMilliunits: parseMilliunits(body.targetAmountMilliunits),
-      dayOfMonth: body.dayOfMonth,
-      isLastDayOfMonth: body.isLastDayOfMonth,
+      dayOfWeek: body.dayOfWeek ?? null,
+      dayOfMonth: body.dayOfMonth ?? null,
+      isLastDayOfMonth: body.isLastDayOfMonth ?? false,
+      dueDate: body.dueDate ?? null,
+      repeatEveryN: body.repeatEveryN ?? null,
+      repeatUnit: body.repeatUnit ?? null,
     });
+
     return jsonOk({
       target: target
         ? {
@@ -40,8 +52,12 @@ export async function PUT(
             cadence: target.cadence,
             behavior: target.behavior,
             targetAmountMilliunits: target.targetAmountMilliunits.toString(),
+            dayOfWeek: target.dayOfWeek,
             dayOfMonth: target.dayOfMonth,
             isLastDayOfMonth: target.isLastDayOfMonth,
+            dueDate: target.dueDate,
+            repeatEveryN: target.repeatEveryN,
+            repeatUnit: target.repeatUnit,
           }
         : null,
     });

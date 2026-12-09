@@ -9,9 +9,11 @@ import {
   transactions,
 } from "@/db/schema";
 import {
+  computeAgeOfMoney,
   computeIncomeVsExpense,
   computeNetWorth,
   computeSpendingBreakdown,
+  computeSpendingTrends,
   type ReportSubTransaction,
   type ReportTransaction,
 } from "@/domain/reports-engine";
@@ -183,4 +185,51 @@ export async function getIncomeVsExpenseReport(
     totalExpense: serializeRow(res.totalExpense),
     netIncome: serializeRow(res.netIncome),
   };
+}
+
+export async function getSpendingTrendsReport(
+  planId: string,
+  params: {
+    startMonth: string;
+    endMonth: string;
+    accountIds?: string[];
+    categoryIds?: string[];
+  },
+) {
+  const { catRows, reportTxs } = await loadReportDataset(planId);
+  const res = computeSpendingTrends({
+    transactions: reportTxs,
+    categories: catRows,
+    startMonth: params.startMonth,
+    endMonth: params.endMonth,
+    accountIds: params.accountIds,
+    categoryIds: params.categoryIds,
+  });
+
+  return {
+    totalSpending: res.totalSpending.toString(),
+    averageMonthlySpending: res.averageMonthlySpending.toString(),
+    months: res.months.map((m) => ({
+      monthKey: m.monthKey,
+      totalSpending: m.totalSpending.toString(),
+      deltaFromAverage: m.deltaFromAverage.toString(),
+      deltaPct: m.deltaPct,
+    })),
+  };
+}
+
+export async function getAgeOfMoneyReport(
+  planId: string,
+  params: {
+    endMonth: string;
+    rangeMonths: 6 | 12 | 24;
+  },
+) {
+  const { accRows, reportTxs } = await loadReportDataset(planId);
+  return computeAgeOfMoney({
+    accounts: accRows,
+    transactions: reportTxs,
+    endMonth: params.endMonth,
+    rangeMonths: params.rangeMonths,
+  });
 }

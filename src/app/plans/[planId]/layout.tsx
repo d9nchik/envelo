@@ -2,7 +2,11 @@ import React from "react";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/session";
 import { requirePlanAccess } from "@/lib/auth/plan-guard";
-import { listUserPlans, toPlanDTO } from "@/server/services/plan.service";
+import {
+  getFlagLabels,
+  listUserPlans,
+  toPlanDTO,
+} from "@/server/services/plan.service";
 import { listAccountsWithBalances } from "@/server/services/account.service";
 import { PlanProvider } from "@/components/shell/PlanProvider";
 import { AppSidebar } from "@/components/shell/AppSidebar";
@@ -27,9 +31,10 @@ export default async function PlanShellLayout({
     redirect("/plans");
   }
 
-  const [allPlans, accounts] = await Promise.all([
+  const [allPlans, accounts, flagLabels] = await Promise.all([
     listUserPlans(user.id),
     listAccountsWithBalances(planId),
+    getFlagLabels(planId),
   ]);
 
   return (
@@ -38,6 +43,7 @@ export default async function PlanShellLayout({
       initialPlan={plan}
       initialAllPlans={allPlans}
       initialAccounts={accounts}
+      initialFlagLabels={flagLabels}
     >
       <div className="flex h-screen w-screen overflow-hidden bg-slate-50">
         <AppSidebar />
