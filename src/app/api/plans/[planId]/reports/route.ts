@@ -1,0 +1,177 @@
+import { NextResponse } from "next/server";
+import { requirePlanAccess } from "@/lib/auth/plan-guard";
+import { requireUser } from "@/lib/auth/session";
+import { handleRouteError, HttpError, jsonOk } from "@/lib/http";
+import {
+  addMonths,
+  currentMonthKey,
+  formatMoney,
+  todayIsoDate,
+} from "@/domain/formatting";
+import { toCsv } from "@/domain/reports-engine";
+import {
+  getIncomeVsExpenseReport,
+  getNetWorthReport,
+  getSpendingBreakdownReport,
+} from "@/server/services/report.service";
+
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ planId: string }> },
+) {
+  try {
+    const user = await requireUser();
+    const { planId } = await context.params;
+    const { plan } = await requirePlanAccess(user.id, planId);
+
+    const url = new URL(request.url);
+    const type = url.searchParams.get("type") ?? "spending-breakdown";
+    const format = url.searchParams.get("format");
+    const accountIdsParam = url.searchParams.get("accountIds");
+    const categoryIdsParam = url.searchParams.get("categoryIds");
+    const accountIds = accountIdsParam
+      ? accountIdsParam.split(",").filter(Boolean)
+      : undefined;
+    const categoryIds = categoryIdsParam
+      ? categoryIdsParam.split(",").filter(Boolean)
+      : undefined;
+
+    const curMonth = currentMonthKey();
+    const fmtOpts = {
+      currencyCode: plan.currencyCode,
+      currencyPlacement: plan.currencyPlacement,
+      numberFormat: plan.numberFormat,
+    };
+
+    if (type === "spending-breakdown") {
+      const startDate =
+        url.searchParams.get("startDate") ?? `${addMonths(curMonth, -2)}-01`;
+      const endDate = url.searchParams.get("endDate") ?? todayIsoDate();
+      const report = await getSpendingBreakdownReport(planId, {
+        startDate,
+        endDate,
+        accountIds,
+        categoryIds,
+      });
+
+      if (format === "csv") {
+        const csv = toCsv(
+          ["Category", "Group", "Total Spending", "Share (%)", "Transactions"],
+          report.byCategory.map((r) => [
+            r.name,
+            r.groupName ?? "",
+            formatMoney(BigInt(r.totalMilliunits), fmtOpts),
+            `${r.percentage.toFixed(2)}%`,
+            r.transactionCount,
+          ]),
+        );
+        return new NextResponse(csv, {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="spending-breakdown-${startDate}-to-${endDate}.csv"`,
+          },
+        });
+      }
+      return jsonOk({ report });
+    }
+
+    if (type === "net-worth") {
+      const startMonth =
+        url.searchParams.get("startMonth") ?? addMonths(curMonth, -5);
+      const endMonth = url.searchParams.get("endMonth") ?? curMonth;
+      const report = await getNetWorthReport(planId, {
+        startMonth,
+        endMonth,
+        accountIds,
+      });
+
+      if (format === "csv") {
+        const csv = toCsv(
+          ["Month", "Assets", "Debts", "Net Worth", "Monthly Change"],
+          report.months.map((m) => [
+            m.monthKey,
+            formatMoney(BigInt(m.assets), fmtOpts),
+            formatMoney(BigInt(m.debts), fmtOpts),
+            formatMoney(BigInt(m.netWorth), fmtOpts),
+            formatMoney(BigInt(m.monthlyChange), fmtOpts),
+          ]),
+        );
+        return new NextResponse(csv, {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="net-worth-${startMonth}-to-${endMonth}.csv"`,
+          },
+        });
+      }
+      return jsonOk({ report });
+    }
+
+    if (type === "income-expense") {
+      const startMonth =
+        url.searchParams.get("startMonth") ?? addMonths(curMonth, -5);
+      const endMonth = url.searchParams.get("endMonth") ?? curMonth;
+      const report = await getIncomeVsExpenseReport(planId, {
+        startMonth,
+        endMonth,
+        accountIds,
+        categoryIds,
+      });
+
+      if (format === "csv") {
+        const headers = ["Section", "Item", ...report.months, "Average", "Total"];
+        const rows: Array<Array<string | number>> = [];
+        for (const r of report.incomeRows) {
+          rows.push([
+            "Income",
+            r.name,
+            ...report.months.map((m) => formatMoney(BigInt(r.byMonth[m] ?? "0"), fmtOpts)),
+            formatMoney(BigInt(r.average), fmtOpts),
+            formatMoney(BigInt(r.total), fmtOpts),
+          ]);
+        }
+        rows.push([
+          "Income",
+          "Total Income",
+          ...report.months.map((m) =>
+            formatMoney(BigInt(report.totalIncome.byMonth[m] ?? "0"), fmtOpts),
+          ),
+          formatMoney(BigInt(report.totalIncome.average), fmtOpts),
+          formatMoney(BigInt(report.totalIncome.total), fmtOpts),
+        ]);
+        for (const g of report.expenseGroups) {
+          for (const c of g.categories) {
+            rows.push([
+              g.name,
+              c.name,
+              ...report.months.map((m) => formatMoney(BigInt(c.byMonth[m] ?? "0"), fmtOpts)),
+              formatMoney(BigInt(c.average), fmtOpts),
+              formatMoney(BigInt(c.total), fmtOpts),
+            ]);
+          }
+        }
+        rows.push([
+          "Summary",
+          "Net Income",
+          ...report.months.map((m) =>
+            formatMoney(BigInt(report.netIncome.byMonth[m] ?? "0"), fmtOpts),
+          ),
+          formatMoney(BigInt(report.netIncome.average), fmtOpts),
+          formatMoney(BigInt(report.netIncome.total), fmtOpts),
+        ]);
+
+        const csv = toCsv(headers, rows);
+        return new NextResponse(csv, {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="income-vs-expense-${startMonth}-to-${endMonth}.csv"`,
+          },
+        });
+      }
+      return jsonOk({ report });
+    }
+
+    throw new HttpError(400, `Unknown report type: "${type}"`);
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}

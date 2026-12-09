@@ -1,0 +1,420 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import {
+  BarChart3,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CreditCard,
+  Landmark,
+  LayoutGrid,
+  LogOut,
+  Plus,
+  Settings,
+  Star,
+  Wallet,
+} from "lucide-react";
+import { usePlan } from "./PlanProvider";
+import { currentMonthKey, formatMoney } from "@/domain/formatting";
+import type { SidebarAccountDTO } from "@/lib/types";
+import { apiFetch } from "@/lib/client-api";
+
+export function AppSidebar() {
+  const {
+    user,
+    plan,
+    allPlans,
+    accounts,
+    openPlanSettings,
+    openAddAccount,
+  } = usePlan();
+  const pathname = usePathname();
+  const router = useRouter();
+
+  const [collapsed, setCollapsed] = useState(false);
+  const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({
+    STARRED: true,
+    CASH: true,
+    CREDIT: true,
+    LOANS: true,
+    TRACKING: true,
+    CLOSED: false,
+  });
+
+  // Shift+. collapses/expands sidebar (FR-009)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.shiftKey && e.key === ">") {
+        e.preventDefault();
+        setCollapsed((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const curMonth = currentMonthKey();
+
+  const openAccounts = accounts.filter((a) => !a.closed);
+  const closedAccounts = accounts.filter((a) => a.closed);
+  const starredAccounts = openAccounts.filter((a) => a.starred);
+  const cashAccounts = openAccounts.filter((a) => a.accountGroup === "cash");
+  const creditAccounts = openAccounts.filter((a) => a.accountGroup === "credit");
+  const loanAccounts = openAccounts.filter((a) => a.accountGroup === "loan");
+  const trackingAccounts = openAccounts.filter(
+    (a) => a.accountGroup === "tracking",
+  );
+
+  const sections: Array<{ key: string; label: string; items: SidebarAccountDTO[] }> =
+    [
+      ...(starredAccounts.length > 0
+        ? [{ key: "STARRED", label: "STARRED", items: starredAccounts }]
+        : []),
+      { key: "CASH", label: "CASH", items: cashAccounts },
+      ...(creditAccounts.length > 0
+        ? [{ key: "CREDIT", label: "CREDIT", items: creditAccounts }]
+        : []),
+      ...(loanAccounts.length > 0
+        ? [{ key: "LOANS", label: "LOANS", items: loanAccounts }]
+        : []),
+      ...(trackingAccounts.length > 0
+        ? [{ key: "TRACKING", label: "TRACKING", items: trackingAccounts }]
+        : []),
+      ...(closedAccounts.length > 0
+        ? [{ key: "CLOSED", label: "CLOSED", items: closedAccounts }]
+        : []),
+    ];
+
+  const handleLogout = async () => {
+    await apiFetch("/api/auth/logout", { method: "POST" });
+    router.push("/login");
+    router.refresh();
+  };
+
+  const isPlanActive = pathname.includes("/budget/");
+  const isReflectActive = pathname.includes("/reflect");
+  const isAllAccountsActive = pathname === `/plans/${plan.id}/accounts`;
+
+  if (collapsed) {
+    return (
+      <aside className="flex h-screen w-14 shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900 py-3 text-slate-200">
+        <div className="flex flex-col items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-600 text-white">
+            <Wallet className="h-5 w-5" />
+          </div>
+          <Link
+            href={`/plans/${plan.id}/budget/${curMonth}`}
+            title="Plan"
+            className={`rounded-lg p-2 transition ${
+              isPlanActive ? "bg-teal-700 text-white" : "hover:bg-slate-800"
+            }`}
+          >
+            <LayoutGrid className="h-5 w-5" />
+          </Link>
+          <Link
+            href={`/plans/${plan.id}/reflect/spending-breakdown`}
+            title="Reflect"
+            className={`rounded-lg p-2 transition ${
+              isReflectActive ? "bg-teal-700 text-white" : "hover:bg-slate-800"
+            }`}
+          >
+            <BarChart3 className="h-5 w-5" />
+          </Link>
+          <Link
+            href={`/plans/${plan.id}/accounts`}
+            title="All Accounts"
+            className={`rounded-lg p-2 transition ${
+              isAllAccountsActive ? "bg-teal-700 text-white" : "hover:bg-slate-800"
+            }`}
+          >
+            <Landmark className="h-5 w-5" />
+          </Link>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          title="Expand Sidebar (Shift+.)"
+          className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white"
+        >
+          <ChevronRight className="h-5 w-5" />
+        </button>
+      </aside>
+    );
+  }
+
+  return (
+    <aside className="flex h-screen w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-900 text-slate-100">
+      {/* Top Plan Switcher + Settings */}
+      <div className="flex items-center justify-between gap-1 border-b border-slate-800 px-3 py-3">
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button
+              type="button"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-slate-800"
+            >
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-teal-600 text-white">
+                <Wallet className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-semibold text-white">
+                  {plan.name}
+                </div>
+                <div className="truncate text-[11px] text-slate-400">
+                  {plan.currencyCode}
+                </div>
+              </div>
+              <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              sideOffset={6}
+              align="start"
+              className="z-50 w-60 rounded-xl border border-slate-200 bg-white p-1.5 text-slate-900 shadow-xl"
+            >
+              <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Recent Plans
+              </div>
+              {allPlans.map((p) => (
+                <DropdownMenu.Item
+                  key={p.id}
+                  onSelect={() =>
+                    router.push(`/plans/${p.id}/budget/${curMonth}`)
+                  }
+                  className={`flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-sm outline-none hover:bg-slate-100 ${
+                    p.id === plan.id
+                      ? "bg-teal-50 font-semibold text-teal-800"
+                      : ""
+                  }`}
+                >
+                  <span className="truncate">{p.name}</span>
+                  <span className="text-xs text-slate-400">{p.currencyCode}</span>
+                </DropdownMenu.Item>
+              ))}
+              <DropdownMenu.Separator className="my-1.5 h-px bg-slate-200" />
+              <DropdownMenu.Item
+                onSelect={() => router.push("/plans")}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-teal-700 outline-none hover:bg-slate-100"
+              >
+                <Plus className="h-4 w-4" />
+                New Plan / View All Plans
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button
+              type="button"
+              aria-label="Settings"
+              className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              sideOffset={6}
+              align="end"
+              className="z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 text-slate-900 shadow-xl"
+            >
+              <div className="border-b border-slate-100 px-2.5 py-2">
+                <div className="truncate text-xs font-semibold text-slate-900">
+                  {user.displayName}
+                </div>
+                <div className="truncate text-[11px] text-slate-500">
+                  {user.email}
+                </div>
+              </div>
+              <DropdownMenu.Item
+                onSelect={openPlanSettings}
+                className="mt-1 flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm outline-none hover:bg-slate-100"
+              >
+                <Settings className="h-4 w-4 text-slate-500" />
+                Plan Settings
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => router.push("/plans")}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm outline-none hover:bg-slate-100"
+              >
+                <Wallet className="h-4 w-4 text-slate-500" />
+                View All Plans
+              </DropdownMenu.Item>
+              <DropdownMenu.Separator className="my-1.5 h-px bg-slate-200" />
+              <DropdownMenu.Item
+                onSelect={handleLogout}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-red-600 outline-none hover:bg-red-50"
+              >
+                <LogOut className="h-4 w-4" />
+                Log Out
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      </div>
+
+      {/* Primary Navigation */}
+      <nav className="space-y-0.5 px-2.5 py-3">
+        <Link
+          href={`/plans/${plan.id}/budget/${curMonth}`}
+          className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+            isPlanActive
+              ? "bg-teal-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800 hover:text-white"
+          }`}
+        >
+          <LayoutGrid className="h-4 w-4" />
+          Plan
+        </Link>
+        <Link
+          href={`/plans/${plan.id}/reflect/spending-breakdown`}
+          className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+            isReflectActive
+              ? "bg-teal-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800 hover:text-white"
+          }`}
+        >
+          <BarChart3 className="h-4 w-4" />
+          Reflect
+        </Link>
+        <Link
+          href={`/plans/${plan.id}/accounts`}
+          className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+            isAllAccountsActive
+              ? "bg-teal-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800 hover:text-white"
+          }`}
+        >
+          <Landmark className="h-4 w-4" />
+          All Accounts
+        </Link>
+      </nav>
+
+      {/* Account Groups */}
+      <div className="flex-1 overflow-y-auto px-2.5 pb-4">
+        {sections.map((section) => {
+          const isOpen = sectionOpen[section.key] ?? true;
+          const subtotal = section.items.reduce(
+            (acc, item) => acc + BigInt(item.workingBalance),
+            0n,
+          );
+          return (
+            <div key={section.key} className="mt-3">
+              <button
+                type="button"
+                onClick={() =>
+                  setSectionOpen((prev) => ({
+                    ...prev,
+                    [section.key]: !isOpen,
+                  }))
+                }
+                className="flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 hover:bg-slate-800/70 hover:text-slate-200"
+              >
+                <span className="flex items-center gap-1">
+                  {isOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  {section.key === "STARRED" && (
+                    <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                  )}
+                  {section.label}
+                </span>
+                <span
+                  className={`tabular-nums ${
+                    subtotal < 0n ? "text-rose-400" : "text-slate-300"
+                  }`}
+                >
+                  {formatMoney(subtotal, plan)}
+                </span>
+              </button>
+
+              {isOpen && (
+                <div className="mt-1 space-y-0.5">
+                  {section.items.length === 0 ? (
+                    <div className="px-3 py-1.5 text-xs italic text-slate-500">
+                      No accounts yet
+                    </div>
+                  ) : (
+                    section.items.map((acc) => {
+                      const active =
+                        pathname === `/plans/${plan.id}/accounts/${acc.id}`;
+                      const bal = BigInt(acc.workingBalance);
+                      return (
+                        <Link
+                          key={acc.id}
+                          href={`/plans/${plan.id}/accounts/${acc.id}`}
+                          className={`flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-xs transition ${
+                            active
+                              ? "bg-teal-700/80 font-semibold text-white"
+                              : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {acc.accountGroup === "credit" && (
+                              <CreditCard className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            )}
+                            <span className="truncate">{acc.name}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 tabular-nums ${
+                              bal < 0n
+                                ? "text-rose-300"
+                                : active
+                                  ? "text-white"
+                                  : "text-slate-300"
+                            }`}
+                          >
+                            {formatMoney(bal, plan)}
+                          </span>
+                        </Link>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Footer Actions */}
+      <div className="flex items-center justify-between border-t border-slate-800 px-3 py-2.5">
+        <button
+          type="button"
+          onClick={openAddAccount}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-700"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          Add Account
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCollapsed(true)}
+          title="Collapse Sidebar (Shift+.)"
+          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+      </div>
+    </aside>
+  );
+}

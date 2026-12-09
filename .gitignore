@@ -1,8 +1,13 @@
 .DS_Store
 node_modules/
+.next/
+out/
 .env
 .env.local
+.env*.local
 dist/
 build/
 coverage/
 *.log
+*.tsbuildinfo
+next-env.d.ts

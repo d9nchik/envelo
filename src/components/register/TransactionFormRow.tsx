@@ -1,0 +1,615 @@
+"use client";
+
+import React, { useMemo, useState } from "react";
+import { Check, Plus, Trash2 } from "lucide-react";
+import type {
+  CategoryOptionDTO,
+  PayeeOptionDTO,
+  PlanDTO,
+  SidebarAccountDTO,
+  TransactionRowDTO,
+} from "@/lib/types";
+import { formatMoney, todayIsoDate } from "@/domain/formatting";
+import { absBigInt } from "@/domain/milliunits";
+import { MoneyInput } from "@/components/ui/MoneyInput";
+
+export interface TransactionDraftPayload {
+  accountId: string;
+  date: string;
+  payeeId: string | null;
+  payeeName: string | null;
+  categoryId: string | null;
+  memo: string;
+  amountMilliunits: string;
+  cleared: "uncleared" | "cleared" | "reconciled";
+  isSplit: boolean;
+  subTransactions: Array<{
+    categoryId: string | null;
+    payeeId: string | null;
+    payeeName: string | null;
+    memo: string;
+    amountMilliunits: string;
+  }>;
+}
+
+interface SplitRowDraft {
+  key: string;
+  categoryId: string;
+  transferPayeeId: string;
+  memo: string;
+  outflow: bigint;
+  inflow: bigint;
+}
+
+export function TransactionFormRow({
+  plan,
+  accounts,
+  defaultAccountId,
+  showAccountColumn,
+  payees,
+  categories,
+  initialTx,
+  onSave,
+  onCancel,
+}: {
+  plan: PlanDTO;
+  accounts: SidebarAccountDTO[];
+  defaultAccountId: string;
+  showAccountColumn: boolean;
+  payees: PayeeOptionDTO[];
+  categories: CategoryOptionDTO[];
+  initialTx?: TransactionRowDTO;
+  onSave: (
+    payload: TransactionDraftPayload,
+    addAnother: boolean,
+  ) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const initialAmt = initialTx ? BigInt(initialTx.amountMilliunits) : 0n;
+
+  const [accountId, setAccountId] = useState(
+    initialTx?.accountId ?? defaultAccountId,
+  );
+  const [date, setDate] = useState(initialTx?.date ?? todayIsoDate());
+  const [payeeText, setPayeeText] = useState(initialTx?.payeeName ?? "");
+  const [selectedPayeeId, setSelectedPayeeId] = useState<string | null>(
+    initialTx?.payeeId ?? null,
+  );
+  const [categoryValue, setCategoryValue] = useState<string>(
+    initialTx?.isSplit ? "__split__" : (initialTx?.categoryId ?? ""),
+  );
+  const [memo, setMemo] = useState(initialTx?.memo ?? "");
+  const [outflow, setOutflow] = useState<bigint>(
+    initialAmt < 0n ? absBigInt(initialAmt) : 0n,
+  );
+  const [inflow, setInflow] = useState<bigint>(initialAmt > 0n ? initialAmt : 0n);
+  const [cleared, setCleared] = useState<"uncleared" | "cleared" | "reconciled">(
+    initialTx?.cleared ?? "uncleared",
+  );
+
+  const [splits, setSplits] = useState<SplitRowDraft[]>(() => {
+    if (initialTx?.isSplit && initialTx.subTransactions.length > 0) {
+      return initialTx.subTransactions.map((s, idx) => {
+        const a = BigInt(s.amountMilliunits);
+        const matchingTransfer = payees.find(
+          (p) => p.id === s.payeeId && p.isTransferPayee,
+        );
+        return {
+          key: `sub-${idx}-${s.id}`,
+          categoryId: s.categoryId ?? "",
+          transferPayeeId: matchingTransfer?.id ?? "",
+          memo: s.memo,
+          outflow: a < 0n ? absBigInt(a) : 0n,
+          inflow: a > 0n ? a : 0n,
+        };
+      });
+    }
+    return [
+      { key: "sub-0", categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
+      { key: "sub-1", categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
+    ];
+  });
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const selectedAccount = accounts.find((a) => a.id === accountId);
+  const selectedPayee = useMemo(
+    () =>
+      payees.find(
+        (p) =>
+          p.id === selectedPayeeId ||
+          p.name.toLowerCase() === payeeText.trim().toLowerCase(),
+      ) ?? null,
+    [payees, selectedPayeeId, payeeText],
+  );
+
+  const isOnBudgetSource = selectedAccount?.onBudget ?? true;
+  const transferTargetAccount = selectedPayee?.transferAccountId
+    ? accounts.find((a) => a.id === selectedPayee.transferAccountId)
+    : undefined;
+
+  const isBothOnBudgetTransfer = Boolean(
+    selectedPayee?.isTransferPayee &&
+      isOnBudgetSource &&
+      transferTargetAccount?.onBudget,
+  );
+  const categoryNotNeeded = !isOnBudgetSource || isBothOnBudgetTransfer;
+  const isSplit = !categoryNotNeeded && categoryValue === "__split__";
+
+  const parentAmount = inflow > 0n ? inflow : -outflow;
+
+  const splitSum = splits.reduce(
+    (acc, s) => acc + (s.inflow > 0n ? s.inflow : -s.outflow),
+    0n,
+  );
+  const splitRemaining = parentAmount - splitSum;
+  const canSave = !saving && (!isSplit || splitRemaining === 0n);
+
+  // Group categories for select dropdown
+  const groupedCategories = useMemo(() => {
+    const rta = categories.filter((c) => c.isRta);
+    const byGroup = new Map<string, CategoryOptionDTO[]>();
+    for (const c of categories) {
+      if (c.isRta || c.isCreditCardPayment) continue;
+      const arr = byGroup.get(c.groupName) ?? [];
+      arr.push(c);
+      byGroup.set(c.groupName, arr);
+    }
+    return { rta, byGroup: Array.from(byGroup.entries()) };
+  }, [categories]);
+
+  const transferPayees = useMemo(
+    () =>
+      payees.filter(
+        (p) => p.isTransferPayee && p.transferAccountId !== accountId,
+      ),
+    [payees, accountId],
+  );
+
+  const handlePayeeInputChange = (val: string) => {
+    setPayeeText(val);
+    const exact = payees.find(
+      (p) => p.name.toLowerCase() === val.trim().toLowerCase(),
+    );
+    setSelectedPayeeId(exact?.id ?? null);
+    if (exact?.autoCategoryId && !categoryValue) {
+      setCategoryValue(exact.autoCategoryId);
+    }
+  };
+
+  const submit = async (addAnother: boolean) => {
+    if (!canSave) return;
+    setError(null);
+    setSaving(true);
+    try {
+      const payload: TransactionDraftPayload = {
+        accountId,
+        date,
+        payeeId: selectedPayee?.id ?? null,
+        payeeName: payeeText.trim() || null,
+        categoryId:
+          categoryNotNeeded || isSplit || !categoryValue ? null : categoryValue,
+        memo,
+        amountMilliunits: parentAmount.toString(),
+        cleared,
+        isSplit,
+        subTransactions: isSplit
+          ? splits.map((s) => ({
+              categoryId: s.transferPayeeId ? null : s.categoryId || null,
+              payeeId: s.transferPayeeId || null,
+              payeeName: null,
+              memo: s.memo,
+              amountMilliunits: (s.inflow > 0n ? s.inflow : -s.outflow).toString(),
+            }))
+          : [],
+      };
+      await onSave(payload, addAnother);
+      if (addAnother) {
+        setPayeeText("");
+        setSelectedPayeeId(null);
+        setCategoryValue("");
+        setMemo("");
+        setOutflow(0n);
+        setInflow(0n);
+        setCleared("uncleared");
+        setSplits([
+          { key: `sub-a-${Date.now()}`, categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
+          { key: `sub-b-${Date.now()}`, categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
+        ]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save transaction");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const datalistId = `payees-list-${initialTx?.id ?? "new"}`;
+
+  return (
+    <div className="border-b-2 border-teal-500 bg-teal-50/40 px-4 py-3 text-xs">
+      {error && (
+        <div className="mb-2 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-red-700">
+          {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-2 lg:grid-cols-12">
+        {showAccountColumn && (
+          <div className="lg:col-span-2">
+            <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
+              Account
+            </label>
+            <select
+              value={accountId}
+              onChange={(e) => setAccountId(e.target.value)}
+              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+            >
+              {accounts
+                .filter((a) => !a.closed)
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+            </select>
+          </div>
+        )}
+
+        <div className={showAccountColumn ? "lg:col-span-2" : "lg:col-span-2"}>
+          <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
+            Date
+          </label>
+          <input
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums focus:border-teal-600 focus:outline-none"
+          />
+        </div>
+
+        <div className={showAccountColumn ? "lg:col-span-2" : "lg:col-span-3"}>
+          <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
+            Payee
+          </label>
+          <input
+            type="text"
+            list={datalistId}
+            value={payeeText}
+            onChange={(e) => handlePayeeInputChange(e.target.value)}
+            placeholder="Payee or Transfer : Account"
+            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+          />
+          <datalist id={datalistId}>
+            {payees
+              .filter((p) => p.transferAccountId !== accountId)
+              .map((p) => (
+                <option key={p.id} value={p.name} />
+              ))}
+          </datalist>
+        </div>
+
+        <div className={showAccountColumn ? "lg:col-span-2" : "lg:col-span-3"}>
+          <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
+            Category
+          </label>
+          {categoryNotNeeded ? (
+            <div className="rounded-md border border-slate-200 bg-slate-100 px-2 py-1.5 text-xs italic text-slate-500">
+              Category not needed
+            </div>
+          ) : (
+            <select
+              value={categoryValue}
+              onChange={(e) => setCategoryValue(e.target.value)}
+              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+            >
+              <option value="">— Select Category —</option>
+              {groupedCategories.rta.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+              <option value="__split__">Split (Multiple Categories)</option>
+              {groupedCategories.byGroup.map(([gName, cats]) => (
+                <optgroup key={gName} label={gName}>
+                  {cats.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div className="lg:col-span-2">
+          <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
+            Memo
+          </label>
+          <input
+            type="text"
+            value={memo}
+            onChange={(e) => setMemo(e.target.value)}
+            placeholder="Optional memo..."
+            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 lg:col-span-2">
+          <div>
+            <label className="mb-0.5 block text-right text-[10px] font-semibold uppercase text-slate-500">
+              Outflow
+            </label>
+            <MoneyInput
+              valueMilliunits={outflow}
+              formatSettings={plan}
+              ariaLabel="Outflow"
+              onCommit={(v) => {
+                const abs = absBigInt(v);
+                setOutflow(abs);
+                if (abs > 0n) setInflow(0n);
+              }}
+              onLiveChange={(v) => {
+                const abs = absBigInt(v);
+                setOutflow(abs);
+                if (abs > 0n) setInflow(0n);
+              }}
+              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600"
+            />
+          </div>
+          <div>
+            <label className="mb-0.5 block text-right text-[10px] font-semibold uppercase text-slate-500">
+              Inflow
+            </label>
+            <MoneyInput
+              valueMilliunits={inflow}
+              formatSettings={plan}
+              ariaLabel="Inflow"
+              onCommit={(v) => {
+                const abs = absBigInt(v);
+                setInflow(abs);
+                if (abs > 0n) setOutflow(0n);
+              }}
+              onLiveChange={(v) => {
+                const abs = absBigInt(v);
+                setInflow(abs);
+                if (abs > 0n) setOutflow(0n);
+              }}
+              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-teal-600"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Split Sub-Rows Editor (FR-061, Flow 4) */}
+      {isSplit && (
+        <div className="mt-3 rounded-xl border border-teal-200 bg-white p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-teal-800">
+              Split Categories
+            </span>
+            <span
+              className={`text-xs font-bold tabular-nums ${
+                splitRemaining === 0n ? "text-emerald-700" : "text-amber-700"
+              }`}
+            >
+              Remaining to assign: {formatMoney(splitRemaining, plan)}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {splits.map((s, idx) => (
+              <div
+                key={s.key}
+                className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12"
+              >
+                <div className="sm:col-span-4">
+                  <select
+                    value={
+                      s.transferPayeeId
+                        ? `transfer:${s.transferPayeeId}`
+                        : s.categoryId
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSplits((prev) =>
+                        prev.map((row, i) =>
+                          i !== idx
+                            ? row
+                            : val.startsWith("transfer:")
+                              ? {
+                                  ...row,
+                                  transferPayeeId: val.slice(9),
+                                  categoryId: "",
+                                }
+                              : { ...row, transferPayeeId: "", categoryId: val },
+                        ),
+                      );
+                    }}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+                  >
+                    <option value="">— Category or Transfer —</option>
+                    {transferPayees.length > 0 && (
+                      <optgroup label="Transfers">
+                        {transferPayees.map((tp) => (
+                          <option key={tp.id} value={`transfer:${tp.id}`}>
+                            {tp.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {groupedCategories.rta.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                    {groupedCategories.byGroup.map(([gName, cats]) => (
+                      <optgroup key={gName} label={gName}>
+                        {cats.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-3">
+                  <input
+                    type="text"
+                    value={s.memo}
+                    placeholder="Split memo..."
+                    onChange={(e) =>
+                      setSplits((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, memo: e.target.value } : row,
+                        ),
+                      )
+                    }
+                    className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <MoneyInput
+                    valueMilliunits={s.outflow}
+                    formatSettings={plan}
+                    placeholder="Outflow"
+                    ariaLabel={`Split ${idx + 1} Outflow`}
+                    onCommit={(v) => {
+                      const abs = absBigInt(v);
+                      setSplits((prev) =>
+                        prev.map((row, i) =>
+                          i === idx
+                            ? {
+                                ...row,
+                                outflow: abs,
+                                inflow: abs > 0n ? 0n : row.inflow,
+                              }
+                            : row,
+                        ),
+                      );
+                    }}
+                    className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <MoneyInput
+                    valueMilliunits={s.inflow}
+                    formatSettings={plan}
+                    placeholder="Inflow"
+                    ariaLabel={`Split ${idx + 1} Inflow`}
+                    onCommit={(v) => {
+                      const abs = absBigInt(v);
+                      setSplits((prev) =>
+                        prev.map((row, i) =>
+                          i === idx
+                            ? {
+                                ...row,
+                                inflow: abs,
+                                outflow: abs > 0n ? 0n : row.outflow,
+                              }
+                            : row,
+                        ),
+                      );
+                    }}
+                    className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs"
+                  />
+                </div>
+
+                <div className="flex justify-end sm:col-span-1">
+                  {splits.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSplits((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setSplits((prev) => [
+                ...prev,
+                {
+                  key: `sub-${Date.now()}-${prev.length}`,
+                  categoryId: "",
+                  transferPayeeId: "",
+                  memo: "",
+                  outflow: 0n,
+                  inflow: 0n,
+                },
+              ])
+            }
+            className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add another split
+          </button>
+        </div>
+      )}
+
+      {/* Footer Actions */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() =>
+            setCleared((c) => (c === "uncleared" ? "cleared" : "uncleared"))
+          }
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+            cleared !== "uncleared"
+              ? "border-emerald-600 bg-emerald-600 text-white"
+              : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          <Check className="h-3.5 w-3.5" />
+          {cleared === "reconciled"
+            ? "Reconciled"
+            : cleared === "cleared"
+              ? "Cleared"
+              : "Uncleared"}
+        </button>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Cancel
+          </button>
+          {!initialTx && (
+            <button
+              type="button"
+              disabled={!canSave}
+              onClick={() => submit(true)}
+              className="rounded-lg border border-teal-600 bg-white px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-50 disabled:opacity-50"
+            >
+              Save and add another
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={!canSave}
+            onClick={() => submit(false)}
+            className="rounded-lg bg-teal-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+          >
+            {saving ? "Saving..." : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
