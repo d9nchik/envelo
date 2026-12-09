@@ -1,53 +1,67 @@
-# Deploying Envelo to Coolify
+# Deploying Envelo to Coolify (Prebuilt GHCR Image)
 
-Envelo ships with a production multi-stage `Dockerfile`, automatic Drizzle SQL migrations on container boot (`scripts/migrate.mjs`), a PostgreSQL-backed healthcheck (`/api/health`), a one-click Coolify Compose file (`docker-compose.coolify.yml`), and a GitHub Actions CI/CD workflow (`.github/workflows/ci-deploy.yml`).
+Envelo builds and publishes a **multi-arch (`linux/amd64` + `linux/arm64`) production Docker image** directly in GitHub Actions to **GitHub Container Registry**:
+
+```text
+ghcr.io/d9nchik/envelo:latest
+ghcr.io/d9nchik/envelo:sha-<commit>
+```
+
+Your Coolify server **never runs `npm ci` or `next build`** — it only pulls the prebuilt slim runtime image and starts it. On startup, the container automatically runs idempotent Drizzle SQL migrations (`scripts/migrate.mjs`) and exposes `GET /api/health` for zero-downtime deploys.
 
 ---
 
-## Option A: One-Click Full Stack (App + PostgreSQL 16) — Recommended
+## One-Time Check: GHCR Image Visibility
 
-1. In Coolify, click **Projects → New Resource → Public Repository** (or connect via GitHub App).
+The first time GitHub Actions pushes `ghcr.io/d9nchik/envelo`, GitHub creates the package under your account:
+1. Go to **GitHub → Profile → Packages → `envelo` → Package settings**.
+2. Set visibility to **Public** so Coolify can pull `ghcr.io/d9nchik/envelo:latest` with zero registry credentials.
+   *(Or keep it Private and add a GitHub PAT with `read:packages` in Coolify's server Docker login.)*
+
+---
+
+## Option A: Full Stack in Coolify (Prebuilt App + PostgreSQL 16) — Recommended
+
+1. In Coolify, click **Projects → New Resource → Public Repository** (or GitHub App).
 2. Repository URL: `https://github.com/d9nchik/envelo` (branch: `main`).
 3. Set **Build Pack** to **Docker Compose**.
 4. Set **Docker Compose Location** to `/docker-compose.coolify.yml`.
+   - Notice `docker-compose.coolify.yml` uses `image: ghcr.io/d9nchik/envelo:${IMAGE_TAG:-latest}` with `pull_policy: always` — **zero build load on Coolify**.
 5. Click **Continue** — Coolify automatically generates `SERVICE_PASSWORD_POSTGRES` and assigns a domain for `envelo` on port `3000`.
-6. Optionally customize your domain under the `envelo` service (e.g., `https://envelo.yourdomain.com`).
-7. Click **Deploy**.
-   - PostgreSQL 16 boots first and passes `pg_isready`.
-   - Envelo runs `node scripts/migrate.mjs` automatically to create all 19 tables, then starts Next.js standalone on port `3000`.
-   - Coolify marks the deploy healthy once `GET /api/health` returns `200 OK`.
+6. Optionally customize your domain (e.g. `https://envelo.yourdomain.com`) and click **Deploy**.
 
 ---
 
-## Option B: Standalone Dockerfile + Existing Coolify PostgreSQL
+## Option B: Coolify "Docker Image" Resource + Coolify-Managed PostgreSQL
 
 1. Create a **PostgreSQL 16** database resource in Coolify and copy its internal **Postgres URL**.
-2. Create a new **Application** resource pointing to `https://github.com/d9nchik/envelo` (`main`).
-3. Set **Build Pack** to **Dockerfile** (uses `/Dockerfile`).
-4. Under **Environment Variables**, add:
+2. Create a new **Docker Image** resource:
+   - **Image**: `ghcr.io/d9nchik/envelo`
+   - **Tag**: `latest`
+   - **Ports Exposes**: `3000`
+3. Under **Environment Variables**, add:
    - `DATABASE_URL` = `<your Coolify internal PostgreSQL URL>`
    - `PORT` = `3000`
    - `RUN_MIGRATIONS` = `true`
-5. Under **Healthcheck**, set Path to `/api/health` on port `3000`.
-6. Click **Deploy**.
+4. Under **Healthcheck**, set Path to `/api/health` on port `3000`.
+5. Click **Deploy**.
 
 ---
 
-## Automated CI → Coolify CD via GitHub Actions
+## Automated CI → Build GHCR Image → Deploy to Coolify
 
-`.github/workflows/ci-deploy.yml` runs on every push to `main`:
-1. Spins up PostgreSQL 16, runs migrations, `npm run typecheck`, `npm run lint`, all unit + ACID integration tests (`npm test`), and `npm run build`.
-2. Only after CI passes, triggers your Coolify deployment webhook.
+`.github/workflows/ci-deploy.yml` runs automatically on every push to `main`:
+1. **`verify`**: Spins up PostgreSQL 16, runs migrations, `typecheck`, `lint`, all 33 unit + ACID integration tests, and `next build`.
+2. **`build-image` + `publish-manifest`**: Builds native `linux/amd64` and `linux/arm64` images in parallel with Buildx GHA caching and publishes `ghcr.io/d9nchik/envelo:latest` + `:sha-<short>`.
+3. **`deploy`**: Calls your Coolify deploy webhook so Coolify pulls the newly published image and swaps containers.
 
-### Setup (2 minutes)
-1. In Coolify, turn **OFF** Coolify's built-in "Auto Deploy" webhook (so Coolify only deploys after GitHub Actions CI passes).
+### Connect Coolify Webhook (2 minutes)
+1. In Coolify, turn **OFF** Coolify's own Git auto-deploy (otherwise Coolify would deploy before GitHub finishes pushing the new GHCR image).
 2. In Coolify → your resource → **Webhooks**, copy the **Manual Deploy Webhook URL** (e.g. `https://coolify.yourdomain.com/api/v1/deploy?uuid=...&force=false`).
-3. In Coolify → **Keys & Tokens → API Tokens**, create an API token with `deploy` permission.
-4. In GitHub → **Repo Settings → Secrets and variables → Actions**, add two repository secrets:
+3. In Coolify → **Keys & Tokens → API Tokens**, create a token with `deploy` permission.
+4. In GitHub → **Repo Settings → Secrets and variables → Actions**, add:
    - `COOLIFY_WEBHOOK_URL`: the webhook URL from step 2
    - `COOLIFY_TOKEN`: the Coolify API token from step 3
-
-From then on, every push to `main` (or manual **Actions → CI & Deploy to Coolify → Run workflow**) verifies all tests and automatically deploys to Coolify.
 
 ---
 
@@ -56,6 +70,7 @@ From then on, every push to `main` (or manual **Actions → CI & Deploy to Cooli
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `DATABASE_URL` | *(required)* | PostgreSQL 16 connection string |
+| `IMAGE_TAG` | `latest` | Pin to `sha-<7chars>` in Coolify to roll back or lock a version |
 | `PORT` | `3000` | Server port |
-| `RUN_MIGRATIONS` | `true` | Automatically applies `./drizzle` SQL migrations on startup |
-| `COOKIE_SECURE` | auto (`x-forwarded-proto`) | Auto-detects HTTPS behind Coolify/Traefik; set `false` only if testing over plain HTTP without proxy headers |
+| `RUN_MIGRATIONS` | `true` | Automatically applies `./drizzle` SQL migrations on container boot |
+| `COOKIE_SECURE` | auto (`x-forwarded-proto`) | Auto-detects HTTPS behind Coolify/Traefik; set `false` only for plain HTTP without proxy headers |

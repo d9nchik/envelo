@@ -1,11 +1,11 @@
-# Full-stack Docker Compose template tailored for Coolify (App + PostgreSQL 16).
+# Full-stack Docker Compose template tailored for Coolify (Prebuilt GHCR Image + PostgreSQL 16).
+# Uses the prebuilt multi-arch image from GitHub Actions so your Coolify server does ZERO build work.
 # In Coolify: New Resource -> Public/Private Git Repository -> Build Pack: Docker Compose
 # -> Set Docker Compose Location to: /docker-compose.coolify.yml
 services:
   envelo:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/d9nchik/envelo:${IMAGE_TAG:-latest}
+    pull_policy: always
     restart: unless-stopped
     expose:
       - "3000"
