@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Plus, Trash2, Wallet, LogOut, ArrowRight } from "lucide-react";
+import { Plus, Trash2, Wallet, LogOut, ArrowRight, UserCog } from "lucide-react";
 import type { PlanDTO } from "@/lib/types";
 import type { AuthUser } from "@/lib/auth/session";
 import { CURRENCIES } from "@/domain/currencies";
@@ -111,7 +111,7 @@ export function PlansDirectoryClient({
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => setShowNew((v) => !v)}
@@ -120,13 +120,20 @@ export function PlansDirectoryClient({
               <Plus className="h-4 w-4" />
               New Plan
             </button>
+            <Link
+              href="/settings?returnTo=/plans"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
+            >
+              <UserCog className="h-4 w-4 text-teal-600" />
+              <span className="hidden sm:inline">Account Settings</span>
+            </Link>
             <button
               type="button"
               onClick={handleLogout}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
             >
               <LogOut className="h-4 w-4" />
-              Log Out
+              <span className="hidden sm:inline">Log Out</span>
             </button>
           </div>
         </div>

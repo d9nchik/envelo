@@ -81,6 +81,13 @@ export async function destroySession(): Promise<void> {
   });
 }
 
+export async function getCurrentSessionHash(): Promise<string | null> {
+  const cookieStore = await cookies();
+  const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  if (!rawToken) return null;
+  return sha256(rawToken);
+}
+
 export async function getCurrentUser(): Promise<AuthUser | null> {
   const cookieStore = await cookies();
   const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;

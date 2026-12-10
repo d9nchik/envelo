@@ -29,11 +29,7 @@ import { ManagePayeesModal } from "./ManagePayeesModal";
 import { FreshStartModal } from "./FreshStartModal";
 import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
 import { SharePlanModal } from "./SharePlanModal";
-import { ApiTokensModal } from "./ApiTokensModal";
 import { QuickAddTransactionModal } from "./QuickAddTransactionModal";
-import { TwoFactorModal } from "./TwoFactorModal";
-import { PasskeysModal } from "./PasskeysModal";
-import { AdminUsersModal } from "./AdminUsersModal";
 
 export interface UndoCommand {
   label: string;
@@ -76,10 +72,6 @@ interface PlanContextValue {
   openFreshStart: () => void;
   openShortcuts: () => void;
   openSharePlan: () => void;
-  openApiTokens: () => void;
-  openTwoFactor: () => void;
-  openPasskeys: () => void;
-  openAdminUsers: () => void;
   openQuickAdd: () => void;
   mobileDrawerOpen: boolean;
   setMobileDrawerOpen: (v: boolean) => void;
@@ -136,10 +128,6 @@ export function PlanProvider({
   const [freshStartOpen, setFreshStartOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [sharePlanOpen, setSharePlanOpen] = useState(false);
-  const [apiTokensOpen, setApiTokensOpen] = useState(false);
-  const [twoFactorOpen, setTwoFactorOpen] = useState(false);
-  const [passkeysOpen, setPasskeysOpen] = useState(false);
-  const [adminUsersOpen, setAdminUsersOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -332,10 +320,6 @@ export function PlanProvider({
         openFreshStart: () => setFreshStartOpen(true),
         openShortcuts: () => setShortcutsOpen(true),
         openSharePlan: () => setSharePlanOpen(true),
-        openApiTokens: () => setApiTokensOpen(true),
-        openTwoFactor: () => setTwoFactorOpen(true),
-        openPasskeys: () => setPasskeysOpen(true),
-        openAdminUsers: () => setAdminUsersOpen(true),
         openQuickAdd: () => setQuickAddOpen(true),
         mobileDrawerOpen,
         setMobileDrawerOpen,
@@ -438,30 +422,6 @@ export function PlanProvider({
         onOpenChange={setSharePlanOpen}
         plan={plan}
       />
-
-      <ApiTokensModal
-        open={apiTokensOpen}
-        onOpenChange={setApiTokensOpen}
-        plan={plan}
-      />
-
-      <TwoFactorModal
-        open={twoFactorOpen}
-        onOpenChange={setTwoFactorOpen}
-      />
-
-      <PasskeysModal
-        open={passkeysOpen}
-        onOpenChange={setPasskeysOpen}
-      />
-
-      {user.isAdmin && (
-        <AdminUsersModal
-          open={adminUsersOpen}
-          onOpenChange={setAdminUsersOpen}
-          currentUserId={user.id}
-        />
-      )}
 
       <QuickAddTransactionModal
         open={quickAddOpen}
