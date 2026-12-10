@@ -101,6 +101,27 @@ type SortColumn =
   | "inflow"
   | "cleared";
 
+const VALID_DATE_PRESETS = new Set<DatePreset>([
+  "all",
+  "this_month",
+  "last_month",
+  "last_3_months",
+  "this_year",
+  "last_year",
+  "custom",
+]);
+
+const VALID_SORT_COLUMNS = new Set<SortColumn>([
+  "account",
+  "date",
+  "payee",
+  "category",
+  "memo",
+  "outflow",
+  "inflow",
+  "cleared",
+]);
+
 function computePresetDates(preset: DatePreset): {
   startDate?: string;
   endDate?: string;
@@ -273,9 +294,12 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     setEditingLoanTxId(null);
   }, [accountId]);
 
-  // Filters & View Options
+  // Filters & View Options (persisted per plan & account like YNAB)
+  const registerPrefsKey = `envelo_register_filters_v1_${plan.id}_${accountId ?? "all"}`;
+  const hasUrlDateOverride = Boolean(initialFromParam || initialToParam);
+  const [prefsHydratedKey, setPrefsHydratedKey] = useState<string | null>(null);
   const [datePreset, setDatePreset] = useState<DatePreset>(
-    initialFromParam || initialToParam ? "custom" : "all",
+    hasUrlDateOverride ? "custom" : "all",
   );
   const [customFrom, setCustomFrom] = useState(initialFromParam);
   const [customTo, setCustomTo] = useState(initialToParam);
@@ -288,6 +312,130 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   const [search, setSearch] = useState(initialSearchParam);
   const [sortBy, setSortBy] = useState<SortColumn>("date");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+
+  // Hydrate saved Register view & filter settings per account (resetting to defaults if none saved)
+  useEffect(() => {
+    const urlFrom = searchParams.get("from") ?? "";
+    const urlTo = searchParams.get("to") ?? "";
+    const urlHasDates = Boolean(urlFrom || urlTo);
+
+    let nextDatePreset: DatePreset = urlHasDates ? "custom" : "all";
+    let nextCustomFrom = urlFrom;
+    let nextCustomTo = urlTo;
+    let nextShowReconciled = true;
+    let nextShowRunningBalance = true;
+    let nextShowFlags = true;
+    let nextShowImages = false;
+    let nextScheduledOpen = true;
+    let nextSortBy: SortColumn = "date";
+    let nextSortDir: "asc" | "desc" = "desc";
+
+    try {
+      const raw = window.localStorage.getItem(registerPrefsKey);
+      if (raw) {
+        const saved = JSON.parse(raw) as Partial<{
+          datePreset: DatePreset;
+          customFrom: string;
+          customTo: string;
+          showReconciled: boolean;
+          showRunningBalance: boolean;
+          showFlags: boolean;
+          showImages: boolean;
+          scheduledOpen: boolean;
+          sortBy: SortColumn;
+          sortDir: "asc" | "desc";
+        }>;
+        if (!urlHasDates) {
+          if (saved.datePreset && VALID_DATE_PRESETS.has(saved.datePreset)) {
+            nextDatePreset = saved.datePreset;
+          }
+          if (typeof saved.customFrom === "string") nextCustomFrom = saved.customFrom;
+          if (typeof saved.customTo === "string") nextCustomTo = saved.customTo;
+        }
+        if (typeof saved.showReconciled === "boolean") {
+          nextShowReconciled = saved.showReconciled;
+        }
+        if (typeof saved.showRunningBalance === "boolean") {
+          nextShowRunningBalance = saved.showRunningBalance;
+        }
+        if (typeof saved.showFlags === "boolean") nextShowFlags = saved.showFlags;
+        if (typeof saved.showImages === "boolean") nextShowImages = saved.showImages;
+        if (typeof saved.scheduledOpen === "boolean") {
+          nextScheduledOpen = saved.scheduledOpen;
+        }
+        if (saved.sortBy && VALID_SORT_COLUMNS.has(saved.sortBy)) {
+          nextSortBy = saved.sortBy;
+        }
+        if (saved.sortDir === "asc" || saved.sortDir === "desc") {
+          nextSortDir = saved.sortDir;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    setDatePreset(nextDatePreset);
+    setCustomFrom(nextCustomFrom);
+    setCustomTo(nextCustomTo);
+    setShowReconciled(nextShowReconciled);
+    setShowRunningBalance(nextShowRunningBalance);
+    setShowFlags(nextShowFlags);
+    setShowImages(nextShowImages);
+    setScheduledOpen(nextScheduledOpen);
+    setSortBy(nextSortBy);
+    setSortDir(nextSortDir);
+    setPrefsHydratedKey(registerPrefsKey);
+    // Intentionally re-hydrate only when switching plan/account
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registerPrefsKey]);
+
+  // Persist Register view & filter settings whenever the user updates them
+  useEffect(() => {
+    if (prefsHydratedKey !== registerPrefsKey) return;
+    try {
+      const existingRaw = window.localStorage.getItem(registerPrefsKey);
+      const existing = existingRaw
+        ? (JSON.parse(existingRaw) as Record<string, unknown>)
+        : {};
+      const urlHasDates = Boolean(searchParams.get("from") || searchParams.get("to"));
+      window.localStorage.setItem(
+        registerPrefsKey,
+        JSON.stringify({
+          ...existing,
+          ...(urlHasDates
+            ? {}
+            : {
+                datePreset,
+                customFrom,
+                customTo,
+              }),
+          showReconciled,
+          showRunningBalance,
+          showFlags,
+          showImages,
+          scheduledOpen,
+          sortBy,
+          sortDir,
+        }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [
+    prefsHydratedKey,
+    registerPrefsKey,
+    datePreset,
+    customFrom,
+    customTo,
+    showReconciled,
+    showRunningBalance,
+    showFlags,
+    showImages,
+    scheduledOpen,
+    sortBy,
+    sortDir,
+    searchParams,
+  ]);
 
   // Selection & Interactive states
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -387,8 +535,9 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   ]);
 
   useEffect(() => {
+    if (prefsHydratedKey !== registerPrefsKey) return;
     fetchData();
-  }, [fetchData, dataVersion]);
+  }, [fetchData, dataVersion, prefsHydratedKey, registerPrefsKey]);
 
   const refreshCategoriesOnly = useCallback(async () => {
     const catRes = await apiFetch<{ categories: CategoryOptionDTO[] }>(

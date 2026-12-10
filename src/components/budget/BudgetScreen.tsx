@@ -788,12 +788,64 @@ export function BudgetScreen({
     const cid = searchParams.get("categoryId");
     return cid ? [cid] : [];
   });
+  const budgetViewPrefsKey = `envelo_budget_view_v1_${plan.id}`;
+  const [budgetViewPrefsLoaded, setBudgetViewPrefsLoaded] = useState(false);
   const [activeView, setActiveView] = useState<ActiveViewFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [hiddenOpen, setHiddenOpen] = useState(false);
 
   // FR-085: Responsive Inspector panel (collapsible on lg/xl, drawer/sheet on <lg)
   const [inspectorDockedOpen, setInspectorDockedOpen] = useState(true);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(budgetViewPrefsKey);
+      if (raw) {
+        const saved = JSON.parse(raw) as Partial<{
+          activeView: ActiveViewFilter;
+          inspectorDockedOpen: boolean;
+        }>;
+        if (typeof saved.inspectorDockedOpen === "boolean") {
+          setInspectorDockedOpen(saved.inspectorDockedOpen);
+        }
+        if (typeof saved.activeView === "string") {
+          const builtIn = new Set<string>([
+            "all",
+            "overspent",
+            "snoozed",
+            "underfunded",
+            "overfunded",
+            "money_available",
+          ]);
+          const isValidCustom =
+            saved.activeView.startsWith("custom:") &&
+            initialBudget.focusedViews.some(
+              (v) => `custom:${v.id}` === saved.activeView,
+            );
+          if (builtIn.has(saved.activeView) || isValidCustom) {
+            setActiveView(saved.activeView as ActiveViewFilter);
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    } finally {
+      setBudgetViewPrefsLoaded(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [budgetViewPrefsKey]);
+
+  useEffect(() => {
+    if (!budgetViewPrefsLoaded) return;
+    try {
+      window.localStorage.setItem(
+        budgetViewPrefsKey,
+        JSON.stringify({ activeView, inspectorDockedOpen }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [budgetViewPrefsKey, budgetViewPrefsLoaded, activeView, inspectorDockedOpen]);
   const [inspectorDrawerOpen, setInspectorDrawerOpen] = useState(false);
   const [deletingCategory, setDeletingCategory] =
     useState<CategoryBudgetRowDTO | null>(null);

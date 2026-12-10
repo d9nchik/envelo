@@ -208,7 +208,11 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  // FR-141: Initialize filters from URL search params so they persist across Reflect tabs
+  // Persisted Reflect filters per plan (survives navigating away to Plan/Accounts & reloads)
+  const reflectFiltersKey = `envelo_reflect_filters_v1_${plan.id}`;
+  const [reflectFiltersLoaded, setReflectFiltersLoaded] = useState(false);
+
+  // FR-141: Initialize filters from URL search params; if none in URL, hydrate from localStorage
   const [rangePreset, setRangePreset] = useState<RangePreset>(() => {
     const r = searchParams.get("range");
     return r && VALID_RANGE_PRESETS.has(r as RangePreset)
@@ -236,6 +240,114 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
       ? lb
       : "6M";
   });
+  // null = All, [] = Select None, string[] = specific subset (FR-141)
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[] | null>(
+    () => parseUrlSelection(searchParams.get("accounts")),
+  );
+  const [selectedCategoryIds, setSelectedCategoryIds] = useState<
+    string[] | null
+  >(() => parseUrlSelection(searchParams.get("categories")));
+
+  useEffect(() => {
+    const hasUrlParams = searchParams.toString().length > 0;
+    if (!hasUrlParams) {
+      try {
+        const raw = window.localStorage.getItem(reflectFiltersKey);
+        if (raw) {
+          const saved = JSON.parse(raw) as Partial<{
+            rangePreset: RangePreset;
+            stepOffset: number;
+            customStart: string;
+            customEnd: string;
+            selectedAccountIds: string[] | null;
+            selectedCategoryIds: string[] | null;
+            aomRangeMonths: 6 | 12 | 24;
+            dobLookback: BufferingLookback;
+          }>;
+          if (saved.rangePreset && VALID_RANGE_PRESETS.has(saved.rangePreset)) {
+            setRangePreset(saved.rangePreset);
+          }
+          if (typeof saved.stepOffset === "number" && Number.isFinite(saved.stepOffset)) {
+            setStepOffset(Math.trunc(saved.stepOffset));
+          }
+          if (typeof saved.customStart === "string" && saved.customStart) {
+            setCustomStart(saved.customStart);
+          }
+          if (typeof saved.customEnd === "string" && saved.customEnd) {
+            setCustomEnd(saved.customEnd);
+          }
+          if (saved.selectedAccountIds === null) {
+            setSelectedAccountIds(null);
+          } else if (Array.isArray(saved.selectedAccountIds)) {
+            const validAccIds = new Set(accounts.map((a) => a.id));
+            setSelectedAccountIds(
+              validAccIds.size > 0
+                ? saved.selectedAccountIds.filter((id) => validAccIds.has(id))
+                : saved.selectedAccountIds,
+            );
+          }
+          if (
+            saved.selectedCategoryIds === null ||
+            Array.isArray(saved.selectedCategoryIds)
+          ) {
+            setSelectedCategoryIds(saved.selectedCategoryIds);
+          }
+          if (
+            saved.aomRangeMonths === 6 ||
+            saved.aomRangeMonths === 12 ||
+            saved.aomRangeMonths === 24
+          ) {
+            setAomRangeMonths(saved.aomRangeMonths);
+          }
+          if (
+            saved.dobLookback === "3M" ||
+            saved.dobLookback === "6M" ||
+            saved.dobLookback === "12M" ||
+            saved.dobLookback === "all"
+          ) {
+            setDobLookback(saved.dobLookback);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    setReflectFiltersLoaded(true);
+    // Hydrate once per plan mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reflectFiltersKey]);
+
+  useEffect(() => {
+    if (!reflectFiltersLoaded) return;
+    try {
+      window.localStorage.setItem(
+        reflectFiltersKey,
+        JSON.stringify({
+          rangePreset,
+          stepOffset,
+          customStart,
+          customEnd,
+          selectedAccountIds,
+          selectedCategoryIds,
+          aomRangeMonths,
+          dobLookback,
+        }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [
+    reflectFiltersKey,
+    reflectFiltersLoaded,
+    rangePreset,
+    stepOffset,
+    customStart,
+    customEnd,
+    selectedAccountIds,
+    selectedCategoryIds,
+    aomRangeMonths,
+    dobLookback,
+  ]);
   // Essential categories & emergency accounts for Financial Health (FR-125), persisted per plan
   const healthPrefsKey = `envelo_health_prefs_v1_${plan.id}`;
   const [essentialCategoryIds, setEssentialCategoryIds] = useState<
@@ -285,13 +397,6 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     essentialCategoryIds,
     emergencyAccountIds,
   ]);
-  // null = All, [] = Select None, string[] = specific subset (FR-141)
-  const [selectedAccountIds, setSelectedAccountIds] = useState<string[] | null>(
-    () => parseUrlSelection(searchParams.get("accounts")),
-  );
-  const [selectedCategoryIds, setSelectedCategoryIds] = useState<
-    string[] | null
-  >(() => parseUrlSelection(searchParams.get("categories")));
   const [categories, setCategories] = useState<CategoryOptionDTO[]>([]);
 
   const [spendingData, setSpendingData] = useState<SpendingBreakdownDTO | null>(
@@ -398,6 +503,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
   ]);
 
   useEffect(() => {
+    if (!reflectFiltersLoaded) return;
     const currentQs = searchParams.toString();
     if (filterQueryString !== currentQs) {
       router.replace(
@@ -405,7 +511,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
         { scroll: false },
       );
     }
-  }, [filterQueryString, pathname, router, searchParams]);
+  }, [reflectFiltersLoaded, filterQueryString, pathname, router, searchParams]);
 
   const filterQuerySuffix = filterQueryString ? `?${filterQueryString}` : "";
 
@@ -458,6 +564,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
   ]);
 
   useEffect(() => {
+    if (!reflectFiltersLoaded) return;
     if (reportType === "financial-health" && !healthPrefsLoaded) return;
     let active = true;
     setLoading(true);
@@ -489,7 +596,14 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     return () => {
       active = false;
     };
-  }, [plan.id, reportType, buildQueryParams, dataVersion, healthPrefsLoaded]);
+  }, [
+    plan.id,
+    reportType,
+    buildQueryParams,
+    dataVersion,
+    reflectFiltersLoaded,
+    healthPrefsLoaded,
+  ]);
 
   const exportUrl = `/api/plans/${plan.id}/reports?${buildQueryParams().toString()}&format=csv`;
 
