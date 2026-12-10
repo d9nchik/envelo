@@ -82,3 +82,32 @@ html.dark textarea {
   user-select: none;
   transition: filter 120ms ease;
 }
+
+/* YNAB-style hatched/striped spent progress bar segments (FR-094) */
+.progress-striped-emerald {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #10b981,
+    #10b981 4px,
+    #6ee7b7 4px,
+    #6ee7b7 8px
+  );
+}
+.progress-striped-amber {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #f59e0b,
+    #f59e0b 4px,
+    #fcd34d 4px,
+    #fcd34d 8px
+  );
+}
+.progress-striped-rose {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #e11d48,
+    #e11d48 4px,
+    #fda4af 4px,
+    #fda4af 8px
+  );
+}

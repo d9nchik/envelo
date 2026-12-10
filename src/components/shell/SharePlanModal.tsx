@@ -10,6 +10,7 @@ import type {
   PlanRole,
 } from "@/lib/types";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { useConfirm } from "@/components/ui/UiFeedbackProvider";
 
 export function SharePlanModal({
   open,
@@ -20,6 +21,7 @@ export function SharePlanModal({
   onOpenChange: (open: boolean) => void;
   plan: PlanDTO;
 }) {
+  const { confirm } = useConfirm();
   const [members, setMembers] = useState<PlanMemberDTO[]>([]);
   const [invitations, setInvitations] = useState<PlanInvitationDTO[]>([]);
   const [currentUserRole, setCurrentUserRole] = useState<PlanRole>("viewer");
@@ -101,7 +103,13 @@ export function SharePlanModal({
   };
 
   const handleRemoveMember = async (userId: string) => {
-    if (!window.confirm("Remove this member from the plan?")) return;
+    const ok = await confirm({
+      title: "Remove Member?",
+      description: "Remove this member from the shared plan?",
+      confirmLabel: "Remove Member",
+      tone: "danger",
+    });
+    if (!ok) return;
     setError(null);
     try {
       await apiFetch(`/api/plans/${plan.id}/members/${userId}`, {

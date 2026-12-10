@@ -22,6 +22,10 @@ import {
 } from "@/domain/import-parsers";
 import { isOnBudgetAccount } from "@/domain/budget-engine";
 import { HttpError } from "@/lib/http";
+import {
+  computePayeeInferredCategories,
+  resolveEffectiveAutoCategoryId,
+} from "./payee.service";
 
 export interface ImportPreviewItem {
   index: number;
@@ -34,6 +38,7 @@ export interface ImportPreviewItem {
   memo: string;
   amountMilliunits: string;
   importId: string | null;
+  cleared?: "uncleared" | "cleared";
   status: "new" | "duplicate" | "matched";
   matchedTransactionId: string | null;
 }
@@ -113,7 +118,7 @@ export async function previewImportFile(
     parsedRows = parseCsvWithMapping(grid, csvMapping, decimals);
   }
 
-  const [existingTxs, payeeRows, ruleRows, catRows] = await Promise.all([
+  const [existingTxs, payeeRows, ruleRows, catRows, inferredMap] = await Promise.all([
     db.select().from(transactions).where(eq(transactions.accountId, accountId)),
     db.select().from(payees).where(eq(payees.planId, planId)),
     db
@@ -126,6 +131,7 @@ export async function previewImportFile(
       .innerJoin(payees, eq(payeeRenamingRules.payeeId, payees.id))
       .where(eq(payees.planId, planId)),
     db.select().from(categories).where(eq(categories.planId, planId)),
+    computePayeeInferredCategories(planId),
   ]);
 
   const existingImportIds = new Set(
@@ -136,6 +142,22 @@ export async function previewImportFile(
     payeeRows.map((p) => [p.name.trim().toLowerCase(), p]),
   );
   const catById = new Map(catRows.map((c) => [c.id, c]));
+  const catByLowerName = new Map<string, typeof catRows[number]>();
+  for (const c of catRows) {
+    if (!c.isCreditCardPayment) {
+      catByLowerName.set(c.name.trim().toLowerCase(), c);
+    }
+  }
+
+  const getPayeeEffectiveCatId = (p: typeof payeeRows[number] | undefined): string | null => {
+    if (!p) return null;
+    const inf = inferredMap.get(p.id)?.categoryId ?? null;
+    return resolveEffectiveAutoCategoryId(
+      p.autoCategorizeMode ?? "history",
+      p.autoCategoryId,
+      inf,
+    );
+  };
 
   const rules: RenamingRuleSpec[] = ruleRows
     .map((r) => {
@@ -144,7 +166,7 @@ export async function previewImportFile(
       return {
         payeeId: p.id,
         payeeName: p.name,
-        autoCategoryId: p.autoCategoryId,
+        autoCategoryId: getPayeeEffectiveCatId(p),
         matchType: r.matchType,
         matchValue: r.matchValue,
       };
@@ -171,8 +193,25 @@ export async function previewImportFile(
     const resolvedPayeeId = ruleHit?.payeeId ?? exactPayee?.id ?? null;
     const resolvedPayeeName =
       ruleHit?.payeeName ?? exactPayee?.name ?? row.payee;
+
+    // Optional CSV Category column match (supports "Group: Category" or "Category")
+    let csvMatchedCatId: string | null = null;
+    if (onBudget && row.categoryName) {
+      const rawCat = row.categoryName.trim().toLowerCase();
+      const tailCat = rawCat.includes(":")
+        ? rawCat.split(":").pop()!.trim()
+        : rawCat;
+      csvMatchedCatId =
+        catByLowerName.get(rawCat)?.id ??
+        catByLowerName.get(tailCat)?.id ??
+        null;
+    }
+
     const autoCatId = onBudget
-      ? (ruleHit?.autoCategoryId ?? exactPayee?.autoCategoryId ?? null)
+      ? (csvMatchedCatId ??
+        ruleHit?.autoCategoryId ??
+        getPayeeEffectiveCatId(exactPayee) ??
+        null)
       : null;
 
     if (isDup) {
@@ -188,6 +227,7 @@ export async function previewImportFile(
         memo: row.memo,
         amountMilliunits: row.amountMilliunits.toString(),
         importId: row.importId,
+        cleared: row.cleared,
         status: "duplicate",
         matchedTransactionId: null,
       };
@@ -218,6 +258,7 @@ export async function previewImportFile(
         memo: candidate.memo || row.memo,
         amountMilliunits: row.amountMilliunits.toString(),
         importId: row.importId,
+        cleared: row.cleared,
         status: "matched",
         matchedTransactionId: candidate.id,
       };
@@ -235,6 +276,7 @@ export async function previewImportFile(
       memo: row.memo,
       amountMilliunits: row.amountMilliunits.toString(),
       importId: row.importId,
+      cleared: row.cleared,
       status: "new",
       matchedTransactionId: null,
     };
@@ -271,6 +313,7 @@ export async function commitImportRows(
     memo: string;
     amountMilliunits: bigint;
     importId: string | null;
+    cleared?: "uncleared" | "cleared";
     status: "new" | "duplicate" | "matched";
     matchedTransactionId: string | null;
   }>,
@@ -352,7 +395,7 @@ export async function commitImportRows(
         categoryId: isOnBudgetAccount(acc.accountGroup) ? item.categoryId : null,
         memo: item.memo,
         amountMilliunits: item.amountMilliunits,
-        cleared: "cleared",
+        cleared: item.cleared ?? "cleared",
         approved: false, // Needs Approval per Flow 6
         importId: item.importId,
         isSplit: false,

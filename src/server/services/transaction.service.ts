@@ -3,18 +3,30 @@ import { db } from "@/db";
 import {
   accounts,
   categories,
+  flagLabels,
   payees,
   subTransactions,
   transactionAttachments,
   transactions,
 } from "@/db/schema";
 import { isOnBudgetAccount } from "@/domain/budget-engine";
-import type {
-  PayeeOptionDTO,
-  TransactionAttachmentDTO,
-  TransactionRowDTO,
+import {
+  isTransactionTriage,
+  matchesRegisterSearch,
+  parseRegisterSearchQuery,
+} from "@/domain/register-search";
+import {
+  DEFAULT_FLAG_LABELS,
+  type FlagColor,
+  type PayeeOptionDTO,
+  type TransactionAttachmentDTO,
+  type TransactionRowDTO,
 } from "@/lib/types";
 import { HttpError } from "@/lib/http";
+import {
+  computePayeeInferredCategories,
+  resolveEffectiveAutoCategoryId,
+} from "./payee.service";
 
 export interface ListTransactionsFilter {
   accountId?: string;
@@ -35,19 +47,35 @@ export interface ListTransactionsFilter {
 }
 
 export async function listPayeeOptions(planId: string): Promise<PayeeOptionDTO[]> {
-  const rows = await db
-    .select()
-    .from(payees)
-    .where(and(eq(payees.planId, planId), eq(payees.includeInList, true)))
-    .orderBy(asc(payees.isTransferPayee), asc(payees.name));
+  const [rows, inferredMap] = await Promise.all([
+    db
+      .select()
+      .from(payees)
+      .where(and(eq(payees.planId, planId), eq(payees.includeInList, true)))
+      .orderBy(asc(payees.isTransferPayee), asc(payees.name)),
+    computePayeeInferredCategories(planId),
+  ]);
 
-  return rows.map((p) => ({
-    id: p.id,
-    name: p.name,
-    isTransferPayee: p.isTransferPayee,
-    transferAccountId: p.transferAccountId,
-    autoCategoryId: p.autoCategoryId,
-  }));
+  return rows.map((p) => {
+    const mode = p.autoCategorizeMode ?? "history";
+    const inf = inferredMap.get(p.id) ?? null;
+    const effectiveAutoCategoryId = resolveEffectiveAutoCategoryId(
+      mode,
+      p.autoCategoryId,
+      inf?.categoryId ?? null,
+    );
+    return {
+      id: p.id,
+      name: p.name,
+      isTransferPayee: p.isTransferPayee,
+      transferAccountId: p.transferAccountId,
+      autoCategoryId: effectiveAutoCategoryId,
+      autoCategorizeMode: mode,
+      inferredCategoryId: inf?.categoryId ?? null,
+      inferredCategoryName: inf?.categoryName ?? null,
+      effectiveAutoCategoryId,
+    };
+  });
 }
 
 export async function listTransactions(
@@ -58,8 +86,9 @@ export async function listTransactions(
   clearedBalance: string;
   unclearedBalance: string;
   workingBalance: string;
+  triageCount: number;
 }> {
-  const [accRows, catRows, payeeRows, txRows, subRows, attachmentRows] =
+  const [accRows, catRows, payeeRows, txRows, subRows, attachmentRows, flagRows] =
     await Promise.all([
       db.select().from(accounts).where(eq(accounts.planId, planId)),
       db.select().from(categories).where(eq(categories.planId, planId)),
@@ -84,11 +113,21 @@ export async function listTransactions(
         .from(transactionAttachments)
         .where(eq(transactionAttachments.planId, planId))
         .orderBy(asc(transactionAttachments.createdAt)),
+      db.select().from(flagLabels).where(eq(flagLabels.planId, planId)),
     ]);
 
   const accById = new Map(accRows.map((a) => [a.id, a]));
+  const accOnBudgetById = new Map(
+    accRows.map((a) => [a.id, isOnBudgetAccount(a.accountGroup)]),
+  );
   const catById = new Map(catRows.map((c) => [c.id, c]));
+  const rtaCategoryId =
+    catRows.find((c) => c.systemType === "rta_inflow")?.id ?? null;
   const payeeById = new Map(payeeRows.map((p) => [p.id, p]));
+  const resolvedFlagLabels: Record<FlagColor, string> = { ...DEFAULT_FLAG_LABELS };
+  for (const fl of flagRows) {
+    resolvedFlagLabels[fl.color] = fl.label;
+  }
   const subsByTx = new Map<string, typeof subRows>();
   for (const s of subRows) {
     const arr = subsByTx.get(s.transactionId) ?? [];
@@ -139,16 +178,16 @@ export async function listTransactions(
     }
   }
 
-  const searchLower = filter.search?.trim().toLowerCase() ?? "";
+  const searchTokens = filter.search?.trim()
+    ? parseRegisterSearchQuery(filter.search)
+    : [];
 
+  let triageCount = 0;
   let dtos: TransactionRowDTO[] = [];
   for (const t of txRows) {
     const acc = accById.get(t.accountId);
     if (!acc) continue;
     if (!filter.accountId && acc.closed) continue;
-    if (filter.showReconciled === false && t.cleared === "reconciled") continue;
-    if (filter.startDate && t.date < filter.startDate) continue;
-    if (filter.endDate && t.date > filter.endDate) continue;
 
     const payee = t.payeeId ? payeeById.get(t.payeeId) : undefined;
     const cat = t.categoryId ? catById.get(t.categoryId) : undefined;
@@ -195,24 +234,23 @@ export async function listTransactions(
       attachments: attachmentsByTx.get(t.id) ?? [],
     };
 
-    if (searchLower) {
-      const haystack = [
-        row.accountName,
-        row.date,
-        row.payeeName ?? "",
-        row.categoryName ?? "",
-        row.memo,
-        row.cleared,
-        row.flagColor ?? "",
-        ...row.subTransactions.flatMap((s) => [
-          s.categoryName ?? "",
-          s.payeeName ?? "",
-          s.memo,
-        ]),
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!haystack.includes(searchLower)) continue;
+    if (isTransactionTriage(row, accOnBudgetById)) {
+      triageCount++;
+    }
+
+    if (filter.showReconciled === false && t.cleared === "reconciled") continue;
+    if (filter.startDate && t.date < filter.startDate) continue;
+    if (filter.endDate && t.date > filter.endDate) continue;
+
+    if (
+      searchTokens.length > 0 &&
+      !matchesRegisterSearch(row, searchTokens, {
+        flagLabels: resolvedFlagLabels,
+        rtaCategoryId,
+        accountOnBudgetById: accOnBudgetById,
+      })
+    ) {
+      continue;
     }
 
     dtos.push(row);
@@ -264,6 +302,7 @@ export async function listTransactions(
     clearedBalance: clearedBalance.toString(),
     unclearedBalance: unclearedBalance.toString(),
     workingBalance: workingBalance.toString(),
+    triageCount,
   };
 }
 
@@ -891,20 +930,72 @@ export type BulkTransactionAction =
       transactionIds: string[];
       flagColor: "red" | "orange" | "yellow" | "green" | "blue" | "purple" | null;
     }
+  | {
+      action: "bulk_memo";
+      transactionIds: string[];
+      mode: "replace" | "append" | "prepend";
+      text: string;
+    }
   | { action: "duplicate"; transactionIds: string[] }
   | { action: "match"; transactionIds: string[] }
   | { action: "unmatch"; transactionIds: string[] }
-  | { action: "delete"; transactionIds: string[]; confirmReconciledEdit?: boolean };
+  | { action: "delete"; transactionIds: string[]; confirmReconciledEdit?: boolean }
+  | { action: "restore"; items: SaveTransactionInput[] }
+  | {
+      action: "restore_fields";
+      items: Array<{
+        id: string;
+        accountId?: string;
+        categoryId?: string | null;
+        cleared?: "uncleared" | "cleared" | "reconciled";
+        approved?: boolean;
+        flagColor?: "red" | "orange" | "yellow" | "green" | "blue" | "purple" | null;
+        memo?: string;
+      }>;
+    };
 
 /**
- * Bulk transaction operations (FR-067).
+ * Bulk transaction operations (FR-067, FR-086, FR-100).
  */
 export async function bulkActionTransactions(
   planId: string,
   input: BulkTransactionAction,
-): Promise<{ affectedCount: number }> {
+): Promise<{ affectedCount: number; affectedIds?: string[]; createdIds?: string[] }> {
+  if (input.action === "restore") {
+    const createdIds: string[] = [];
+    for (const item of input.items) {
+      const res = await createTransaction(planId, item);
+      createdIds.push(res.id);
+    }
+    return { affectedCount: createdIds.length, createdIds };
+  }
+
   return db.transaction(async (tx) => {
     const now = new Date();
+
+    if (input.action === "restore_fields") {
+      let count = 0;
+      const affectedIds: string[] = [];
+      for (const item of input.items) {
+        const patch: Record<string, unknown> = { updatedAt: now };
+        if (item.accountId !== undefined) patch.accountId = item.accountId;
+        if (item.categoryId !== undefined) patch.categoryId = item.categoryId;
+        if (item.cleared !== undefined) patch.cleared = item.cleared;
+        if (item.approved !== undefined) patch.approved = item.approved;
+        if (item.flagColor !== undefined) patch.flagColor = item.flagColor;
+        if (item.memo !== undefined) patch.memo = item.memo;
+        const updated = await tx
+          .update(transactions)
+          .set(patch)
+          .where(and(eq(transactions.id, item.id), eq(transactions.planId, planId)))
+          .returning({ id: transactions.id });
+        if (updated.length > 0) {
+          count++;
+          affectedIds.push(item.id);
+        }
+      }
+      return { affectedCount: count, affectedIds };
+    }
 
     if (input.action === "approve_all") {
       const cond = input.accountId
@@ -922,17 +1013,20 @@ export async function bulkActionTransactions(
         .set({ approved: true, updatedAt: now })
         .where(cond)
         .returning({ id: transactions.id });
-      return { affectedCount: updated.length };
+      return {
+        affectedCount: updated.length,
+        affectedIds: updated.map((u) => u.id),
+      };
     }
 
     const ids = input.transactionIds;
-    if (ids.length === 0) return { affectedCount: 0 };
+    if (ids.length === 0) return { affectedCount: 0, affectedIds: [] };
 
     const selected = await tx
       .select()
       .from(transactions)
       .where(and(eq(transactions.planId, planId), inArray(transactions.id, ids)));
-    if (selected.length === 0) return { affectedCount: 0 };
+    if (selected.length === 0) return { affectedCount: 0, affectedIds: [] };
 
     switch (input.action) {
       case "approve": {
@@ -940,16 +1034,20 @@ export async function bulkActionTransactions(
           .update(transactions)
           .set({ approved: true, updatedAt: now })
           .where(and(eq(transactions.planId, planId), inArray(transactions.id, ids)));
-        return { affectedCount: selected.length };
+        return {
+          affectedCount: selected.length,
+          affectedIds: selected.map((r) => r.id),
+        };
       }
       case "reject": {
-        // Reject unapproved/imported transactions by deleting them
+        const rejectedIds: string[] = [];
         for (const row of selected) {
           if (row.approved) continue;
           await cleanupPairedTransfers(tx, planId, row);
           await tx.delete(transactions).where(eq(transactions.id, row.id));
+          rejectedIds.push(row.id);
         }
-        return { affectedCount: selected.filter((r) => !r.approved).length };
+        return { affectedCount: rejectedIds.length, affectedIds: rejectedIds };
       }
       case "categorize": {
         await tx
@@ -962,7 +1060,10 @@ export async function bulkActionTransactions(
               eq(transactions.isSplit, false),
             ),
           );
-        return { affectedCount: selected.length };
+        return {
+          affectedCount: selected.length,
+          affectedIds: selected.filter((r) => !r.isSplit).map((r) => r.id),
+        };
       }
       case "move_account": {
         const [dst] = await tx
@@ -981,10 +1082,13 @@ export async function bulkActionTransactions(
           .update(transactions)
           .set({ accountId: dst.id, updatedAt: now })
           .where(and(eq(transactions.planId, planId), inArray(transactions.id, ids)));
-        return { affectedCount: selected.length };
+        return {
+          affectedCount: selected.length,
+          affectedIds: selected.map((r) => r.id),
+        };
       }
       case "toggle_cleared": {
-        let count = 0;
+        const affectedIds: string[] = [];
         for (const row of selected) {
           if (row.cleared === "reconciled") continue;
           const next = row.cleared === "uncleared" ? "cleared" : "uncleared";
@@ -992,18 +1096,43 @@ export async function bulkActionTransactions(
             .update(transactions)
             .set({ cleared: next, updatedAt: now })
             .where(eq(transactions.id, row.id));
-          count++;
+          affectedIds.push(row.id);
         }
-        return { affectedCount: count };
+        return { affectedCount: affectedIds.length, affectedIds };
       }
       case "set_flag": {
         await tx
           .update(transactions)
           .set({ flagColor: input.flagColor, updatedAt: now })
           .where(and(eq(transactions.planId, planId), inArray(transactions.id, ids)));
-        return { affectedCount: selected.length };
+        return {
+          affectedCount: selected.length,
+          affectedIds: selected.map((r) => r.id),
+        };
+      }
+      case "bulk_memo": {
+        const text = input.text;
+        for (const row of selected) {
+          let nextMemo = row.memo;
+          if (input.mode === "replace") {
+            nextMemo = text;
+          } else if (input.mode === "append") {
+            nextMemo = row.memo ? `${row.memo} ${text}` : text;
+          } else {
+            nextMemo = row.memo ? `${text} ${row.memo}` : text;
+          }
+          await tx
+            .update(transactions)
+            .set({ memo: nextMemo.trim().slice(0, 500), updatedAt: now })
+            .where(eq(transactions.id, row.id));
+        }
+        return {
+          affectedCount: selected.length,
+          affectedIds: selected.map((r) => r.id),
+        };
       }
       case "duplicate": {
+        const createdIds: string[] = [];
         for (const row of selected) {
           const [dup] = await tx
             .insert(transactions)
@@ -1021,6 +1150,8 @@ export async function bulkActionTransactions(
               isSplit: row.isSplit,
             })
             .returning({ id: transactions.id });
+
+          if (dup) createdIds.push(dup.id);
 
           if (row.isSplit && dup) {
             const subs = await tx
@@ -1041,7 +1172,7 @@ export async function bulkActionTransactions(
             }
           }
         }
-        return { affectedCount: selected.length };
+        return { affectedCount: selected.length, createdIds };
       }
       case "match": {
         if (selected.length !== 2) {
@@ -1057,7 +1188,6 @@ export async function bulkActionTransactions(
             "Matched transactions must be in the same account and have the exact same amount",
           );
         }
-        // Keep the categorized/manual one, merge cleared & importId from the other, delete duplicate
         const keep = a.categoryId || !b.categoryId ? a : b;
         const drop = keep.id === a.id ? b : a;
         await tx
@@ -1075,19 +1205,19 @@ export async function bulkActionTransactions(
           })
           .where(eq(transactions.id, keep.id));
         await tx.delete(transactions).where(eq(transactions.id, drop.id));
-        return { affectedCount: 1 };
+        return { affectedCount: 1, affectedIds: [keep.id] };
       }
       case "unmatch": {
-        let count = 0;
+        const affectedIds: string[] = [];
         for (const row of selected) {
           if (!row.matchedTransactionId) continue;
           await tx
             .update(transactions)
             .set({ matchedTransactionId: null, updatedAt: now })
             .where(eq(transactions.id, row.id));
-          count++;
+          affectedIds.push(row.id);
         }
-        return { affectedCount: count };
+        return { affectedCount: affectedIds.length, affectedIds };
       }
       case "delete": {
         if (
@@ -1104,7 +1234,10 @@ export async function bulkActionTransactions(
           await cleanupPairedTransfers(tx, planId, row);
           await tx.delete(transactions).where(eq(transactions.id, row.id));
         }
-        return { affectedCount: selected.length };
+        return {
+          affectedCount: selected.length,
+          affectedIds: selected.map((r) => r.id),
+        };
       }
     }
   });

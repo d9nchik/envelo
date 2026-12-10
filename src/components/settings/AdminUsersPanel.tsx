@@ -12,6 +12,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { useConfirm, usePrompt } from "@/components/ui/UiFeedbackProvider";
 
 interface AdminUserRow {
   id: string;
@@ -33,6 +34,8 @@ interface AdminInviteRow {
 }
 
 export function AdminUsersPanel({ currentUserId }: { currentUserId: string }) {
+  const { confirm } = useConfirm();
+  const prompt = usePrompt();
   const [usersList, setUsersList] = useState<AdminUserRow[]>([]);
   const [invitesList, setInvitesList] = useState<AdminInviteRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -134,7 +137,13 @@ export function AdminUsersPanel({ currentUserId }: { currentUserId: string }) {
   };
 
   const handleReset2fa = async (u: AdminUserRow) => {
-    if (!window.confirm(`Reset 2FA for ${u.email}?`)) return;
+    const ok = await confirm({
+      title: "Reset Two-Factor Authentication?",
+      description: `Disable 2FA for ${u.email}? They will be able to sign in with just their password until they re-enroll.`,
+      confirmLabel: "Reset 2FA",
+      tone: "danger",
+    });
+    if (!ok) return;
     setError(null);
     setStatusMessage(null);
     await apiFetch(`/api/admin/users/${u.id}`, {
@@ -146,9 +155,14 @@ export function AdminUsersPanel({ currentUserId }: { currentUserId: string }) {
   };
 
   const handleResetPassword = async (u: AdminUserRow) => {
-    const newPassword = window.prompt(
-      `Enter a new temporary password for ${u.email} (min. 8 characters):`,
-    );
+    const newPassword = await prompt({
+      title: `Reset Password for ${u.email}`,
+      description:
+        "Enter a new temporary password (minimum 8 characters). Their active sessions will be revoked immediately.",
+      placeholder: "Minimum 8 characters",
+      inputType: "password",
+      confirmLabel: "Update Password",
+    });
     if (!newPassword) return;
     if (newPassword.length < 8) {
       setError("Temporary password must be at least 8 characters.");
@@ -172,13 +186,13 @@ export function AdminUsersPanel({ currentUserId }: { currentUserId: string }) {
   };
 
   const handleDeleteUser = async (u: AdminUserRow) => {
-    if (
-      !window.confirm(
-        `Permanently delete user ${u.email} and their owned plans?`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: `Delete ${u.email}?`,
+      description: `Permanently delete user ${u.email} and all of their owned plans? This action cannot be undone.`,
+      confirmLabel: "Delete User",
+      tone: "danger",
+    });
+    if (!ok) return;
     setError(null);
     setStatusMessage(null);
     try {

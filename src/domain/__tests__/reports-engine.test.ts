@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   computeIncomeVsExpense,
   computeNetWorth,
+  computeReportDrilldown,
   computeSpendingBreakdown,
+  computeSpendingTrends,
   toCsv,
   type ReportAccount,
   type ReportCategory,
@@ -97,5 +99,47 @@ describe("reports engine (FR-079, FR-080, FR-082, FR-083)", () => {
 
     const csv = toCsv(["Name", "Total"], [["Employer, Inc.", "6000.00"]]);
     expect(csv).toBe('Name,Total\r\n"Employer, Inc.",6000.00\r\n');
+  });
+
+  it("FR-107 & FR-108: computes stacked Spending Trends by group and exact Drilldown rows", () => {
+    const trends = computeSpendingTrends({
+      transactions: txs,
+      categories,
+      categoryGroups: groups,
+      startMonth: "2026-10",
+      endMonth: "2026-11",
+    });
+
+    expect(trends.groups).toEqual([{ id: "g_living", name: "Living" }]);
+    // Oct net spending across Living group: 1200 + 300 - 75 = 1425
+    expect(trends.months[0]?.totalSpending).toBe(M(1425));
+    expect(trends.months[0]?.byGroup["g_living"]).toBe(M(1425));
+
+    const drillExpense = computeReportDrilldown({
+      accounts,
+      categories,
+      payees,
+      transactions: txs,
+      startDate: "2026-10-01",
+      endDate: "2026-10-31",
+      filterCategoryId: "c_food",
+      kind: "expense",
+    });
+    expect(drillExpense.rows).toHaveLength(1);
+    expect(drillExpense.rows[0]?.payeeName).toBe("Market");
+    expect(drillExpense.totalMilliunits).toBe(M(-300));
+
+    const drillIncome = computeReportDrilldown({
+      accounts,
+      categories,
+      payees,
+      transactions: txs,
+      startDate: "2026-10-01",
+      endDate: "2026-11-30",
+      filterPayeeId: "p_emp",
+      kind: "income",
+    });
+    expect(drillIncome.rows).toHaveLength(2);
+    expect(drillIncome.totalMilliunits).toBe(M(6000));
   });
 });

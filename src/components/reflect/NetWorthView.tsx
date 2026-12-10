@@ -1,21 +1,27 @@
 "use client";
 
-import React from "react";
+import React, { useMemo, useState } from "react";
 import {
   Bar,
   CartesianGrid,
   ComposedChart,
-  Legend,
   Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
+import { Share2 } from "lucide-react";
 import type { PlanDTO } from "@/lib/types";
 import { formatMoney, formatMonthShort } from "@/domain/formatting";
+import {
+  ShareProgressModal,
+  type ShareProgressCardConfig,
+} from "./ShareProgressModal";
 
 export interface NetWorthDTO {
+  resolvedStartMonth?: string;
+  resolvedEndMonth?: string;
   currentNetWorth: string;
   currentAssets: string;
   currentDebts: string;
@@ -31,6 +37,8 @@ export interface NetWorthDTO {
   }>;
 }
 
+type SeriesKey = "Assets" | "Debts" | "Net Worth";
+
 export function NetWorthView({
   plan,
   data,
@@ -38,6 +46,20 @@ export function NetWorthView({
   plan: PlanDTO;
   data: NetWorthDTO;
 }) {
+  const [hiddenSeries, setHiddenSeries] = useState<Set<SeriesKey>>(
+    () => new Set(),
+  );
+  const [shareOpen, setShareOpen] = useState(false);
+
+  const toggleSeries = (key: SeriesKey) => {
+    setHiddenSeries((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   const chartData = data.months.map((m) => ({
     label: formatMonthShort(m.monthKey),
     Assets: Number(BigInt(m.assets)) / 1000,
@@ -47,6 +69,59 @@ export function NetWorthView({
   }));
 
   const change = BigInt(data.changeInNetWorth);
+
+  const shareConfig = useMemo<ShareProgressCardConfig>(() => {
+    const firstMonth = data.months[0]?.monthKey;
+    const lastMonth = data.months[data.months.length - 1]?.monthKey;
+    const subtitle =
+      firstMonth && lastMonth
+        ? `${formatMonthShort(firstMonth)} – ${formatMonthShort(lastMonth)}`
+        : plan.name;
+    const pctStr =
+      data.changeInNetWorthPct !== null
+        ? `${data.changeInNetWorthPct >= 0 ? "+" : ""}${data.changeInNetWorthPct.toFixed(1)}%`
+        : "Net Worth Tracked";
+    const assetsBig = BigInt(data.currentAssets);
+    const debtsBig = BigInt(data.currentDebts);
+    const gross = assetsBig + debtsBig;
+    const assetsShare =
+      gross > 0n ? `${Math.round(Number((assetsBig * 100n) / gross))}%` : "0%";
+    const debtsShare =
+      gross > 0n ? `${Math.round(Number((debtsBig * 100n) / gross))}%` : "0%";
+
+    return {
+      eyebrow: "Net Worth Progress",
+      title: plan.name,
+      subtitle,
+      headlineMetric: formatMoney(BigInt(data.currentNetWorth), plan),
+      headlinePctOnly: pctStr,
+      series: data.months.map((m) => Number(BigInt(m.netWorth)) / 1000),
+      seriesLabel: "NET WORTH TREND",
+      stats: [
+        {
+          label: "Period Change",
+          value: `${change > 0n ? "+" : ""}${formatMoney(change, plan)}`,
+          pctValue: pctStr,
+        },
+        {
+          label: "Assets",
+          value: formatMoney(assetsBig, plan),
+          pctValue: `${assetsShare} of total`,
+        },
+        {
+          label: "Debts",
+          value: formatMoney(debtsBig, plan),
+          pctValue: `${debtsShare} of total`,
+        },
+      ],
+    };
+  }, [data, plan, change]);
+
+  const legendItems: Array<{ key: SeriesKey; color: string }> = [
+    { key: "Assets", color: "#10b981" },
+    { key: "Debts", color: "#f43f5e" },
+    { key: "Net Worth", color: "#0f172a" },
+  ];
 
   return (
     <div className="space-y-6">
@@ -108,9 +183,46 @@ export function NetWorthView({
 
       {/* Composed Bar + Line Chart */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5">
-        <h3 className="mb-4 text-sm font-semibold text-slate-900">
-          Assets, Debts &amp; Net Worth Over Time
-        </h3>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Assets, Debts &amp; Net Worth Over Time
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            {legendItems.map((item) => {
+              const hidden = hiddenSeries.has(item.key);
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => toggleSeries(item.key)}
+                  aria-pressed={!hidden}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                    hidden
+                      ? "border-slate-200 bg-slate-50 text-slate-400 line-through"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{
+                      backgroundColor: item.color,
+                      opacity: hidden ? 0.3 : 1,
+                    }}
+                  />
+                  {item.key}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setShareOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              Share Your Progress
+            </button>
+          </div>
+        </div>
         <div className="h-80">
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={chartData}>
@@ -126,15 +238,25 @@ export function NetWorthView({
                   String(name),
                 ]}
               />
-              <Legend />
-              <Bar dataKey="Assets" fill="#10b981" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="Debts" fill="#f43f5e" radius={[0, 0, 4, 4]} />
+              <Bar
+                dataKey="Assets"
+                fill="#10b981"
+                radius={[4, 4, 0, 0]}
+                hide={hiddenSeries.has("Assets")}
+              />
+              <Bar
+                dataKey="Debts"
+                fill="#f43f5e"
+                radius={[0, 0, 4, 4]}
+                hide={hiddenSeries.has("Debts")}
+              />
               <Line
                 type="monotone"
                 dataKey="Net Worth"
                 stroke="#0f172a"
                 strokeWidth={2.5}
                 dot={{ r: 4 }}
+                hide={hiddenSeries.has("Net Worth")}
               />
             </ComposedChart>
           </ResponsiveContainer>
@@ -202,6 +324,12 @@ export function NetWorthView({
           </table>
         </div>
       </div>
+
+      <ShareProgressModal
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        config={shareConfig}
+      />
     </div>
   );
 }

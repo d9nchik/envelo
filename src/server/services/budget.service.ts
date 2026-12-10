@@ -11,12 +11,14 @@ import {
   moneyMoveLogs,
   payees,
   plans,
+  scheduledSubTransactions,
   scheduledTransactions,
   subTransactions,
   targets,
   transactions,
 } from "@/db/schema";
 import {
+  computeAccountBalances,
   computeBudgetState,
   computeMaxAccessibleMonth,
   type EngineSubTransaction,
@@ -42,8 +44,11 @@ import type {
   CategoryBudgetRowDTO,
   CategoryGroupBudgetDTO,
   CategoryOptionDTO,
+  CategoryScheduledItemDTO,
+  CreditCardCategoryDetailsDTO,
   FocusedViewDTO,
   MoneyMoveLogDTO,
+  PairedLoanSummaryDTO,
 } from "@/lib/types";
 import { HttpError } from "@/lib/http";
 
@@ -64,7 +69,9 @@ export async function getBudgetMonthView(
     subRows,
     monthNoteRows,
     schedRows,
+    schedSubRows,
     viewRows,
+    payeeRows,
   ] = await Promise.all([
     db
       .select({
@@ -104,10 +111,28 @@ export async function getBudgetMonthView(
       .where(eq(scheduledTransactions.planId, planId)),
     db
       .select()
+      .from(scheduledSubTransactions)
+      .where(eq(scheduledSubTransactions.planId, planId)),
+    db
+      .select()
       .from(focusedViews)
       .where(eq(focusedViews.planId, planId))
       .orderBy(asc(focusedViews.sortOrder), asc(focusedViews.name)),
+    db.select().from(payees).where(eq(payees.planId, planId)),
   ]);
+
+  const payeeNameById = new Map(payeeRows.map((p) => [p.id, p.name]));
+  const catNameById = new Map(catRows.map((c) => [c.id, c.name]));
+  const INTEREST_RE = /\b(interest|finance charge)\b/i;
+  const looksLikeInterest = (
+    payeeId: string | null,
+    catId: string | null,
+    memo: string,
+  ): boolean => {
+    const pName = payeeId ? (payeeNameById.get(payeeId) ?? "") : "";
+    const cName = catId ? (catNameById.get(catId) ?? "") : "";
+    return INTEREST_RE.test(pName) || INTEREST_RE.test(cName) || INTEREST_RE.test(memo);
+  };
 
   const subsByTxId = new Map<string, EngineSubTransaction[]>();
   for (const s of subRows) {
@@ -118,6 +143,7 @@ export async function getBudgetMonthView(
       categoryId: s.categoryId,
       amountMilliunits: s.amountMilliunits,
       transferTransactionId: s.transferTransactionId,
+      isInterestCharge: looksLikeInterest(s.payeeId, s.categoryId, s.memo),
     });
     subsByTxId.set(s.transactionId, arr);
   }
@@ -132,8 +158,31 @@ export async function getBudgetMonthView(
     isSplit: t.isSplit,
     transferTransactionId: t.transferTransactionId,
     transferSubTransactionId: t.transferSubTransactionId,
+    isInterestCharge: looksLikeInterest(t.payeeId, t.categoryId, t.memo),
     subTransactions: subsByTxId.get(t.id),
   }));
+
+  const accountBalances = computeAccountBalances(accRows, engineTxs);
+  const pairedLoanByCatId = new Map<string, PairedLoanSummaryDTO>();
+  for (const acc of accRows) {
+    if (acc.accountGroup === "loan" && acc.pairedCategoryId && !acc.closed) {
+      pairedLoanByCatId.set(acc.pairedCategoryId, {
+        accountId: acc.id,
+        accountName: acc.name,
+        workingBalance: (accountBalances[acc.id]?.workingBalance ?? 0n).toString(),
+        interestRateBps: acc.interestRateBps ?? null,
+        minimumPaymentMilliunits:
+          acc.minimumPaymentMilliunits !== null &&
+          acc.minimumPaymentMilliunits !== undefined
+            ? acc.minimumPaymentMilliunits.toString()
+            : null,
+        escrowMilliunits:
+          acc.escrowMilliunits !== null && acc.escrowMilliunits !== undefined
+            ? acc.escrowMilliunits.toString()
+            : null,
+      });
+    }
+  }
 
   const engineResult = computeBudgetState({
     accounts: accRows,
@@ -155,35 +204,88 @@ export async function getBudgetMonthView(
 
   const targetByCatId = new Map(targetRows.map((t) => [t.categoryId, t]));
 
-  // Scheduled outflows in viewedMonth and nextMonth per category (FR-047)
+  // Scheduled outflows & upcoming occurrence badges in viewedMonth and nextMonth per category (FR-047, FR-094, FR-103)
+  const schedSubsBySchedId = new Map<string, typeof schedSubRows>();
+  for (const sub of schedSubRows) {
+    const arr = schedSubsBySchedId.get(sub.scheduledTransactionId) ?? [];
+    arr.push(sub);
+    schedSubsBySchedId.set(sub.scheduledTransactionId, arr);
+  }
+
   const scheduledOutflowsThisMonth = new Map<string, bigint>();
   const scheduledOutflowsNextMonth = new Map<string, bigint>();
+  const scheduledCountThisMonth = new Map<string, number>();
+  const scheduledItemsThisMonth = new Map<string, CategoryScheduledItemDTO[]>();
+
+  const recordSchedLeaf = (
+    catId: string | null,
+    amountMilli: bigint,
+    curOcc: string[],
+    nxtOcc: string[],
+    schedId: string,
+    payeeName: string | null,
+  ) => {
+    if (!catId) return;
+    if (curOcc.length > 0) {
+      scheduledCountThisMonth.set(
+        catId,
+        (scheduledCountThisMonth.get(catId) ?? 0) + curOcc.length,
+      );
+      const items = scheduledItemsThisMonth.get(catId) ?? [];
+      for (const dt of curOcc) {
+        items.push({
+          id: `${schedId}:${dt}`,
+          date: dt,
+          payeeName,
+          amountMilliunits: amountMilli.toString(),
+        });
+      }
+      scheduledItemsThisMonth.set(catId, items);
+      if (amountMilli < 0n) {
+        const outflow = absBigInt(amountMilli);
+        scheduledOutflowsThisMonth.set(
+          catId,
+          (scheduledOutflowsThisMonth.get(catId) ?? 0n) +
+            outflow * BigInt(curOcc.length),
+        );
+      }
+    }
+    if (nxtOcc.length > 0 && amountMilli < 0n) {
+      const outflow = absBigInt(amountMilli);
+      scheduledOutflowsNextMonth.set(
+        catId,
+        (scheduledOutflowsNextMonth.get(catId) ?? 0n) +
+          outflow * BigInt(nxtOcc.length),
+      );
+    }
+  };
+
   for (const s of schedRows) {
-    if (!s.categoryId || s.amountMilliunits >= 0n) continue;
-    const outflow = absBigInt(s.amountMilliunits);
     const curOcc = getOccurrencesInMonth(
       s.nextOccurrenceDate,
       s.frequency,
       monthKey,
     );
-    if (curOcc.length > 0) {
-      scheduledOutflowsThisMonth.set(
-        s.categoryId,
-        (scheduledOutflowsThisMonth.get(s.categoryId) ?? 0n) +
-          outflow * BigInt(curOcc.length),
-      );
-    }
     const nxtOcc = getOccurrencesInMonth(
       s.nextOccurrenceDate,
       s.frequency,
       nextMonthKey,
     );
-    if (nxtOcc.length > 0) {
-      scheduledOutflowsNextMonth.set(
-        s.categoryId,
-        (scheduledOutflowsNextMonth.get(s.categoryId) ?? 0n) +
-          outflow * BigInt(nxtOcc.length),
-      );
+    if (curOcc.length === 0 && nxtOcc.length === 0) continue;
+    const pName = s.payeeId ? (payeeNameById.get(s.payeeId) ?? null) : null;
+    if (s.isSplit) {
+      for (const sub of schedSubsBySchedId.get(s.id) ?? []) {
+        recordSchedLeaf(
+          sub.categoryId,
+          sub.amountMilliunits,
+          curOcc,
+          nxtOcc,
+          s.id,
+          pName,
+        );
+      }
+    } else {
+      recordSchedLeaf(s.categoryId, s.amountMilliunits, curOcc, nxtOcc, s.id, pName);
     }
   }
 
@@ -277,8 +379,57 @@ export async function getBudgetMonthView(
     };
     const target = targetByCatId.get(cat.id) ?? null;
     const schedOut = scheduledOutflowsThisMonth.get(cat.id) ?? 0n;
+    const schedCount = scheduledCountThisMonth.get(cat.id) ?? 0;
+    const schedItems = scheduledItemsThisMonth.get(cat.id) ?? [];
+
+    // Credit Card Payment Inspector details & historical payments (FR-092)
+    let ccDetails: CreditCardCategoryDetailsDTO | null = null;
+    let paidLastMonth = 0n;
+    let averagePaid = 0n;
+    let debtBalanceForTarget: bigint | undefined;
+
+    if (cat.isCreditCardPayment && cat.linkedAccountId) {
+      const bd = engineResult.ccBreakdownsByAccountId[cat.linkedAccountId];
+      const currentBal = bd?.currentBalance ?? 0n;
+      const debtBalance = currentBal < 0n ? absBigInt(currentBal) : 0n;
+      debtBalanceForTarget = debtBalance;
+      const shortfall = maxBigInt(0n, debtBalance - maxBigInt(0n, comp.available));
+      const payHistory =
+        engineResult.ccPaymentsByAccountAndMonth[cat.linkedAccountId] ?? {};
+      paidLastMonth = maxBigInt(0n, payHistory[prevMonthKey] ?? 0n);
+
+      let paidSum = 0n;
+      let paidMonths = 0;
+      for (const [mk, amt] of Object.entries(payHistory)) {
+        if (mk >= avgStartMonth && mk < monthKey && amt > 0n) {
+          paidSum += amt;
+          paidMonths++;
+        }
+      }
+      averagePaid = paidMonths > 0 ? paidSum / BigInt(paidMonths) : 0n;
+
+      ccDetails = {
+        currentBalance: currentBal.toString(),
+        priorBalance: (bd?.priorBalance ?? 0n).toString(),
+        spendingOutflows: (bd?.spendingOutflows ?? 0n).toString(),
+        interestCharges: (bd?.interestCharges ?? 0n).toString(),
+        paymentsInflows: (bd?.paymentsInflows ?? 0n).toString(),
+        debtBalance: debtBalance.toString(),
+        paymentShortfall: shortfall.toString(),
+        paidLastMonth: paidLastMonth.toString(),
+        averagePaid: averagePaid.toString(),
+        isPaidInFull: shortfall === 0n,
+      };
+    }
+
+    const pairedLoan = pairedLoanByCatId.get(cat.id) ?? null;
+    if (pairedLoan) {
+      debtBalanceForTarget = absBigInt(BigInt(pairedLoan.workingBalance));
+    }
+
     const targetEval = evaluateCategoryTarget(comp, target, {
       scheduledOutflowsMilliunits: schedOut,
+      debtBalanceMilliunits: debtBalanceForTarget,
     });
 
     const assignedLast = maxBigInt(0n, assignedLastMonthByCat.get(cat.id) ?? 0n);
@@ -299,6 +450,8 @@ export async function getBudgetMonthView(
       spentLastMonth: spentLast.toString(),
       averageAssigned: avgAssigned.toString(),
       averageSpent: avgSpent.toString(),
+      paidLastMonth: paidLastMonth.toString(),
+      averagePaid: averagePaid.toString(),
       // Delta needed to bring Available to 0: -available
       resetAvailableDelta: (-comp.available).toString(),
       // Delta needed to bring Assigned to 0: -assigned
@@ -324,6 +477,10 @@ export async function getBudgetMonthView(
       creditOverspent: comp.creditOverspent.toString(),
       targetSnoozed: comp.targetSnoozed,
       scheduledOutflows: schedOut.toString(),
+      scheduledCount: schedCount,
+      scheduledItems: schedItems,
+      ccDetails,
+      pairedLoan,
       target: target
         ? {
             id: target.id,
@@ -695,17 +852,54 @@ export async function executeAutoAssign(
   monthKey: string,
   strategy: AutoAssignStrategy,
   categoryIds?: string[],
+  options?: { capToRta?: boolean },
 ): Promise<{
   previousAssignments: Array<{ categoryId: string; assignedMilliunits: string }>;
   updatedCount: number;
+  cappedByRta?: boolean;
 }> {
   const view = await getBudgetMonthView(planId, monthKey);
   const allCats = view.groups.flatMap((g) => g.categories);
   const idSet = categoryIds && categoryIds.length > 0 ? new Set(categoryIds) : null;
-  const targetsToRun = allCats.filter((c) => {
+  let targetsToRun = allCats.filter((c) => {
     if (idSet) return idSet.has(c.id);
     return !c.isCreditCardPayment;
   });
+
+  // FR-091: Priority ordering when RTA capping is enabled for Underfunded
+  let remainingRta: bigint | null = null;
+  let cappedByRta = false;
+  if (strategy === "underfunded" && options?.capToRta) {
+    const rta = BigInt(view.readyToAssign);
+    if (rta > 0n) {
+      remainingRta = rta;
+      const priorityScore = (c: CategoryBudgetRowDTO): [number, string] => {
+        const cashOver = BigInt(c.cashOverspent) < 0n;
+        const creditOver = BigInt(c.creditOverspent) < 0n;
+        if (cashOver) return [0, "0000-00-00"];
+        if (creditOver) return [1, "0000-00-00"];
+        if (BigInt(c.targetEval.scheduledNeed) > 0n) {
+          const earliest = c.scheduledItems?.[0]?.date ?? "9999-12-31";
+          return [2, earliest];
+        }
+        if (c.target) {
+          const due =
+            c.target.dueDate ??
+            (c.target.isLastDayOfMonth
+              ? `${monthKey}-31`
+              : `${monthKey}-${String(c.target.dayOfMonth ?? 31).padStart(2, "0")}`);
+          return [3, due];
+        }
+        return [4, "9999-12-31"];
+      };
+      targetsToRun = [...targetsToRun].sort((a, b) => {
+        const pa = priorityScore(a);
+        const pb = priorityScore(b);
+        if (pa[0] !== pb[0]) return pa[0] - pb[0];
+        return pa[1].localeCompare(pb[1]);
+      });
+    }
+  }
 
   const previousAssignments: Array<{
     categoryId: string;
@@ -724,8 +918,22 @@ export async function executeAutoAssign(
 
     switch (strategy) {
       case "underfunded": {
-        const need = BigInt(cat.autoAssign.underfunded);
-        if (need > 0n) nextAssigned = prevAssigned + need;
+        let need = BigInt(cat.autoAssign.underfunded);
+        if (need > 0n) {
+          if (remainingRta !== null) {
+            if (remainingRta <= 0n) {
+              cappedByRta = true;
+              need = 0n;
+            } else if (need > remainingRta) {
+              need = remainingRta;
+              remainingRta = 0n;
+              cappedByRta = true;
+            } else {
+              remainingRta -= need;
+            }
+          }
+          if (need > 0n) nextAssigned = prevAssigned + need;
+        }
         break;
       }
       case "assigned_last_month": {
@@ -745,6 +953,16 @@ export async function executeAutoAssign(
       }
       case "average_spent": {
         const val = BigInt(cat.autoAssign.averageSpent);
+        if (val > 0n) nextAssigned = val;
+        break;
+      }
+      case "paid_last_month": {
+        const val = BigInt(cat.autoAssign.paidLastMonth ?? "0");
+        if (val > 0n) nextAssigned = val;
+        break;
+      }
+      case "average_paid": {
+        const val = BigInt(cat.autoAssign.averagePaid ?? "0");
         if (val > 0n) nextAssigned = val;
         break;
       }
@@ -770,7 +988,7 @@ export async function executeAutoAssign(
   }
 
   if (changes.length === 0) {
-    return { previousAssignments: [], updatedCount: 0 };
+    return { previousAssignments: [], updatedCount: 0, cappedByRta };
   }
 
   const batchId = crypto.randomUUID();
@@ -815,7 +1033,7 @@ export async function executeAutoAssign(
     }
   });
 
-  return { previousAssignments, updatedCount: changes.length };
+  return { previousAssignments, updatedCount: changes.length, cappedByRta };
 }
 
 /**
@@ -965,6 +1183,21 @@ export async function deleteFocusedView(
   await db
     .delete(focusedViews)
     .where(and(eq(focusedViews.id, viewId), eq(focusedViews.planId, planId)));
+}
+
+export async function reorderFocusedViews(
+  planId: string,
+  viewOrder: string[],
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    for (let idx = 0; idx < viewOrder.length; idx++) {
+      const vid = viewOrder[idx]!;
+      await tx
+        .update(focusedViews)
+        .set({ sortOrder: (idx + 1) * 10 })
+        .where(and(eq(focusedViews.id, vid), eq(focusedViews.planId, planId)));
+    }
+  });
 }
 
 export async function createCategoryGroup(planId: string, name: string) {
@@ -1134,34 +1367,163 @@ export async function deleteCategory(
       throw new HttpError(400, "Cannot delete a system category");
     }
 
-    const usedTx = await tx
-      .select({ id: transactions.id })
-      .from(transactions)
-      .where(eq(transactions.categoryId, categoryId))
-      .limit(1);
-    const usedSub = await tx
-      .select({ id: subTransactions.id })
-      .from(subTransactions)
-      .where(eq(subTransactions.categoryId, categoryId))
-      .limit(1);
+    const [usedTx, usedSub, usedSched, usedSchedSub, usedBudgets] =
+      await Promise.all([
+        tx
+          .select({ id: transactions.id })
+          .from(transactions)
+          .where(eq(transactions.categoryId, categoryId))
+          .limit(1),
+        tx
+          .select({ id: subTransactions.id })
+          .from(subTransactions)
+          .where(eq(subTransactions.categoryId, categoryId))
+          .limit(1),
+        tx
+          .select({ id: scheduledTransactions.id })
+          .from(scheduledTransactions)
+          .where(eq(scheduledTransactions.categoryId, categoryId))
+          .limit(1),
+        tx
+          .select({ id: scheduledSubTransactions.id })
+          .from(scheduledSubTransactions)
+          .where(eq(scheduledSubTransactions.categoryId, categoryId))
+          .limit(1),
+        tx
+          .select()
+          .from(categoryMonthBudgets)
+          .where(eq(categoryMonthBudgets.categoryId, categoryId)),
+      ]);
 
-    if ((usedTx.length > 0 || usedSub.length > 0) && !reassignCategoryId) {
+    const hasNonZeroBudget = usedBudgets.some(
+      (b) => b.assignedMilliunits !== 0n,
+    );
+    const needsReassign =
+      usedTx.length > 0 ||
+      usedSub.length > 0 ||
+      usedSched.length > 0 ||
+      usedSchedSub.length > 0 ||
+      hasNonZeroBudget;
+
+    if (needsReassign && !reassignCategoryId) {
       throw new HttpError(
         409,
-        "Category has existing transactions; choose a category to reassign them to.",
+        "Category has historical transactions, scheduled items, or assigned balance; choose a destination category or Ready to Assign.",
         "REASSIGN_REQUIRED",
       );
     }
 
     if (reassignCategoryId) {
+      let targetCatId: string | null = null;
+      const isRtaTarget = reassignCategoryId === "rta";
+
+      if (isRtaTarget) {
+        const [rtaCat] = await tx
+          .select({ id: categories.id })
+          .from(categories)
+          .where(
+            and(
+              eq(categories.planId, planId),
+              eq(categories.systemType, "rta_inflow"),
+            ),
+          )
+          .limit(1);
+        targetCatId = rtaCat?.id ?? null;
+      } else {
+        if (reassignCategoryId === categoryId) {
+          throw new HttpError(400, "Destination category must be different");
+        }
+        const [destCat] = await tx
+          .select({ id: categories.id })
+          .from(categories)
+          .where(
+            and(
+              eq(categories.id, reassignCategoryId),
+              eq(categories.planId, planId),
+            ),
+          )
+          .limit(1);
+        if (!destCat) {
+          throw new HttpError(404, "Destination category not found");
+        }
+        targetCatId = destCat.id;
+      }
+
       await tx
         .update(transactions)
-        .set({ categoryId: reassignCategoryId })
+        .set({ categoryId: targetCatId })
         .where(eq(transactions.categoryId, categoryId));
       await tx
         .update(subTransactions)
-        .set({ categoryId: reassignCategoryId })
+        .set({ categoryId: targetCatId })
         .where(eq(subTransactions.categoryId, categoryId));
+      await tx
+        .update(scheduledTransactions)
+        .set({ categoryId: targetCatId })
+        .where(eq(scheduledTransactions.categoryId, categoryId));
+      await tx
+        .update(scheduledSubTransactions)
+        .set({ categoryId: targetCatId })
+        .where(eq(scheduledSubTransactions.categoryId, categoryId));
+      await tx
+        .update(payees)
+        .set({ autoCategoryId: isRtaTarget ? null : targetCatId })
+        .where(eq(payees.autoCategoryId, categoryId));
+
+      // Merge monthly assigned amounts into destination category (when not releasing to RTA)
+      if (!isRtaTarget && targetCatId && usedBudgets.length > 0) {
+        for (const row of usedBudgets) {
+          if (row.assignedMilliunits === 0n) continue;
+          const [destBudget] = await tx
+            .select()
+            .from(categoryMonthBudgets)
+            .where(
+              and(
+                eq(categoryMonthBudgets.planId, planId),
+                eq(categoryMonthBudgets.categoryId, targetCatId),
+                eq(categoryMonthBudgets.monthKey, row.monthKey),
+              ),
+            )
+            .limit(1);
+          if (destBudget) {
+            await tx
+              .update(categoryMonthBudgets)
+              .set({
+                assignedMilliunits:
+                  destBudget.assignedMilliunits + row.assignedMilliunits,
+              })
+              .where(eq(categoryMonthBudgets.id, destBudget.id));
+          } else {
+            await tx.insert(categoryMonthBudgets).values({
+              planId,
+              categoryId: targetCatId,
+              monthKey: row.monthKey,
+              assignedMilliunits: row.assignedMilliunits,
+            });
+          }
+        }
+      }
+    }
+
+    // Clear any paired loan reference and remove from focused views
+    await tx
+      .update(accounts)
+      .set({ pairedCategoryId: null })
+      .where(
+        and(eq(accounts.planId, planId), eq(accounts.pairedCategoryId, categoryId)),
+      );
+
+    const views = await tx
+      .select()
+      .from(focusedViews)
+      .where(eq(focusedViews.planId, planId));
+    for (const v of views) {
+      if (v.categoryIds.includes(categoryId)) {
+        await tx
+          .update(focusedViews)
+          .set({ categoryIds: v.categoryIds.filter((id) => id !== categoryId) })
+          .where(eq(focusedViews.id, v.id));
+      }
     }
 
     await tx.delete(categories).where(eq(categories.id, categoryId));
@@ -1226,8 +1588,14 @@ export async function upsertTarget(
     repeatUnit?: "month" | "year" | null;
   },
 ) {
-  if (input.targetAmountMilliunits <= 0n) {
+  if (
+    input.behavior !== "debt_payoff_by_date" &&
+    input.targetAmountMilliunits <= 0n
+  ) {
     throw new HttpError(400, "Target amount must be greater than zero");
+  }
+  if (input.behavior === "debt_payoff_by_date" && !input.dueDate) {
+    throw new HttpError(400, "Payoff target date is required");
   }
 
   const [cat] = await db
@@ -1249,7 +1617,9 @@ export async function upsertTarget(
     isLastDayOfMonth:
       input.cadence === "monthly" ? Boolean(input.isLastDayOfMonth) : false,
     dueDate:
-      input.cadence === "yearly" || input.cadence === "custom"
+      input.cadence === "yearly" ||
+      input.cadence === "custom" ||
+      input.behavior === "debt_payoff_by_date"
         ? (input.dueDate ?? null)
         : null,
     repeatEveryN:
@@ -1385,6 +1755,7 @@ export async function getCategoryActivityTransactions(
 
 export async function listCategoryOptions(
   planId: string,
+  options?: { includeBalances?: boolean; monthKey?: string },
 ): Promise<CategoryOptionDTO[]> {
   const [groups, cats] = await Promise.all([
     db
@@ -1399,16 +1770,68 @@ export async function listCategoryOptions(
       .orderBy(asc(categories.sortOrder), asc(categories.name)),
   ]);
 
+  let balanceMap:
+    | Map<
+        string,
+        {
+          available: string;
+          cashOverspent: string;
+          creditOverspent: string;
+        }
+      >
+    | undefined;
+
+  if (options?.includeBalances) {
+    const ym = options.monthKey ?? currentMonthKey();
+    const view = await getBudgetMonthView(planId, ym);
+    balanceMap = new Map();
+    for (const grp of view.groups) {
+      for (const c of grp.categories) {
+        balanceMap.set(c.id, {
+          available: c.available,
+          cashOverspent: c.cashOverspent,
+          creditOverspent: c.creditOverspent,
+        });
+      }
+    }
+    for (const c of view.hiddenCategories.categories) {
+      balanceMap.set(c.id, {
+        available: c.available,
+        cashOverspent: c.cashOverspent,
+        creditOverspent: c.creditOverspent,
+      });
+    }
+  }
+
+  const groupOrderMap = new Map(groups.map((g, idx) => [g.id, idx]));
   const groupMap = new Map(groups.map((g) => [g.id, g]));
+
   return cats
     .filter((c) => !c.hidden)
-    .map((c) => ({
-      id: c.id,
-      groupId: c.groupId,
-      groupName: groupMap.get(c.groupId)?.name ?? "",
-      name: c.name,
-      isRta: c.systemType === "rta_inflow",
-      isCreditCardPayment: c.isCreditCardPayment,
-      hidden: c.hidden,
-    }));
+    .sort((a, b) => {
+      const ga = groupOrderMap.get(a.groupId) ?? 9999;
+      const gb = groupOrderMap.get(b.groupId) ?? 9999;
+      if (ga !== gb) return ga - gb;
+      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+      return a.name.localeCompare(b.name);
+    })
+    .map((c) => {
+      const bal = balanceMap?.get(c.id);
+      return {
+        id: c.id,
+        groupId: c.groupId,
+        groupName: groupMap.get(c.groupId)?.name ?? "",
+        name: c.name,
+        isRta: c.systemType === "rta_inflow",
+        isCreditCardPayment: c.isCreditCardPayment,
+        hidden: c.hidden,
+        ...(bal
+          ? {
+              availableMilliunits: bal.available,
+              cashOverspentMilliunits: bal.cashOverspent,
+              creditOverspentMilliunits: bal.creditOverspent,
+            }
+          : {}),
+      };
+    });
 }

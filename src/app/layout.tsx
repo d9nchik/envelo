@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import { PwaRegister } from "@/components/shell/PwaRegister";
+import { UiFeedbackProvider } from "@/components/ui/UiFeedbackProvider";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 
@@ -31,7 +32,7 @@ export default function RootLayout({
     <html lang="en" className={inter.variable}>
       <body className="font-sans antialiased">
         <PwaRegister />
-        {children}
+        <UiFeedbackProvider>{children}</UiFeedbackProvider>
       </body>
     </html>
   );

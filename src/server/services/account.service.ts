@@ -1,10 +1,11 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
   accounts,
   categories,
   categoryGroups,
   payees,
+  subTransactions,
   transactions,
 } from "@/db/schema";
 import {
@@ -36,6 +37,7 @@ export async function listAccountsWithBalances(
         categoryId: transactions.categoryId,
         amountMilliunits: transactions.amountMilliunits,
         cleared: transactions.cleared,
+        approved: transactions.approved,
         isSplit: transactions.isSplit,
         transferTransactionId: transactions.transferTransactionId,
       })
@@ -44,6 +46,31 @@ export async function listAccountsWithBalances(
   ]);
 
   const balances = computeAccountBalances(accRows, txRows);
+  const accById = new Map(accRows.map((a) => [a.id, a]));
+  const txById = new Map(txRows.map((t) => [t.id, t]));
+  const attentionByAcc = new Map<string, number>();
+
+  for (const t of txRows) {
+    const acc = accById.get(t.accountId);
+    if (!acc || acc.closed) continue;
+    const onBudget = isOnBudgetAccount(acc.accountGroup);
+    let isBothOnBudgetTransfer = false;
+    if (t.transferTransactionId) {
+      const peer = txById.get(t.transferTransactionId);
+      const peerAcc = peer ? accById.get(peer.accountId) : undefined;
+      if (peerAcc && onBudget && isOnBudgetAccount(peerAcc.accountGroup)) {
+        isBothOnBudgetTransfer = true;
+      }
+    }
+    const needsCategory =
+      onBudget &&
+      !t.isSplit &&
+      !t.categoryId &&
+      !isBothOnBudgetTransfer;
+    if (!t.approved || needsCategory) {
+      attentionByAcc.set(t.accountId, (attentionByAcc.get(t.accountId) ?? 0) + 1);
+    }
+  }
 
   return accRows.map((a) => {
     const b = balances[a.id];
@@ -53,19 +80,26 @@ export async function listAccountsWithBalances(
       note: a.note,
       starred: a.starred,
       closed: a.closed,
+      sortOrder: a.sortOrder,
       accountGroup: a.accountGroup,
       accountType: a.accountType,
       onBudget: isOnBudgetAccount(a.accountGroup),
       paymentCategoryId: a.paymentCategoryId,
+      pairedCategoryId: a.pairedCategoryId ?? null,
       interestRateBps: a.interestRateBps ?? null,
       minimumPaymentMilliunits:
         a.minimumPaymentMilliunits !== null && a.minimumPaymentMilliunits !== undefined
           ? a.minimumPaymentMilliunits.toString()
           : null,
+      escrowMilliunits:
+        a.escrowMilliunits !== null && a.escrowMilliunits !== undefined
+          ? a.escrowMilliunits.toString()
+          : null,
       lastReconciledAt: a.lastReconciledAt ? a.lastReconciledAt.toISOString() : null,
       clearedBalance: (b?.clearedBalance ?? 0n).toString(),
       unclearedBalance: (b?.unclearedBalance ?? 0n).toString(),
       workingBalance: (b?.workingBalance ?? 0n).toString(),
+      attentionCount: attentionByAcc.get(a.id) ?? 0,
     };
   });
 }
@@ -77,6 +111,9 @@ export interface CreateAccountInput {
   note?: string;
   interestRateBps?: number | null;
   minimumPaymentMilliunits?: bigint | null;
+  escrowMilliunits?: bigint | null;
+  pairedCategoryId?: string | null;
+  createPairedCategory?: { groupId: string; name?: string } | null;
 }
 
 export async function createAccount(
@@ -94,6 +131,39 @@ export async function createAccount(
       .from(accounts)
       .where(eq(accounts.planId, planId));
 
+    // Resolve optional paired category for Loan accounts (FR-096)
+    let resolvedPairedCategoryId: string | null =
+      meta.group === "loan" ? (input.pairedCategoryId ?? null) : null;
+    if (meta.group === "loan" && !resolvedPairedCategoryId && input.createPairedCategory) {
+      const [grp] = await tx
+        .select({ id: categoryGroups.id })
+        .from(categoryGroups)
+        .where(
+          and(
+            eq(categoryGroups.id, input.createPairedCategory.groupId),
+            eq(categoryGroups.planId, planId),
+            eq(categoryGroups.isSystem, false),
+          ),
+        )
+        .limit(1);
+      if (grp) {
+        const existingCats = await tx
+          .select({ id: categories.id })
+          .from(categories)
+          .where(eq(categories.groupId, grp.id));
+        const [newCat] = await tx
+          .insert(categories)
+          .values({
+            planId,
+            groupId: grp.id,
+            name: (input.createPairedCategory.name || input.name).trim(),
+            sortOrder: (existingCats.length + 1) * 10,
+          })
+          .returning({ id: categories.id });
+        if (newCat) resolvedPairedCategoryId = newCat.id;
+      }
+    }
+
     const [created] = await tx
       .insert(accounts)
       .values({
@@ -103,8 +173,10 @@ export async function createAccount(
         accountGroup: meta.group,
         accountType: input.accountType,
         sortOrder: (existing.length + 1) * 10,
+        pairedCategoryId: resolvedPairedCategoryId,
         interestRateBps: input.interestRateBps ?? null,
         minimumPaymentMilliunits: input.minimumPaymentMilliunits ?? null,
+        escrowMilliunits: meta.group === "loan" ? (input.escrowMilliunits ?? null) : null,
       })
       .returning();
 
@@ -231,20 +303,27 @@ export async function createAccount(
       note: created.note,
       starred: created.starred,
       closed: created.closed,
+      sortOrder: created.sortOrder,
       accountGroup: created.accountGroup,
       accountType: created.accountType,
       onBudget: isOnBudgetAccount(created.accountGroup),
       paymentCategoryId,
+      pairedCategoryId: created.pairedCategoryId ?? null,
       interestRateBps: created.interestRateBps ?? null,
       minimumPaymentMilliunits:
         created.minimumPaymentMilliunits !== null &&
         created.minimumPaymentMilliunits !== undefined
           ? created.minimumPaymentMilliunits.toString()
           : null,
+      escrowMilliunits:
+        created.escrowMilliunits !== null && created.escrowMilliunits !== undefined
+          ? created.escrowMilliunits.toString()
+          : null,
       lastReconciledAt: null,
       clearedBalance: input.startingBalanceMilliunits.toString(),
       unclearedBalance: "0",
       workingBalance: input.startingBalanceMilliunits.toString(),
+      attentionCount: 0,
     };
   });
 }
@@ -257,6 +336,9 @@ export interface UpdateAccountInput {
   workingBalanceMilliunits?: bigint;
   interestRateBps?: number | null;
   minimumPaymentMilliunits?: bigint | null;
+  escrowMilliunits?: bigint | null;
+  pairedCategoryId?: string | null;
+  createPairedCategory?: { groupId: string; name?: string } | null;
 }
 
 export async function updateAccount(
@@ -277,6 +359,37 @@ export async function updateAccount(
 
     const nextName = input.name !== undefined ? input.name.trim() : acc.name;
 
+    let nextPairedCatId = input.pairedCategoryId;
+    if (acc.accountGroup === "loan" && input.createPairedCategory) {
+      const [grp] = await tx
+        .select({ id: categoryGroups.id })
+        .from(categoryGroups)
+        .where(
+          and(
+            eq(categoryGroups.id, input.createPairedCategory.groupId),
+            eq(categoryGroups.planId, planId),
+            eq(categoryGroups.isSystem, false),
+          ),
+        )
+        .limit(1);
+      if (grp) {
+        const existingCats = await tx
+          .select({ id: categories.id })
+          .from(categories)
+          .where(eq(categories.groupId, grp.id));
+        const [newCat] = await tx
+          .insert(categories)
+          .values({
+            planId,
+            groupId: grp.id,
+            name: (input.createPairedCategory.name || nextName).trim(),
+            sortOrder: (existingCats.length + 1) * 10,
+          })
+          .returning({ id: categories.id });
+        if (newCat) nextPairedCatId = newCat.id;
+      }
+    }
+
     await tx
       .update(accounts)
       .set({
@@ -289,6 +402,12 @@ export async function updateAccount(
           : {}),
         ...(input.minimumPaymentMilliunits !== undefined
           ? { minimumPaymentMilliunits: input.minimumPaymentMilliunits }
+          : {}),
+        ...(input.escrowMilliunits !== undefined
+          ? { escrowMilliunits: input.escrowMilliunits }
+          : {}),
+        ...(nextPairedCatId !== undefined
+          ? { pairedCategoryId: nextPairedCatId }
           : {}),
         updatedAt: new Date(),
       })
@@ -385,6 +504,85 @@ export async function updateAccount(
   const updated = all.find((a) => a.id === accountId);
   if (!updated) throw new HttpError(404, "Account not found");
   return updated;
+}
+
+/**
+ * Permanently deletes an account, cleaning up paired transfer references on peer
+ * accounts and deleting any linked CC payment category (FR-097).
+ */
+export async function deleteAccount(
+  planId: string,
+  accountId: string,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [acc] = await tx
+      .select()
+      .from(accounts)
+      .where(and(eq(accounts.id, accountId), eq(accounts.planId, planId)))
+      .limit(1);
+    if (!acc) throw new HttpError(404, "Account not found");
+
+    const accTxs = await tx
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(eq(transactions.accountId, accountId));
+    const accTxIds = accTxs.map((t) => t.id);
+
+    if (accTxIds.length > 0) {
+      // Unlink any peer transactions on other accounts referencing deleted transfers
+      await tx
+        .update(transactions)
+        .set({ transferTransactionId: null, transferSubTransactionId: null })
+        .where(
+          and(
+            eq(transactions.planId, planId),
+            inArray(transactions.transferTransactionId, accTxIds),
+          ),
+        );
+      await tx
+        .update(subTransactions)
+        .set({ transferTransactionId: null })
+        .where(
+          and(
+            eq(subTransactions.planId, planId),
+            inArray(subTransactions.transferTransactionId, accTxIds),
+          ),
+        );
+    }
+
+    if (acc.paymentCategoryId) {
+      await tx
+        .delete(categories)
+        .where(
+          and(
+            eq(categories.id, acc.paymentCategoryId),
+            eq(categories.planId, planId),
+          ),
+        );
+    }
+
+    await tx
+      .delete(accounts)
+      .where(and(eq(accounts.id, accountId), eq(accounts.planId, planId)));
+  });
+}
+
+/**
+ * Reorders accounts within sidebar groups by updating `sortOrder` (FR-097).
+ */
+export async function reorderAccounts(
+  planId: string,
+  accountOrder: string[],
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    for (let idx = 0; idx < accountOrder.length; idx++) {
+      const aid = accountOrder[idx]!;
+      await tx
+        .update(accounts)
+        .set({ sortOrder: (idx + 1) * 10, updatedAt: new Date() })
+        .where(and(eq(accounts.id, aid), eq(accounts.planId, planId)));
+    }
+  });
 }
 
 export interface ReconcileAccountInput {

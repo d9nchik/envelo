@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Check, Flag, Plus, Repeat, Trash2 } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Check, Flag, Plus, Split, Trash2 } from "lucide-react";
 import {
   FLAG_COLORS,
   type CategoryOptionDTO,
@@ -14,12 +14,12 @@ import {
 } from "@/lib/types";
 import { formatMoney, todayIsoDate } from "@/domain/formatting";
 import { absBigInt } from "@/domain/milliunits";
-import {
-  SCHEDULED_FREQUENCY_LABELS,
-  type ScheduledFrequency,
-} from "@/domain/scheduled-dates";
+import type { ScheduledFrequency } from "@/domain/scheduled-dates";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { FLAG_COLOR_STYLES } from "@/components/shell/EditFlagsModal";
+import { CategoryCombobox } from "./CategoryCombobox";
+import { PayeeCombobox } from "./PayeeCombobox";
+import { DateRepeatPicker } from "./DateRepeatPicker";
 
 export interface TransactionDraftPayload {
   accountId: string;
@@ -51,37 +51,6 @@ interface SplitRowDraft {
   inflow: bigint;
 }
 
-function adjustIsoDate(iso: string, key: string, shift: boolean): string | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (!m) return null;
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  const fmt = (dt: Date) =>
-    `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-
-  if (key === "+" || key === "=") {
-    d.setUTCDate(d.getUTCDate() + 1);
-    return fmt(d);
-  }
-  if (key === "-") {
-    d.setUTCDate(d.getUTCDate() - 1);
-    return fmt(d);
-  }
-  if (key.toLowerCase() === "t") return todayIsoDate();
-  if (key.toLowerCase() === "m") {
-    if (shift) {
-      const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0));
-      return fmt(last);
-    }
-    return fmt(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)));
-  }
-  if (key.toLowerCase() === "y") {
-    return shift
-      ? `${d.getUTCFullYear()}-12-31`
-      : `${d.getUTCFullYear()}-01-01`;
-  }
-  return null;
-}
-
 export function TransactionFormRow({
   plan,
   accounts,
@@ -92,6 +61,8 @@ export function TransactionFormRow({
   flagLabels,
   initialTx,
   initialScheduled,
+  initialSplitMode = false,
+  onCategoryCreated,
   onSave,
   onCancel,
 }: {
@@ -104,6 +75,12 @@ export function TransactionFormRow({
   flagLabels: Record<FlagColor, string>;
   initialTx?: TransactionRowDTO;
   initialScheduled?: ScheduledTransactionDTO;
+  initialSplitMode?: boolean;
+  onCategoryCreated?: (created: {
+    id: string;
+    groupId: string;
+    name: string;
+  }) => void | Promise<void>;
   onSave: (
     payload: TransactionDraftPayload,
     addAnother: boolean,
@@ -135,7 +112,7 @@ export function TransactionFormRow({
     initialTx?.payeeId ?? initialScheduled?.payeeId ?? null,
   );
   const [categoryValue, setCategoryValue] = useState<string>(
-    initialTx?.isSplit
+    initialSplitMode || initialTx?.isSplit || initialScheduled?.isSplit
       ? "__split__"
       : (initialTx?.categoryId ?? initialScheduled?.categoryId ?? ""),
   );
@@ -151,8 +128,11 @@ export function TransactionFormRow({
   );
 
   const [splits, setSplits] = useState<SplitRowDraft[]>(() => {
-    if (initialTx?.isSplit && initialTx.subTransactions.length > 0) {
-      return initialTx.subTransactions.map((s, idx) => {
+    const existingSubs =
+      (initialTx?.isSplit ? initialTx.subTransactions : undefined) ??
+      (initialScheduled?.isSplit ? initialScheduled.subTransactions : undefined);
+    if (existingSubs && existingSubs.length > 0) {
+      return existingSubs.map((s, idx) => {
         const a = BigInt(s.amountMilliunits);
         const matchingTransfer = payees.find(
           (p) => p.id === s.payeeId && p.isTransferPayee,
@@ -168,8 +148,22 @@ export function TransactionFormRow({
       });
     }
     return [
-      { key: "sub-0", categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
-      { key: "sub-1", categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
+      {
+        key: "sub-0",
+        categoryId: initialTx?.categoryId ?? initialScheduled?.categoryId ?? "",
+        transferPayeeId: "",
+        memo: "",
+        outflow: initialAmt < 0n ? absBigInt(initialAmt) : 0n,
+        inflow: initialAmt > 0n ? initialAmt : 0n,
+      },
+      {
+        key: "sub-1",
+        categoryId: "",
+        transferPayeeId: "",
+        memo: "",
+        outflow: 0n,
+        inflow: 0n,
+      },
     ];
   });
 
@@ -213,18 +207,6 @@ export function TransactionFormRow({
   const splitRemaining = parentAmount - splitSum;
   const canSave = !saving && (!isSplit || splitRemaining === 0n);
 
-  const groupedCategories = useMemo(() => {
-    const rta = categories.filter((c) => c.isRta);
-    const byGroup = new Map<string, CategoryOptionDTO[]>();
-    for (const c of categories) {
-      if (c.isRta || c.isCreditCardPayment) continue;
-      const arr = byGroup.get(c.groupName) ?? [];
-      arr.push(c);
-      byGroup.set(c.groupName, arr);
-    }
-    return { rta, byGroup: Array.from(byGroup.entries()) };
-  }, [categories]);
-
   const transferPayees = useMemo(
     () =>
       payees.filter(
@@ -233,14 +215,41 @@ export function TransactionFormRow({
     [payees, accountId],
   );
 
-  const handlePayeeInputChange = (val: string) => {
-    setPayeeText(val);
-    const exact = payees.find(
-      (p) => p.name.toLowerCase() === val.trim().toLowerCase(),
-    );
-    setSelectedPayeeId(exact?.id ?? null);
-    if (exact?.autoCategoryId && !categoryValue) {
-      setCategoryValue(exact.autoCategoryId);
+  // FR-088: Keyboard shortcut `S` toggles Split mode while form is open (outside text inputs, or Alt+S)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (categoryNotNeeded) return;
+      const target = e.target as HTMLElement | null;
+      const inTextInput =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable);
+      if (
+        (!inTextInput && !e.metaKey && !e.ctrlKey && e.key.toLowerCase() === "s") ||
+        (e.altKey && e.key.toLowerCase() === "s")
+      ) {
+        e.preventDefault();
+        setCategoryValue((prev) => (prev === "__split__" ? "" : "__split__"));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [categoryNotNeeded]);
+
+  const handlePayeeSelect = (selection: {
+    payeeId: string | null;
+    payeeName: string;
+    payee: PayeeOptionDTO | null;
+  }) => {
+    setPayeeText(selection.payeeName);
+    setSelectedPayeeId(selection.payeeId);
+    const suggestedCatId =
+      selection.payee?.effectiveAutoCategoryId !== undefined
+        ? selection.payee.effectiveAutoCategoryId
+        : (selection.payee?.autoCategoryId ?? null);
+    if (suggestedCatId && !categoryValue) {
+      setCategoryValue(suggestedCatId);
     }
   };
 
@@ -283,6 +292,10 @@ export function TransactionFormRow({
         setCleared("uncleared");
         setFlagColor(null);
         setFrequency("never");
+        setSplits([
+          { key: "sub-0", categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
+          { key: "sub-1", categoryId: "", transferPayeeId: "", memo: "", outflow: 0n, inflow: 0n },
+        ]);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save transaction");
@@ -290,8 +303,6 @@ export function TransactionFormRow({
       setSaving(false);
     }
   };
-
-  const datalistId = `payees-list-${initialTx?.id ?? "new"}`;
 
   return (
     <div className="border-b-2 border-teal-500 bg-teal-50/40 px-4 py-3 text-xs">
@@ -325,20 +336,15 @@ export function TransactionFormRow({
 
         <div className="lg:col-span-2">
           <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
-            Date (T / + / -)
+            Date {!initialTx ? "& Repeat" : ""}
           </label>
-          <input
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            onKeyDown={(e) => {
-              const adj = adjustIsoDate(date, e.key, e.shiftKey);
-              if (adj) {
-                e.preventDefault();
-                setDate(adj);
-              }
-            }}
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums"
+          <DateRepeatPicker
+            date={date}
+            onDateChange={setDate}
+            dateFormat={plan.dateFormat}
+            frequency={frequency}
+            onFrequencyChange={setFrequency}
+            showRepeat={!initialTx}
           />
         </div>
 
@@ -346,21 +352,12 @@ export function TransactionFormRow({
           <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
             Payee
           </label>
-          <input
-            type="text"
-            list={datalistId}
-            value={payeeText}
-            onChange={(e) => handlePayeeInputChange(e.target.value)}
-            placeholder="Payee or Transfer : Account"
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
+          <PayeeCombobox
+            payees={payees}
+            currentAccountId={accountId}
+            valueText={payeeText}
+            onSelect={handlePayeeSelect}
           />
-          <datalist id={datalistId}>
-            {payees
-              .filter((p) => p.transferAccountId !== accountId)
-              .map((p) => (
-                <option key={p.id} value={p.name} />
-              ))}
-          </datalist>
         </div>
 
         <div className={showAccountColumn ? "lg:col-span-2" : "lg:col-span-3"}>
@@ -372,30 +369,21 @@ export function TransactionFormRow({
               Category not needed
             </div>
           ) : (
-            <select
+            <CategoryCombobox
+              plan={plan}
+              categories={categories}
               value={categoryValue}
-              onChange={(e) => setCategoryValue(e.target.value)}
-              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
-            >
-              <option value="">— Select Category —</option>
-              {groupedCategories.rta.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-              {!willBeScheduled && (
-                <option value="__split__">Split (Multiple Categories)</option>
-              )}
-              {groupedCategories.byGroup.map(([gName, cats]) => (
-                <optgroup key={gName} label={gName}>
-                  {cats.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
+              onChange={setCategoryValue}
+              allowSplit
+              transferPayees={transferPayees}
+              onSelectTransfer={(tp) => {
+                setPayeeText(tp.name);
+                setSelectedPayeeId(tp.id);
+                setCategoryValue("");
+              }}
+              onCategoryCreated={onCategoryCreated}
+              placeholder="Select category..."
+            />
           )}
         </div>
 
@@ -481,14 +469,15 @@ export function TransactionFormRow({
                 className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12"
               >
                 <div className="sm:col-span-4">
-                  <select
+                  <CategoryCombobox
+                    plan={plan}
+                    categories={categories}
                     value={
                       s.transferPayeeId
                         ? `transfer:${s.transferPayeeId}`
                         : s.categoryId
                     }
-                    onChange={(e) => {
-                      const val = e.target.value;
+                    onChange={(val) => {
                       setSplits((prev) =>
                         prev.map((row, i) =>
                           i !== idx
@@ -503,33 +492,12 @@ export function TransactionFormRow({
                         ),
                       );
                     }}
-                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
-                  >
-                    <option value="">— Category or Transfer —</option>
-                    {transferPayees.length > 0 && (
-                      <optgroup label="Transfers">
-                        {transferPayees.map((tp) => (
-                          <option key={tp.id} value={`transfer:${tp.id}`}>
-                            {tp.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {groupedCategories.rta.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                    {groupedCategories.byGroup.map(([gName, cats]) => (
-                      <optgroup key={gName} label={gName}>
-                        {cats.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
+                    transferPayees={transferPayees}
+                    onCategoryCreated={onCategoryCreated}
+                    placeholder="Category or Transfer..."
+                    ariaLabel={`Split ${idx + 1} Category`}
+                    compact
+                  />
                 </div>
 
                 <div className="sm:col-span-3">
@@ -664,7 +632,7 @@ export function TransactionFormRow({
         </div>
       )}
 
-      {/* Footer: Flag, Repeat Schedule, Cleared, Save/Cancel */}
+      {/* Footer: Flag, Split Toggle, Cleared, Save/Cancel */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {/* Flag Selector (FR-064) */}
@@ -693,29 +661,22 @@ export function TransactionFormRow({
             </select>
           </div>
 
-          {/* Repeat Frequency (FR-063) */}
-          {!initialTx && (
-            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1">
-              <Repeat className="h-3.5 w-3.5 text-slate-400" />
-              <select
-                value={frequency}
-                onChange={(e) =>
-                  setFrequency(e.target.value as ScheduledFrequency)
-                }
-                aria-label="Repeat Schedule"
-                className="bg-transparent text-xs focus:outline-none"
-              >
-                {(
-                  Object.entries(SCHEDULED_FREQUENCY_LABELS) as Array<
-                    [ScheduledFrequency, string]
-                  >
-                ).map(([val, label]) => (
-                  <option key={val} value={val}>
-                    Repeat: {label}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {!categoryNotNeeded && (
+            <button
+              type="button"
+              onClick={() =>
+                setCategoryValue((v) => (v === "__split__" ? "" : "__split__"))
+              }
+              title="Toggle Split Mode (S)"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                isSplit
+                  ? "border-teal-600 bg-teal-600 text-white"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              <Split className="h-3.5 w-3.5" />
+              Split
+            </button>
           )}
 
           {!willBeScheduled && (

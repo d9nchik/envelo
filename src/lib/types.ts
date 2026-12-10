@@ -79,16 +79,20 @@ export interface SidebarAccountDTO {
   note: string;
   starred: boolean;
   closed: boolean;
+  sortOrder?: number;
   accountGroup: AccountGroup;
   accountType: AccountType;
   onBudget: boolean;
   paymentCategoryId: string | null;
+  pairedCategoryId?: string | null;
   interestRateBps: number | null;
   minimumPaymentMilliunits: string | null;
+  escrowMilliunits?: string | null;
   lastReconciledAt: string | null;
   clearedBalance: string;
   unclearedBalance: string;
   workingBalance: string;
+  attentionCount?: number;
 }
 
 export interface TargetDTO {
@@ -111,6 +115,8 @@ export type AutoAssignStrategy =
   | "spent_last_month"
   | "average_assigned"
   | "average_spent"
+  | "paid_last_month"
+  | "average_paid"
   | "reset_available"
   | "reset_assigned";
 
@@ -120,8 +126,39 @@ export interface CategoryAutoAssignMetricsDTO {
   spentLastMonth: string;
   averageAssigned: string;
   averageSpent: string;
+  paidLastMonth?: string;
+  averagePaid?: string;
   resetAvailableDelta: string;
   resetAssignedDelta: string;
+}
+
+export interface CreditCardCategoryDetailsDTO {
+  currentBalance: string;
+  priorBalance: string;
+  spendingOutflows: string;
+  interestCharges: string;
+  paymentsInflows: string;
+  debtBalance: string;
+  paymentShortfall: string;
+  paidLastMonth: string;
+  averagePaid: string;
+  isPaidInFull: boolean;
+}
+
+export interface PairedLoanSummaryDTO {
+  accountId: string;
+  accountName: string;
+  workingBalance: string;
+  interestRateBps: number | null;
+  minimumPaymentMilliunits: string | null;
+  escrowMilliunits: string | null;
+}
+
+export interface CategoryScheduledItemDTO {
+  id: string;
+  date: string;
+  payeeName: string | null;
+  amountMilliunits: string;
 }
 
 export interface CategoryBudgetRowDTO {
@@ -143,6 +180,10 @@ export interface CategoryBudgetRowDTO {
   creditOverspent: string;
   targetSnoozed: boolean;
   scheduledOutflows: string;
+  scheduledCount?: number;
+  scheduledItems?: CategoryScheduledItemDTO[];
+  ccDetails?: CreditCardCategoryDetailsDTO | null;
+  pairedLoan?: PairedLoanSummaryDTO | null;
   target: TargetDTO | null;
   targetEval: {
     hasTarget: boolean;
@@ -304,6 +345,8 @@ export interface ApiTokenDTO {
   createdAt: string;
 }
 
+export type PayeeAutoCategorizeMode = "history" | "fixed" | "disabled";
+
 export interface ScheduledTransactionDTO {
   id: string;
   accountId: string;
@@ -317,6 +360,8 @@ export interface ScheduledTransactionDTO {
   memo: string;
   amountMilliunits: string;
   flagColor: FlagColor | null;
+  isSplit?: boolean;
+  subTransactions?: SubTransactionDTO[];
 }
 
 export interface PayeeOptionDTO {
@@ -325,6 +370,10 @@ export interface PayeeOptionDTO {
   isTransferPayee: boolean;
   transferAccountId: string | null;
   autoCategoryId: string | null;
+  autoCategorizeMode?: PayeeAutoCategorizeMode;
+  inferredCategoryId?: string | null;
+  inferredCategoryName?: string | null;
+  effectiveAutoCategoryId?: string | null;
 }
 
 export interface PayeeRenamingRuleDTO {
@@ -340,6 +389,10 @@ export interface PayeeDetailDTO {
   isTransferPayee: boolean;
   transferAccountId: string | null;
   autoCategoryId: string | null;
+  autoCategorizeMode?: PayeeAutoCategorizeMode;
+  inferredCategoryId?: string | null;
+  inferredCategoryName?: string | null;
+  effectiveAutoCategoryId?: string | null;
   includeInList: boolean;
   transactionCount: number;
   rules: PayeeRenamingRuleDTO[];
@@ -353,4 +406,7 @@ export interface CategoryOptionDTO {
   isRta: boolean;
   isCreditCardPayment: boolean;
   hidden: boolean;
+  availableMilliunits?: string;
+  cashOverspentMilliunits?: string;
+  creditOverspentMilliunits?: string;
 }

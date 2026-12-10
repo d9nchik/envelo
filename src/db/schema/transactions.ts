@@ -26,6 +26,12 @@ export const payeeMatchTypeEnum = pgEnum("payee_match_type", [
   "ends_with",
 ]);
 
+export const payeeAutoCategorizeModeEnum = pgEnum("payee_auto_categorize_mode", [
+  "history",
+  "fixed",
+  "disabled",
+]);
+
 export const scheduledFrequencyEnum = pgEnum("scheduled_frequency", [
   "never",
   "daily",
@@ -57,6 +63,9 @@ export const payees = pgTable(
     autoCategoryId: uuid("auto_category_id").references(() => categories.id, {
       onDelete: "set null",
     }),
+    autoCategorizeMode: payeeAutoCategorizeModeEnum("auto_categorize_mode")
+      .default("history")
+      .notNull(),
     includeInList: boolean("include_in_list").default(true).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -155,12 +164,39 @@ export const scheduledTransactions = pgTable(
     memo: text("memo").default("").notNull(),
     amountMilliunits: bigint("amount_milliunits", { mode: "bigint" }).notNull(),
     flagColor: flagColorEnum("flag_color"),
+    isSplit: boolean("is_split").default(false).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     index("scheduled_transactions_plan_date_idx").on(
       table.planId,
       table.nextOccurrenceDate,
+    ),
+  ],
+);
+
+export const scheduledSubTransactions = pgTable(
+  "scheduled_sub_transactions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    planId: uuid("plan_id")
+      .notNull()
+      .references(() => plans.id, { onDelete: "cascade" }),
+    scheduledTransactionId: uuid("scheduled_transaction_id")
+      .notNull()
+      .references(() => scheduledTransactions.id, { onDelete: "cascade" }),
+    categoryId: uuid("category_id").references(() => categories.id, {
+      onDelete: "set null",
+    }),
+    payeeId: uuid("payee_id").references(() => payees.id, { onDelete: "set null" }),
+    memo: text("memo").default("").notNull(),
+    amountMilliunits: bigint("amount_milliunits", { mode: "bigint" }).notNull(),
+  },
+  (table) => [
+    index("scheduled_sub_transactions_sched_idx").on(table.scheduledTransactionId),
+    index("scheduled_sub_transactions_plan_cat_idx").on(
+      table.planId,
+      table.categoryId,
     ),
   ],
 );

@@ -7,7 +7,12 @@ import {
 } from "./scheduled-dates";
 
 export type TargetCadence = "weekly" | "monthly" | "yearly" | "custom";
-export type TargetBehavior = "set_aside" | "refill" | "balance";
+export type TargetBehavior =
+  | "set_aside"
+  | "refill"
+  | "balance"
+  | "debt_payoff_by_date"
+  | "debt_pay_monthly";
 
 export interface EngineTarget {
   id: string;
@@ -39,6 +44,8 @@ export interface TargetEvalContext {
   assignedPriorInCycleMilliunits?: bigint;
   /** Carryover at start of target cycle (for yearly/custom refill) */
   cycleStartCarryoverMilliunits?: bigint;
+  /** Current absolute debt balance (>= 0n) for CC Payment or Loan-paired debt paydown targets */
+  debtBalanceMilliunits?: bigint;
 }
 
 export interface TargetEvaluation {
@@ -127,76 +134,113 @@ export function evaluateCategoryTarget(
     const T = maxBigInt(0n, target.targetAmountMilliunits);
     totalToAssign = T;
 
-    switch (target.cadence) {
-      case "weekly": {
-        const dow = target.dayOfWeek ?? 0;
-        const k = countWeekdaysInMonth(category.monthKey, dow);
-        occurrencesInMonth = k;
-        const monthlyNeed = T * BigInt(k);
-        if (target.behavior === "refill") {
-          totalToAssign = maxBigInt(0n, monthlyNeed - category.carryover);
-        } else {
-          totalToAssign = monthlyNeed;
-        }
-        targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
-        break;
+    if (target.behavior === "debt_pay_monthly") {
+      // Pay Specific Amount Monthly toward CC or Loan debt (FR-092, FR-096)
+      const debt = ctx?.debtBalanceMilliunits;
+      if (debt !== undefined && category.isCreditCardPayment) {
+        const unfundedDebtBeforeAssigned = maxBigInt(
+          0n,
+          debt - maxBigInt(0n, category.available - category.assigned),
+        );
+        totalToAssign = minBigInt(T, unfundedDebtBeforeAssigned);
+      } else {
+        totalToAssign = T;
       }
-
-      case "monthly": {
-        if (target.behavior === "refill") {
-          totalToAssign = maxBigInt(0n, T - category.carryover);
-        } else {
-          totalToAssign = T;
-        }
+      targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+    } else if (target.behavior === "debt_payoff_by_date") {
+      // Pay Off Balance by Date (FR-092)
+      const debt = maxBigInt(0n, ctx?.debtBalanceMilliunits ?? T);
+      const unfundedDebtBeforeAssigned = maxBigInt(
+        0n,
+        debt - maxBigInt(0n, category.available - category.assigned),
+      );
+      if (unfundedDebtBeforeAssigned === 0n) {
+        totalToAssign = 0n;
+        targetUnderfunded = 0n;
+      } else if (!target.dueDate) {
+        isEventually = true;
+        totalToAssign = unfundedDebtBeforeAssigned;
         targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
-        break;
+      } else {
+        const dueMonth = dateToMonthKey(target.dueDate);
+        const nMonths = BigInt(
+          Math.max(1, monthsBetweenInclusive(category.monthKey, dueMonth)),
+        );
+        totalToAssign = ceilDivMilliunits(unfundedDebtBeforeAssigned, nMonths);
+        targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
       }
-
-      case "yearly":
-      case "custom": {
-        const activeDueMonth = resolveActiveDueMonth(target, category.monthKey);
-
-        // Custom: Have a balance of T (No Due Date / Eventually)
-        if (!activeDueMonth) {
-          isEventually = true;
-          if (target.behavior === "balance") {
-            totalToAssign = T;
-            assignedSoFar = maxBigInt(0n, category.available);
-            targetUnderfunded = maxBigInt(0n, T - category.available);
-          } else if (target.behavior === "refill") {
-            totalToAssign = maxBigInt(0n, T - category.carryover);
-            targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+    } else {
+      switch (target.cadence) {
+        case "weekly": {
+          const dow = target.dayOfWeek ?? 0;
+          const k = countWeekdaysInMonth(category.monthKey, dow);
+          occurrencesInMonth = k;
+          const monthlyNeed = T * BigInt(k);
+          if (target.behavior === "refill") {
+            totalToAssign = maxBigInt(0n, monthlyNeed - category.carryover);
           } else {
-            totalToAssign = T;
-            targetUnderfunded = maxBigInt(0n, T - assignedSoFar);
+            totalToAssign = monthlyNeed;
           }
+          targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
           break;
         }
 
-        const nMonths = BigInt(
-          Math.max(1, monthsBetweenInclusive(category.monthKey, activeDueMonth)),
-        );
-        const priorAssigned = maxBigInt(0n, ctx?.assignedPriorInCycleMilliunits ?? 0n);
-        const cycleCarry = maxBigInt(0n, ctx?.cycleStartCarryoverMilliunits ?? 0n);
-
-        if (target.behavior === "balance") {
-          const remaining = maxBigInt(
-            0n,
-            T - (category.carryover + category.activity),
-          );
-          totalToAssign = ceilDivMilliunits(remaining, nMonths);
+        case "monthly": {
+          if (target.behavior === "refill") {
+            totalToAssign = maxBigInt(0n, T - category.carryover);
+          } else {
+            totalToAssign = T;
+          }
           targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
-        } else if (target.behavior === "refill") {
-          const fundedPrior = priorAssigned + cycleCarry;
-          const remaining = maxBigInt(0n, T - fundedPrior);
-          totalToAssign = ceilDivMilliunits(remaining, nMonths);
-          targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
-        } else {
-          const remaining = maxBigInt(0n, T - priorAssigned);
-          totalToAssign = ceilDivMilliunits(remaining, nMonths);
-          targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+          break;
         }
-        break;
+
+        case "yearly":
+        case "custom": {
+          const activeDueMonth = resolveActiveDueMonth(target, category.monthKey);
+
+          // Custom: Have a balance of T (No Due Date / Eventually)
+          if (!activeDueMonth) {
+            isEventually = true;
+            if (target.behavior === "balance") {
+              totalToAssign = T;
+              assignedSoFar = maxBigInt(0n, category.available);
+              targetUnderfunded = maxBigInt(0n, T - category.available);
+            } else if (target.behavior === "refill") {
+              totalToAssign = maxBigInt(0n, T - category.carryover);
+              targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+            } else {
+              totalToAssign = T;
+              targetUnderfunded = maxBigInt(0n, T - assignedSoFar);
+            }
+            break;
+          }
+
+          const nMonths = BigInt(
+            Math.max(1, monthsBetweenInclusive(category.monthKey, activeDueMonth)),
+          );
+          const priorAssigned = maxBigInt(0n, ctx?.assignedPriorInCycleMilliunits ?? 0n);
+          const cycleCarry = maxBigInt(0n, ctx?.cycleStartCarryoverMilliunits ?? 0n);
+
+          if (target.behavior === "balance") {
+            const remaining = maxBigInt(
+              0n,
+              T - (category.carryover + category.activity),
+            );
+            totalToAssign = ceilDivMilliunits(remaining, nMonths);
+            targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+          } else if (target.behavior === "refill") {
+            const fundedPrior = priorAssigned + cycleCarry;
+            const remaining = maxBigInt(0n, T - fundedPrior);
+            totalToAssign = ceilDivMilliunits(remaining, nMonths);
+            targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+          } else {
+            const remaining = maxBigInt(0n, T - priorAssigned);
+            totalToAssign = ceilDivMilliunits(remaining, nMonths);
+            targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+          }
+          break;
+        }
       }
     }
   }

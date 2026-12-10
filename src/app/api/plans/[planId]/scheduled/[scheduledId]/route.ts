@@ -6,8 +6,16 @@ import { parseMilliunits } from "@/domain/milliunits";
 import {
   deleteScheduledTransaction,
   enterScheduledNow,
+  skipScheduledOccurrence,
   updateScheduledTransaction,
 } from "@/server/services/scheduled.service";
+
+const subTxSchema = z.object({
+  categoryId: z.string().uuid().nullable().optional(),
+  payeeId: z.string().uuid().nullable().optional(),
+  memo: z.string().max(500).optional(),
+  amountMilliunits: z.string(),
+});
 
 const updateSchema = z.object({
   accountId: z.string().uuid().optional(),
@@ -38,9 +46,11 @@ const updateSchema = z.object({
     .enum(["red", "orange", "yellow", "green", "blue", "purple"])
     .nullable()
     .optional(),
+  isSplit: z.boolean().optional(),
+  subTransactions: z.array(subTxSchema).optional(),
 });
 
-// POST triggers "Enter Now" (FR-063)
+// POST triggers "Enter Now" (default) or "Skip" ({ action: "skip" }) (FR-063, FR-103)
 export async function POST(
   request: Request,
   context: { params: Promise<{ planId: string; scheduledId: string }> },
@@ -50,6 +60,23 @@ export async function POST(
     const user = await requireUser();
     const { planId, scheduledId } = await context.params;
     await requirePlanAccess(user.id, planId, { minRole: "editor" });
+
+    let action: "enter" | "skip" = "enter";
+    try {
+      const text = await request.text();
+      if (text.trim()) {
+        const body = JSON.parse(text) as { action?: string };
+        if (body.action === "skip") action = "skip";
+      }
+    } catch {
+      // Empty body defaults to enter
+    }
+
+    if (action === "skip") {
+      const res = await skipScheduledOccurrence(planId, scheduledId);
+      return jsonOk(res);
+    }
+
     const res = await enterScheduledNow(planId, scheduledId);
     return jsonOk(res);
   } catch (err) {
@@ -74,6 +101,10 @@ export async function PATCH(
         body.amountMilliunits !== undefined
           ? parseMilliunits(body.amountMilliunits)
           : undefined,
+      subTransactions: body.subTransactions?.map((s) => ({
+        ...s,
+        amountMilliunits: parseMilliunits(s.amountMilliunits),
+      })),
     });
     return jsonOk({ ok: true });
   } catch (err) {

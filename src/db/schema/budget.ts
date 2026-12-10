@@ -33,6 +33,8 @@ export const targetBehaviorEnum = pgEnum("target_behavior", [
   "set_aside",
   "refill",
   "balance",
+  "debt_payoff_by_date",
+  "debt_pay_monthly",
 ]);
 
 export const targetRepeatUnitEnum = pgEnum("target_repeat_unit", ["month", "year"]);

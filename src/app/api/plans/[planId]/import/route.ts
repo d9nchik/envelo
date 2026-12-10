@@ -22,6 +22,8 @@ const importSchema = z.discriminatedUnion("action", [
         amountCol: z.number().int().min(0).optional(),
         outflowCol: z.number().int().min(0).optional(),
         inflowCol: z.number().int().min(0).optional(),
+        categoryCol: z.number().int().min(0).optional(),
+        clearedCol: z.number().int().min(0).optional(),
         hasHeader: z.boolean(),
       })
       .optional(),
@@ -38,6 +40,7 @@ const importSchema = z.discriminatedUnion("action", [
         memo: z.string(),
         amountMilliunits: z.string(),
         importId: z.string().nullable(),
+        cleared: z.enum(["uncleared", "cleared"]).optional(),
         status: z.enum(["new", "duplicate", "matched"]),
         matchedTransactionId: z.string().uuid().nullable(),
       }),

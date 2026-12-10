@@ -355,6 +355,7 @@ export async function makeFreshStart(
           accountType: a.accountType,
           interestRateBps: a.interestRateBps,
           minimumPaymentMilliunits: a.minimumPaymentMilliunits,
+          escrowMilliunits: a.escrowMilliunits,
         })
         .returning({ id: accounts.id });
       accountIdMap.set(a.id, ca!.id);
@@ -392,6 +393,19 @@ export async function makeFreshStart(
         await tx
           .update(accounts)
           .set({ paymentCategoryId: cc!.id })
+          .where(eq(accounts.id, mappedAcc));
+      }
+    }
+
+    // 5b. Re-link Loan paired categories
+    for (const a of srcAccounts) {
+      if (!a.pairedCategoryId) continue;
+      const mappedAcc = accountIdMap.get(a.id);
+      const mappedPairedCat = catIdMap.get(a.pairedCategoryId);
+      if (mappedAcc && mappedPairedCat) {
+        await tx
+          .update(accounts)
+          .set({ pairedCategoryId: mappedPairedCat })
           .where(eq(accounts.id, mappedAcc));
       }
     }
@@ -438,6 +452,7 @@ export async function makeFreshStart(
           autoCategoryId: p.autoCategoryId
             ? (catIdMap.get(p.autoCategoryId) ?? null)
             : null,
+          autoCategorizeMode: p.autoCategorizeMode,
           includeInList: p.includeInList,
         })
         .returning({ id: payees.id });

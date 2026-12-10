@@ -32,6 +32,7 @@ export interface EngineSubTransaction {
   categoryId: string | null;
   amountMilliunits: bigint;
   transferTransactionId: string | null;
+  isInterestCharge?: boolean;
 }
 
 export interface EngineTransaction {
@@ -44,6 +45,7 @@ export interface EngineTransaction {
   isSplit: boolean;
   transferTransactionId: string | null;
   transferSubTransactionId?: string | null;
+  isInterestCharge?: boolean;
   subTransactions?: EngineSubTransaction[];
 }
 
@@ -101,6 +103,16 @@ export interface BudgetEngineInput {
   viewedMonth: string; // YYYY-MM
 }
 
+export interface CreditCardMonthBreakdown {
+  accountId: string;
+  priorBalance: bigint;
+  spendingOutflows: bigint; // <= 0n (non-interest outflows on card)
+  interestCharges: bigint;  // <= 0n (interest / finance charge outflows)
+  paymentsInflows: bigint;  // >= 0n (transfers, payments, refunds)
+  currentBalance: bigint;   // priorBalance + spendingOutflows + interestCharges + paymentsInflows
+  paymentsFromCash: bigint; // >= 0n (cash -> CC transfers in viewedMonth)
+}
+
 export interface BudgetEngineOutput {
   viewedMonth: string;
   readyToAssign: bigint;
@@ -108,6 +120,8 @@ export interface BudgetEngineOutput {
   monthSummary: BudgetMonthSummary;
   categoriesById: Record<string, CategoryMonthComputed>;
   futureAssignedByMonth: Array<{ monthKey: string; assigned: bigint }>;
+  ccBreakdownsByAccountId: Record<string, CreditCardMonthBreakdown>;
+  ccPaymentsByAccountAndMonth: Record<string, Record<string, bigint>>;
 }
 
 export function isOnBudgetAccount(accountGroup: AccountGroup): boolean {
@@ -157,6 +171,7 @@ interface FlattenedPosting {
   categoryId: string | null;
   amount: bigint;
   transferPeerAccountId: string | null;
+  isInterestCharge: boolean;
 }
 
 /**
@@ -216,6 +231,7 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
           categoryId: sub.categoryId,
           amount: sub.amountMilliunits,
           transferPeerAccountId: peerTx?.accountId ?? null,
+          isInterestCharge: Boolean(sub.isInterestCharge ?? tx.isInterestCharge),
         });
       }
     } else {
@@ -229,6 +245,7 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
         categoryId: tx.categoryId,
         amount: tx.amountMilliunits,
         transferPeerAccountId: peerTx?.accountId ?? null,
+        isInterestCharge: Boolean(tx.isInterestCharge),
       });
     }
   }
@@ -282,6 +299,8 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
   let viewedInflowsRTA = 0n;
   let viewedPrevCashOverspending = 0n;
   let viewedTotalAssigned = 0n;
+  const viewedCcBreakdowns: Record<string, CreditCardMonthBreakdown> = {};
+  const ccPaymentsByAccountAndMonth: Record<string, Record<string, bigint>> = {};
 
   for (const monthKey of months) {
     const monthPostings = postingsByMonth.get(monthKey) ?? [];
@@ -297,12 +316,33 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
     const ccPaymentsFromCash = new Map<string, bigint>();
     // ccAccountId -> net balance change in this month
     const ccMonthDelta = new Map<string, bigint>();
+    const ccMonthSpendingOutflows = new Map<string, bigint>();
+    const ccMonthInterestCharges = new Map<string, bigint>();
+    const ccMonthPaymentsInflows = new Map<string, bigint>();
 
     let inflowsRTA = 0n;
 
     for (const p of monthPostings) {
       if (p.accountGroup === "credit") {
         ccMonthDelta.set(p.accountId, (ccMonthDelta.get(p.accountId) ?? 0n) + p.amount);
+        if (p.amount < 0n) {
+          if (p.isInterestCharge) {
+            ccMonthInterestCharges.set(
+              p.accountId,
+              (ccMonthInterestCharges.get(p.accountId) ?? 0n) + p.amount,
+            );
+          } else {
+            ccMonthSpendingOutflows.set(
+              p.accountId,
+              (ccMonthSpendingOutflows.get(p.accountId) ?? 0n) + p.amount,
+            );
+          }
+        } else if (p.amount > 0n) {
+          ccMonthPaymentsInflows.set(
+            p.accountId,
+            (ccMonthPaymentsInflows.get(p.accountId) ?? 0n) + p.amount,
+          );
+        }
       }
 
       const peerAcc = p.transferPeerAccountId
@@ -364,6 +404,26 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
       const positiveDelta = newPositive - prevPositive;
       if (positiveDelta !== 0n) {
         inflowsRTA += positiveDelta;
+      }
+
+      const paidFromCash = ccPaymentsFromCash.get(acc.id) ?? 0n;
+      if (paidFromCash > 0n) {
+        if (!ccPaymentsByAccountAndMonth[acc.id]) {
+          ccPaymentsByAccountAndMonth[acc.id] = {};
+        }
+        ccPaymentsByAccountAndMonth[acc.id]![monthKey] = paidFromCash;
+      }
+
+      if (monthKey === input.viewedMonth) {
+        viewedCcBreakdowns[acc.id] = {
+          accountId: acc.id,
+          priorBalance: before,
+          spendingOutflows: ccMonthSpendingOutflows.get(acc.id) ?? 0n,
+          interestCharges: ccMonthInterestCharges.get(acc.id) ?? 0n,
+          paymentsInflows: ccMonthPaymentsInflows.get(acc.id) ?? 0n,
+          currentBalance: after,
+          paymentsFromCash: paidFromCash,
+        };
       }
     }
 
@@ -574,6 +634,8 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
     },
     categoriesById: viewedCategories,
     futureAssignedByMonth,
+    ccBreakdownsByAccountId: viewedCcBreakdowns,
+    ccPaymentsByAccountAndMonth,
   };
 }
 

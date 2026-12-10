@@ -12,11 +12,13 @@ import {
   computeAgeOfMoney,
   computeIncomeVsExpense,
   computeNetWorth,
+  computeReportDrilldown,
   computeSpendingBreakdown,
   computeSpendingTrends,
   type ReportSubTransaction,
   type ReportTransaction,
 } from "@/domain/reports-engine";
+import { currentMonthKey, dateToMonthKey, todayIsoDate } from "@/domain/formatting";
 
 async function loadReportDataset(planId: string) {
   const [accRows, grpRows, catRows, payeeRows, txRows, subRows] =
@@ -63,26 +65,64 @@ async function loadReportDataset(planId: string) {
   return { accRows, grpRows, catRows, payeeRows, reportTxs };
 }
 
+function resolveAllDatesBounds(
+  reportTxs: ReportTransaction[],
+  accountIds?: string[],
+): { startDate: string; endDate: string; startMonth: string; endMonth: string } {
+  const accSet = accountIds ? new Set(accountIds) : null;
+  let minDate: string | null = null;
+  let maxDate: string | null = null;
+
+  for (const t of reportTxs) {
+    if (accSet && !accSet.has(t.accountId)) continue;
+    if (!minDate || t.date < minDate) minDate = t.date;
+    if (!maxDate || t.date > maxDate) maxDate = t.date;
+  }
+
+  const curMonth = currentMonthKey();
+  const today = todayIsoDate();
+  const startDate = minDate ?? `${curMonth}-01`;
+  const endDate = maxDate && maxDate > today ? maxDate : today;
+  const startMonth = dateToMonthKey(startDate);
+  const endMonth =
+    maxDate && dateToMonthKey(maxDate) > curMonth
+      ? dateToMonthKey(maxDate)
+      : curMonth;
+  return { startDate, endDate, startMonth, endMonth };
+}
+
 export async function getSpendingBreakdownReport(
   planId: string,
   params: {
     startDate: string;
     endDate: string;
+    allDates?: boolean;
     accountIds?: string[];
     categoryIds?: string[];
   },
 ) {
   const { grpRows, catRows, payeeRows, reportTxs } =
     await loadReportDataset(planId);
+  const bounds = params.allDates
+    ? resolveAllDatesBounds(reportTxs, params.accountIds)
+    : { startDate: params.startDate, endDate: params.endDate };
+
   const res = computeSpendingBreakdown({
     transactions: reportTxs,
     categories: catRows,
     categoryGroups: grpRows,
     payees: payeeRows,
-    filter: params,
+    filter: {
+      startDate: bounds.startDate,
+      endDate: bounds.endDate,
+      accountIds: params.accountIds,
+      categoryIds: params.categoryIds,
+    },
   });
 
   return {
+    resolvedStartDate: bounds.startDate,
+    resolvedEndDate: bounds.endDate,
     totalSpending: res.totalSpending.toString(),
     averageMonthlySpending: res.averageMonthlySpending.toString(),
     averageDailySpending: res.averageDailySpending.toString(),
@@ -113,19 +153,26 @@ export async function getNetWorthReport(
   params: {
     startMonth: string;
     endMonth: string;
+    allDates?: boolean;
     accountIds?: string[];
   },
 ) {
   const { accRows, reportTxs } = await loadReportDataset(planId);
+  const bounds = params.allDates
+    ? resolveAllDatesBounds(reportTxs, params.accountIds)
+    : { startMonth: params.startMonth, endMonth: params.endMonth };
+
   const res = computeNetWorth({
     accounts: accRows,
     transactions: reportTxs,
-    startMonth: params.startMonth,
-    endMonth: params.endMonth,
+    startMonth: bounds.startMonth,
+    endMonth: bounds.endMonth,
     accountIds: params.accountIds,
   });
 
   return {
+    resolvedStartMonth: bounds.startMonth,
+    resolvedEndMonth: bounds.endMonth,
     currentNetWorth: res.currentNetWorth.toString(),
     currentAssets: res.currentAssets.toString(),
     currentDebts: res.currentDebts.toString(),
@@ -147,19 +194,24 @@ export async function getIncomeVsExpenseReport(
   params: {
     startMonth: string;
     endMonth: string;
+    allDates?: boolean;
     accountIds?: string[];
     categoryIds?: string[];
   },
 ) {
   const { grpRows, catRows, payeeRows, reportTxs } =
     await loadReportDataset(planId);
+  const bounds = params.allDates
+    ? resolveAllDatesBounds(reportTxs, params.accountIds)
+    : { startMonth: params.startMonth, endMonth: params.endMonth };
+
   const res = computeIncomeVsExpense({
     transactions: reportTxs,
     categories: catRows,
     categoryGroups: grpRows,
     payees: payeeRows,
-    startMonth: params.startMonth,
-    endMonth: params.endMonth,
+    startMonth: bounds.startMonth,
+    endMonth: bounds.endMonth,
     accountIds: params.accountIds,
     categoryIds: params.categoryIds,
   });
@@ -175,6 +227,8 @@ export async function getIncomeVsExpenseReport(
   });
 
   return {
+    resolvedStartMonth: bounds.startMonth,
+    resolvedEndMonth: bounds.endMonth,
     months: res.months,
     incomeRows: res.incomeRows.map(serializeRow),
     totalIncome: serializeRow(res.totalIncome),
@@ -192,28 +246,89 @@ export async function getSpendingTrendsReport(
   params: {
     startMonth: string;
     endMonth: string;
+    allDates?: boolean;
     accountIds?: string[];
     categoryIds?: string[];
   },
 ) {
-  const { catRows, reportTxs } = await loadReportDataset(planId);
+  const { grpRows, catRows, reportTxs } = await loadReportDataset(planId);
+  const bounds = params.allDates
+    ? resolveAllDatesBounds(reportTxs, params.accountIds)
+    : { startMonth: params.startMonth, endMonth: params.endMonth };
+
   const res = computeSpendingTrends({
     transactions: reportTxs,
     categories: catRows,
-    startMonth: params.startMonth,
-    endMonth: params.endMonth,
+    categoryGroups: grpRows,
+    startMonth: bounds.startMonth,
+    endMonth: bounds.endMonth,
     accountIds: params.accountIds,
     categoryIds: params.categoryIds,
   });
 
   return {
+    resolvedStartMonth: bounds.startMonth,
+    resolvedEndMonth: bounds.endMonth,
     totalSpending: res.totalSpending.toString(),
     averageMonthlySpending: res.averageMonthlySpending.toString(),
+    groups: res.groups,
     months: res.months.map((m) => ({
       monthKey: m.monthKey,
       totalSpending: m.totalSpending.toString(),
       deltaFromAverage: m.deltaFromAverage.toString(),
       deltaPct: m.deltaPct,
+      byGroup: Object.fromEntries(
+        Object.entries(m.byGroup).map(([gid, val]) => [gid, val.toString()]),
+      ),
+    })),
+  };
+}
+
+export async function getReportDrilldown(
+  planId: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    allDates?: boolean;
+    accountIds?: string[];
+    categoryIds?: string[];
+    filterCategoryId?: string;
+    filterGroupId?: string;
+    filterPayeeId?: string;
+    kind: "expense" | "income" | "all";
+  },
+) {
+  const { accRows, catRows, payeeRows, reportTxs } =
+    await loadReportDataset(planId);
+  const bounds = params.allDates
+    ? resolveAllDatesBounds(reportTxs, params.accountIds)
+    : {
+        startDate: params.startDate ?? `${currentMonthKey()}-01`,
+        endDate: params.endDate ?? todayIsoDate(),
+      };
+
+  const res = computeReportDrilldown({
+    accounts: accRows,
+    categories: catRows,
+    payees: payeeRows,
+    transactions: reportTxs,
+    startDate: bounds.startDate,
+    endDate: bounds.endDate,
+    accountIds: params.accountIds,
+    categoryIds: params.categoryIds,
+    filterCategoryId: params.filterCategoryId,
+    filterGroupId: params.filterGroupId,
+    filterPayeeId: params.filterPayeeId,
+    kind: params.kind,
+  });
+
+  return {
+    startDate: bounds.startDate,
+    endDate: bounds.endDate,
+    totalMilliunits: res.totalMilliunits.toString(),
+    rows: res.rows.map((r) => ({
+      ...r,
+      amountMilliunits: r.amountMilliunits.toString(),
     })),
   };
 }

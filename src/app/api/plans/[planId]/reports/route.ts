@@ -13,6 +13,7 @@ import {
   getAgeOfMoneyReport,
   getIncomeVsExpenseReport,
   getNetWorthReport,
+  getReportDrilldown,
   getSpendingBreakdownReport,
   getSpendingTrendsReport,
 } from "@/server/services/report.service";
@@ -29,6 +30,7 @@ export async function GET(
     const url = new URL(request.url);
     const type = url.searchParams.get("type") ?? "spending-breakdown";
     const format = url.searchParams.get("format");
+    const allDates = url.searchParams.get("allDates") === "true";
     const accountIdsParam = url.searchParams.get("accountIds");
     const categoryIdsParam = url.searchParams.get("categoryIds");
     const accountIds = accountIdsParam
@@ -45,6 +47,24 @@ export async function GET(
       numberFormat: plan.numberFormat,
     };
 
+    if (type === "drilldown") {
+      const kindParam = url.searchParams.get("kind");
+      const kind: "expense" | "income" | "all" =
+        kindParam === "income" || kindParam === "all" ? kindParam : "expense";
+      const drilldown = await getReportDrilldown(planId, {
+        startDate: url.searchParams.get("startDate") ?? undefined,
+        endDate: url.searchParams.get("endDate") ?? undefined,
+        allDates,
+        accountIds,
+        categoryIds,
+        filterCategoryId: url.searchParams.get("filterCategoryId") ?? undefined,
+        filterGroupId: url.searchParams.get("filterGroupId") ?? undefined,
+        filterPayeeId: url.searchParams.get("filterPayeeId") ?? undefined,
+        kind,
+      });
+      return jsonOk({ drilldown });
+    }
+
     if (type === "spending-breakdown") {
       const startDate =
         url.searchParams.get("startDate") ?? `${addMonths(curMonth, -2)}-01`;
@@ -52,6 +72,7 @@ export async function GET(
       const report = await getSpendingBreakdownReport(planId, {
         startDate,
         endDate,
+        allDates,
         accountIds,
         categoryIds,
       });
@@ -84,6 +105,7 @@ export async function GET(
       const report = await getSpendingTrendsReport(planId, {
         startMonth,
         endMonth,
+        allDates,
         accountIds,
         categoryIds,
       });
@@ -115,6 +137,7 @@ export async function GET(
       const report = await getNetWorthReport(planId, {
         startMonth,
         endMonth,
+        allDates,
         accountIds,
       });
 
@@ -146,6 +169,7 @@ export async function GET(
       const report = await getIncomeVsExpenseReport(planId, {
         startMonth,
         endMonth,
+        allDates,
         accountIds,
         categoryIds,
       });

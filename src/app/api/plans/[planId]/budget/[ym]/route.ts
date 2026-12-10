@@ -42,10 +42,13 @@ const budgetPatchSchema = z.discriminatedUnion("action", [
       "spent_last_month",
       "average_assigned",
       "average_spent",
+      "paid_last_month",
+      "average_paid",
       "reset_available",
       "reset_assigned",
     ]),
     categoryIds: z.array(z.string().uuid()).optional(),
+    capToRta: z.boolean().optional(),
   }),
   z.object({
     action: z.literal("restore_batch"),
@@ -114,6 +117,7 @@ export async function PATCH(
           ym,
           body.strategy,
           body.categoryIds,
+          { capToRta: body.capToRta },
         );
         break;
       case "restore_batch":

@@ -7,6 +7,7 @@ import { deletePayee, updatePayee } from "@/server/services/payee.service";
 const updateSchema = z.object({
   name: z.string().min(1).max(120).optional(),
   autoCategoryId: z.string().uuid().nullable().optional(),
+  autoCategorizeMode: z.enum(["history", "fixed", "disabled"]).optional(),
   includeInList: z.boolean().optional(),
 });
 

@@ -6,6 +6,8 @@ export interface ParsedImportRow {
   memo: string;
   amountMilliunits: bigint;
   importId: string | null;
+  categoryName?: string;
+  cleared?: "uncleared" | "cleared";
 }
 
 export interface CsvMapping {
@@ -15,6 +17,8 @@ export interface CsvMapping {
   amountCol?: number;
   outflowCol?: number;
   inflowCol?: number;
+  categoryCol?: number;
+  clearedCol?: number;
   hasHeader: boolean;
 }
 
@@ -230,6 +234,8 @@ export function detectCsvMapping(grid: string[][]): CsvMapping {
   const outflowCol = findIdx(["outflow", "debit", "withdrawal"]);
   const inflowCol = findIdx(["inflow", "credit", "deposit"]);
   const amountCol = findIdx(["amount", "value", "sum"]);
+  const categoryCol = findIdx(["category", "subcategory"]);
+  const clearedCol = findIdx(["cleared", "status", "reconciled"]);
 
   const hasHeader = header.some((h) =>
     ["date", "payee", "description", "amount", "outflow", "inflow"].some((k) =>
@@ -249,8 +255,30 @@ export function detectCsvMapping(grid: string[][]): CsvMapping {
           : Math.min(2, Math.max(0, header.length - 1)),
     outflowCol: outflowCol >= 0 ? outflowCol : undefined,
     inflowCol: inflowCol >= 0 ? inflowCol : undefined,
+    categoryCol: categoryCol >= 0 ? categoryCol : undefined,
+    clearedCol: clearedCol >= 0 ? clearedCol : undefined,
     hasHeader,
   };
+}
+
+function parseClearedCell(raw: string): "uncleared" | "cleared" | undefined {
+  const v = raw.trim().toLowerCase();
+  if (!v) return undefined;
+  if (
+    v === "c" ||
+    v === "cleared" ||
+    v === "reconciled" ||
+    v === "r" ||
+    v === "yes" ||
+    v === "true" ||
+    v === "1"
+  ) {
+    return "cleared";
+  }
+  if (v === "u" || v === "uncleared" || v === "no" || v === "false" || v === "0" || v === "pending") {
+    return "uncleared";
+  }
+  return undefined;
 }
 
 export function parseCsvWithMapping(
@@ -268,6 +296,14 @@ export function parseCsvWithMapping(
 
     const payee = r[mapping.payeeCol] ?? "";
     const memo = mapping.memoCol !== undefined ? (r[mapping.memoCol] ?? "") : "";
+    const categoryName =
+      mapping.categoryCol !== undefined
+        ? (r[mapping.categoryCol] ?? "").trim() || undefined
+        : undefined;
+    const cleared =
+      mapping.clearedCol !== undefined
+        ? parseClearedCell(r[mapping.clearedCol] ?? "")
+        : undefined;
 
     let amountMilliunits = 0n;
     try {
@@ -294,6 +330,8 @@ export function parseCsvWithMapping(
       memo,
       amountMilliunits,
       importId: `CSV:${date}:${amountMilliunits.toString()}:${payee.slice(0, 32)}:${i}`,
+      categoryName,
+      cleared,
     });
   }
 

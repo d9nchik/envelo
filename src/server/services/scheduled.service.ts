@@ -1,10 +1,12 @@
-import { and, asc, eq, lte } from "drizzle-orm";
+import { and, asc, eq, inArray, lte } from "drizzle-orm";
 import { db } from "@/db";
 import {
   accounts,
   categories,
   payees,
+  scheduledSubTransactions,
   scheduledTransactions,
+  subTransactions,
   transactions,
 } from "@/db/schema";
 import {
@@ -12,53 +14,93 @@ import {
   type ScheduledFrequency,
 } from "@/domain/scheduled-dates";
 import { todayIsoDate } from "@/domain/formatting";
-import type { FlagColor, ScheduledTransactionDTO } from "@/lib/types";
+import type {
+  FlagColor,
+  ScheduledTransactionDTO,
+  SubTransactionDTO,
+} from "@/lib/types";
 import { HttpError } from "@/lib/http";
 
 export async function listScheduledTransactions(
   planId: string,
   accountId?: string,
 ): Promise<ScheduledTransactionDTO[]> {
-  const [accRows, catRows, payeeRows, schedRows] = await Promise.all([
-    db.select().from(accounts).where(eq(accounts.planId, planId)),
-    db.select().from(categories).where(eq(categories.planId, planId)),
-    db.select().from(payees).where(eq(payees.planId, planId)),
-    accountId
-      ? db
-          .select()
-          .from(scheduledTransactions)
-          .where(
-            and(
-              eq(scheduledTransactions.planId, planId),
-              eq(scheduledTransactions.accountId, accountId),
-            ),
-          )
-          .orderBy(asc(scheduledTransactions.nextOccurrenceDate))
-      : db
-          .select()
-          .from(scheduledTransactions)
-          .where(eq(scheduledTransactions.planId, planId))
-          .orderBy(asc(scheduledTransactions.nextOccurrenceDate)),
-  ]);
+  const [accRows, catRows, payeeRows, schedRows, schedSubRows] =
+    await Promise.all([
+      db.select().from(accounts).where(eq(accounts.planId, planId)),
+      db.select().from(categories).where(eq(categories.planId, planId)),
+      db.select().from(payees).where(eq(payees.planId, planId)),
+      accountId
+        ? db
+            .select()
+            .from(scheduledTransactions)
+            .where(
+              and(
+                eq(scheduledTransactions.planId, planId),
+                eq(scheduledTransactions.accountId, accountId),
+              ),
+            )
+            .orderBy(asc(scheduledTransactions.nextOccurrenceDate))
+        : db
+            .select()
+            .from(scheduledTransactions)
+            .where(eq(scheduledTransactions.planId, planId))
+            .orderBy(asc(scheduledTransactions.nextOccurrenceDate)),
+      db
+        .select()
+        .from(scheduledSubTransactions)
+        .where(eq(scheduledSubTransactions.planId, planId)),
+    ]);
 
   const accMap = new Map(accRows.map((a) => [a.id, a]));
   const catMap = new Map(catRows.map((c) => [c.id, c]));
   const payeeMap = new Map(payeeRows.map((p) => [p.id, p]));
+  const subsBySched = new Map<string, SubTransactionDTO[]>();
+  for (const sub of schedSubRows) {
+    const arr = subsBySched.get(sub.scheduledTransactionId) ?? [];
+    arr.push({
+      id: sub.id,
+      categoryId: sub.categoryId,
+      categoryName: sub.categoryId ? (catMap.get(sub.categoryId)?.name ?? null) : null,
+      payeeId: sub.payeeId,
+      payeeName: sub.payeeId ? (payeeMap.get(sub.payeeId)?.name ?? null) : null,
+      memo: sub.memo,
+      amountMilliunits: sub.amountMilliunits.toString(),
+      transferTransactionId: null,
+    });
+    subsBySched.set(sub.scheduledTransactionId, arr);
+  }
 
-  return schedRows.map((s) => ({
-    id: s.id,
-    accountId: s.accountId,
-    accountName: accMap.get(s.accountId)?.name ?? "",
-    nextOccurrenceDate: s.nextOccurrenceDate,
-    frequency: s.frequency,
-    payeeId: s.payeeId,
-    payeeName: s.payeeId ? (payeeMap.get(s.payeeId)?.name ?? null) : null,
-    categoryId: s.categoryId,
-    categoryName: s.categoryId ? (catMap.get(s.categoryId)?.name ?? null) : null,
-    memo: s.memo,
-    amountMilliunits: s.amountMilliunits.toString(),
-    flagColor: s.flagColor,
-  }));
+  return schedRows.map((s) => {
+    const subs = subsBySched.get(s.id) ?? [];
+    return {
+      id: s.id,
+      accountId: s.accountId,
+      accountName: accMap.get(s.accountId)?.name ?? "",
+      nextOccurrenceDate: s.nextOccurrenceDate,
+      frequency: s.frequency,
+      payeeId: s.payeeId,
+      payeeName: s.payeeId ? (payeeMap.get(s.payeeId)?.name ?? null) : null,
+      categoryId: s.categoryId,
+      categoryName: s.isSplit
+        ? "Split (Multiple Categories)"
+        : s.categoryId
+          ? (catMap.get(s.categoryId)?.name ?? null)
+          : null,
+      memo: s.memo,
+      amountMilliunits: s.amountMilliunits.toString(),
+      flagColor: s.flagColor,
+      isSplit: s.isSplit,
+      subTransactions: subs,
+    };
+  });
+}
+
+export interface SaveScheduledSubInput {
+  categoryId?: string | null;
+  payeeId?: string | null;
+  memo?: string;
+  amountMilliunits: bigint;
 }
 
 export interface SaveScheduledInput {
@@ -71,6 +113,8 @@ export interface SaveScheduledInput {
   memo?: string;
   amountMilliunits: bigint;
   flagColor?: FlagColor | null;
+  isSplit?: boolean;
+  subTransactions?: SaveScheduledSubInput[];
 }
 
 export async function createScheduledTransaction(
@@ -84,6 +128,23 @@ export async function createScheduledTransaction(
       .where(and(eq(accounts.id, input.accountId), eq(accounts.planId, planId)))
       .limit(1);
     if (!acc) throw new HttpError(404, "Account not found");
+
+    const isSplit = Boolean(
+      input.isSplit && input.subTransactions && input.subTransactions.length > 0,
+    );
+    if (isSplit) {
+      const sum = input.subTransactions!.reduce(
+        (accSum, s) => accSum + s.amountMilliunits,
+        0n,
+      );
+      if (sum !== input.amountMilliunits) {
+        throw new HttpError(
+          400,
+          "Split sub-transactions must sum to the scheduled transaction amount",
+          "SPLIT_SUM_MISMATCH",
+        );
+      }
+    }
 
     let resolvedPayeeId = input.payeeId ?? null;
     if (!resolvedPayeeId && input.payeeName?.trim()) {
@@ -117,12 +178,26 @@ export async function createScheduledTransaction(
         nextOccurrenceDate: input.nextOccurrenceDate,
         frequency: input.frequency,
         payeeId: resolvedPayeeId,
-        categoryId: input.categoryId ?? null,
+        categoryId: isSplit ? null : (input.categoryId ?? null),
         memo: input.memo ?? "",
         amountMilliunits: input.amountMilliunits,
         flagColor: input.flagColor ?? null,
+        isSplit,
       })
       .returning({ id: scheduledTransactions.id });
+
+    if (isSplit && input.subTransactions && created) {
+      await tx.insert(scheduledSubTransactions).values(
+        input.subTransactions.map((s) => ({
+          planId,
+          scheduledTransactionId: created.id,
+          categoryId: s.categoryId ?? null,
+          payeeId: s.payeeId ?? null,
+          memo: s.memo ?? "",
+          amountMilliunits: s.amountMilliunits,
+        })),
+      );
+    }
 
     return { id: created!.id };
   });
@@ -174,6 +249,30 @@ export async function updateScheduledTransaction(
       }
     }
 
+    const nextIsSplit =
+      input.isSplit !== undefined
+        ? Boolean(
+            input.isSplit &&
+              input.subTransactions &&
+              input.subTransactions.length > 0,
+          )
+        : existing.isSplit;
+
+    const targetAmt = input.amountMilliunits ?? existing.amountMilliunits;
+    if (input.isSplit !== undefined && nextIsSplit && input.subTransactions) {
+      const sum = input.subTransactions.reduce(
+        (accSum, s) => accSum + s.amountMilliunits,
+        0n,
+      );
+      if (sum !== targetAmt) {
+        throw new HttpError(
+          400,
+          "Split sub-transactions must sum to the scheduled transaction amount",
+          "SPLIT_SUM_MISMATCH",
+        );
+      }
+    }
+
     await tx
       .update(scheduledTransactions)
       .set({
@@ -183,16 +282,37 @@ export async function updateScheduledTransaction(
           : {}),
         ...(input.frequency !== undefined ? { frequency: input.frequency } : {}),
         ...(resolvedPayeeId !== undefined ? { payeeId: resolvedPayeeId } : {}),
-        ...(input.categoryId !== undefined
-          ? { categoryId: input.categoryId }
-          : {}),
+        ...(nextIsSplit
+          ? { categoryId: null }
+          : input.categoryId !== undefined
+            ? { categoryId: input.categoryId }
+            : {}),
         ...(input.memo !== undefined ? { memo: input.memo } : {}),
         ...(input.amountMilliunits !== undefined
           ? { amountMilliunits: input.amountMilliunits }
           : {}),
         ...(input.flagColor !== undefined ? { flagColor: input.flagColor } : {}),
+        ...(input.isSplit !== undefined ? { isSplit: nextIsSplit } : {}),
       })
       .where(eq(scheduledTransactions.id, scheduledId));
+
+    if (input.isSplit !== undefined) {
+      await tx
+        .delete(scheduledSubTransactions)
+        .where(eq(scheduledSubTransactions.scheduledTransactionId, scheduledId));
+      if (nextIsSplit && input.subTransactions && input.subTransactions.length > 0) {
+        await tx.insert(scheduledSubTransactions).values(
+          input.subTransactions.map((s) => ({
+            planId,
+            scheduledTransactionId: scheduledId,
+            categoryId: s.categoryId ?? null,
+            payeeId: s.payeeId ?? null,
+            memo: s.memo ?? "",
+            amountMilliunits: s.amountMilliunits,
+          })),
+        );
+      }
+    }
   });
 }
 
@@ -211,9 +331,52 @@ export async function deleteScheduledTransaction(
 }
 
 /**
- * Posts a scheduled transaction immediately (FR-063 / Flow 5):
- * creates a posted register transaction with `approved = false` (`Needs Approval`)
- * and `cleared = 'uncleared'`, and advances `next_occurrence_date` (or deletes if `never`).
+ * Skips the current occurrence of a scheduled transaction (FR-103):
+ * advances `next_occurrence_date` without creating a register transaction,
+ * or deletes the scheduled row if `frequency === 'never'`.
+ */
+export async function skipScheduledOccurrence(
+  planId: string,
+  scheduledId: string,
+): Promise<{ nextDate: string | null }> {
+  return db.transaction(async (tx) => {
+    const [sched] = await tx
+      .select()
+      .from(scheduledTransactions)
+      .where(
+        and(
+          eq(scheduledTransactions.id, scheduledId),
+          eq(scheduledTransactions.planId, planId),
+        ),
+      )
+      .limit(1);
+    if (!sched) throw new HttpError(404, "Scheduled transaction not found");
+
+    const nextDate = advanceScheduledDate(
+      sched.nextOccurrenceDate,
+      sched.frequency,
+    );
+
+    if (nextDate) {
+      await tx
+        .update(scheduledTransactions)
+        .set({ nextOccurrenceDate: nextDate })
+        .where(eq(scheduledTransactions.id, sched.id));
+    } else {
+      await tx
+        .delete(scheduledTransactions)
+        .where(eq(scheduledTransactions.id, sched.id));
+    }
+
+    return { nextDate };
+  });
+}
+
+/**
+ * Posts a scheduled transaction immediately (FR-063 / Flow 5 / FR-103 splits):
+ * creates a posted register transaction (cloning any split sub-transactions)
+ * with `approved = false` (`Needs Approval`) and `cleared = 'uncleared'`,
+ * and advances `next_occurrence_date` (or deletes if `never`).
  */
 export async function enterScheduledNow(
   planId: string,
@@ -232,6 +395,15 @@ export async function enterScheduledNow(
       .limit(1);
     if (!sched) throw new HttpError(404, "Scheduled transaction not found");
 
+    const schedSubs = sched.isSplit
+      ? await tx
+          .select()
+          .from(scheduledSubTransactions)
+          .where(eq(scheduledSubTransactions.scheduledTransactionId, sched.id))
+      : [];
+
+    const hasSplits = sched.isSplit && schedSubs.length > 0;
+
     const [posted] = await tx
       .insert(transactions)
       .values({
@@ -239,15 +411,28 @@ export async function enterScheduledNow(
         accountId: sched.accountId,
         date: sched.nextOccurrenceDate,
         payeeId: sched.payeeId,
-        categoryId: sched.categoryId,
+        categoryId: hasSplits ? null : sched.categoryId,
         memo: sched.memo,
         amountMilliunits: sched.amountMilliunits,
         cleared: "uncleared",
         approved: false, // Needs Approval per Flow 5
         flagColor: sched.flagColor,
-        isSplit: false,
+        isSplit: hasSplits,
       })
       .returning({ id: transactions.id });
+
+    if (hasSplits && posted) {
+      await tx.insert(subTransactions).values(
+        schedSubs.map((s) => ({
+          planId,
+          transactionId: posted.id,
+          categoryId: s.categoryId,
+          payeeId: s.payeeId,
+          memo: s.memo,
+          amountMilliunits: s.amountMilliunits,
+        })),
+      );
+    }
 
     const nextDate = advanceScheduledDate(
       sched.nextOccurrenceDate,
@@ -270,6 +455,63 @@ export async function enterScheduledNow(
 }
 
 /**
+ * Bulk-creates repeating scheduled transactions from existing register transactions (FR-103).
+ */
+export async function makeTransactionsRepeating(
+  planId: string,
+  transactionIds: string[],
+  frequency: ScheduledFrequency,
+): Promise<{ createdCount: number }> {
+  if (transactionIds.length === 0) return { createdCount: 0 };
+  const rows = await db
+    .select()
+    .from(transactions)
+    .where(and(eq(transactions.planId, planId), inArray(transactions.id, transactionIds)));
+
+  const subRows = await db
+    .select()
+    .from(subTransactions)
+    .where(
+      and(
+        eq(subTransactions.planId, planId),
+        inArray(subTransactions.transactionId, transactionIds),
+      ),
+    );
+  const subsByTx = new Map<string, typeof subRows>();
+  for (const s of subRows) {
+    const arr = subsByTx.get(s.transactionId) ?? [];
+    arr.push(s);
+    subsByTx.set(s.transactionId, arr);
+  }
+
+  let createdCount = 0;
+  for (const row of rows) {
+    const nextDate =
+      advanceScheduledDate(row.date, frequency) ?? row.date;
+    const subs = row.isSplit ? (subsByTx.get(row.id) ?? []) : [];
+    await createScheduledTransaction(planId, {
+      accountId: row.accountId,
+      nextOccurrenceDate: nextDate,
+      frequency,
+      payeeId: row.payeeId,
+      categoryId: row.isSplit ? null : row.categoryId,
+      memo: row.memo,
+      amountMilliunits: row.amountMilliunits,
+      flagColor: row.flagColor,
+      isSplit: row.isSplit && subs.length > 0,
+      subTransactions: subs.map((s) => ({
+        categoryId: s.categoryId,
+        payeeId: s.payeeId,
+        memo: s.memo,
+        amountMilliunits: s.amountMilliunits,
+      })),
+    });
+    createdCount++;
+  }
+  return { createdCount };
+}
+
+/**
  * Auto-posts any scheduled transactions whose `nextOccurrenceDate <= today`.
  */
 export async function postDueScheduledTransactions(
@@ -289,7 +531,6 @@ export async function postDueScheduledTransactions(
     );
 
   for (const row of dueRows) {
-    // Cap at 12 catch-up iterations per scheduled template
     for (let i = 0; i < 12; i++) {
       const [cur] = await db
         .select({

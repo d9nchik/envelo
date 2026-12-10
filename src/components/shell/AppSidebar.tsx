@@ -5,6 +5,21 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
+  DndContext,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
   BarChart3,
   ChevronDown,
   ChevronLeft,
@@ -15,11 +30,13 @@ import {
   EyeOff,
   Flag,
   FlaskConical,
+  GripVertical,
   Keyboard,
   Landmark,
   LayoutGrid,
   LogOut,
   Palette,
+  Pencil,
   Plus,
   Settings,
   Shield,
@@ -32,8 +49,114 @@ import {
 } from "lucide-react";
 import { usePlan } from "./PlanProvider";
 import { currentMonthKey, formatMoney } from "@/domain/formatting";
-import type { SidebarAccountDTO } from "@/lib/types";
+import type { PlanDTO, SidebarAccountDTO } from "@/lib/types";
 import { apiFetch } from "@/lib/client-api";
+
+function SortableSidebarAccountRow({
+  acc,
+  plan,
+  active,
+  sortable,
+  onEdit,
+  onNavigate,
+}: {
+  acc: SidebarAccountDTO;
+  plan: PlanDTO;
+  active: boolean;
+  sortable: boolean;
+  onEdit: () => void;
+  onNavigate?: () => void;
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id: acc.id,
+    disabled: !sortable,
+  });
+
+  const bal = BigInt(acc.workingBalance);
+  const attention = acc.attentionCount ?? 0;
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.5 : 1,
+      }}
+      className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs transition ${
+        active
+          ? "bg-teal-700/80 font-semibold text-white"
+          : "text-slate-300 hover:bg-slate-800 hover:text-white"
+      }`}
+    >
+      {sortable && (
+        <button
+          type="button"
+          aria-label={`Reorder ${acc.name}`}
+          {...attributes}
+          {...listeners}
+          className="cursor-grab text-slate-600 opacity-0 transition group-hover:opacity-100 hover:text-slate-300 active:cursor-grabbing"
+        >
+          <GripVertical className="h-3 w-3" />
+        </button>
+      )}
+
+      <Link
+        href={`/plans/${plan.id}/accounts/${acc.id}`}
+        onClick={onNavigate}
+        className="flex min-w-0 flex-1 items-center justify-between gap-1.5"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          {acc.accountGroup === "credit" && (
+            <CreditCard className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          )}
+          <span className="truncate">{acc.name}</span>
+          {attention > 0 && (
+            <span
+              title={`${attention} transaction(s) need approval or categorization`}
+              className="shrink-0 rounded-full bg-amber-400/90 px-1.5 py-0.2 text-[10px] font-bold text-slate-950"
+            >
+              {attention}
+            </span>
+          )}
+        </span>
+        <span
+          data-money="true"
+          className={`shrink-0 tabular-nums ${
+            bal < 0n
+              ? "text-rose-300"
+              : active
+                ? "text-white"
+                : "text-slate-300"
+          }`}
+        >
+          {formatMoney(bal, plan)}
+        </span>
+      </Link>
+
+      <button
+        type="button"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onEdit();
+        }}
+        title={`Edit ${acc.name}`}
+        aria-label={`Edit ${acc.name}`}
+        className="shrink-0 rounded p-0.5 text-slate-400 opacity-0 transition group-hover:opacity-100 hover:bg-slate-700 hover:text-white"
+      >
+        <Pencil className="h-3 w-3" />
+      </button>
+    </div>
+  );
+}
 
 export function AppSidebar({
   inDrawer = false,
@@ -49,8 +172,10 @@ export function AppSidebar({
     accounts,
     hideAmounts,
     toggleHideAmounts,
+    refreshAccounts,
     openPlanSettings,
     openAddAccount,
+    openEditAccount,
     openManagePayees,
     openEditFlags,
     openDisplayOptions,
@@ -147,6 +272,28 @@ export function AppSidebar({
     await apiFetch("/api/auth/logout", { method: "POST" });
     router.push("/login");
     router.refresh();
+  };
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+  );
+
+  const handleReorderSection = async (
+    sectionItems: SidebarAccountDTO[],
+    event: DragEndEvent,
+  ) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const oldIdx = sectionItems.findIndex((a) => a.id === active.id);
+    const newIdx = sectionItems.findIndex((a) => a.id === over.id);
+    if (oldIdx < 0 || newIdx < 0) return;
+
+    const reordered = arrayMove(sectionItems, oldIdx, newIdx);
+    await apiFetch(`/api/plans/${plan.id}/accounts`, {
+      method: "PATCH",
+      body: JSON.stringify({ accountOrder: reordered.map((a) => a.id) }),
+    });
+    await refreshAccounts();
   };
 
   const isPlanActive = pathname.includes("/budget/");
@@ -536,41 +683,35 @@ export function AppSidebar({
                       No accounts yet
                     </div>
                   ) : (
-                    section.items.map((acc) => {
-                      const active =
-                        pathname === `/plans/${plan.id}/accounts/${acc.id}`;
-                      const bal = BigInt(acc.workingBalance);
-                      return (
-                        <Link
-                          key={acc.id}
-                          href={`/plans/${plan.id}/accounts/${acc.id}`}
-                          className={`flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-xs transition ${
-                            active
-                              ? "bg-teal-700/80 font-semibold text-white"
-                              : "text-slate-300 hover:bg-slate-800 hover:text-white"
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            {acc.accountGroup === "credit" && (
-                              <CreditCard className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            )}
-                            <span className="truncate">{acc.name}</span>
-                          </span>
-                          <span
-                            data-money="true"
-                            className={`shrink-0 tabular-nums ${
-                              bal < 0n
-                                ? "text-rose-300"
-                                : active
-                                  ? "text-white"
-                                  : "text-slate-300"
-                            }`}
-                          >
-                            {formatMoney(bal, plan)}
-                          </span>
-                        </Link>
-                      );
-                    })
+                    <DndContext
+                      sensors={sensors}
+                      collisionDetection={closestCenter}
+                      onDragEnd={(evt) =>
+                        handleReorderSection(section.items, evt)
+                      }
+                    >
+                      <SortableContext
+                        items={section.items.map((a) => a.id)}
+                        strategy={verticalListSortingStrategy}
+                      >
+                        {section.items.map((acc) => (
+                          <SortableSidebarAccountRow
+                            key={`${section.key}-${acc.id}`}
+                            acc={acc}
+                            plan={plan}
+                            active={
+                              pathname === `/plans/${plan.id}/accounts/${acc.id}`
+                            }
+                            sortable={
+                              section.key !== "STARRED" &&
+                              section.key !== "CLOSED"
+                            }
+                            onEdit={() => openEditAccount(acc)}
+                            onNavigate={onNavigate}
+                          />
+                        ))}
+                      </SortableContext>
+                    </DndContext>
                   )}
                 </div>
               )}

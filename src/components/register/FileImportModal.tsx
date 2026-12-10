@@ -33,6 +33,12 @@ export function FileImportModal({
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const amountMode: "single" | "dual" =
+    mapping &&
+    (mapping.outflowCol !== undefined || mapping.inflowCol !== undefined)
+      ? "dual"
+      : "single";
+
   const runPreview = async (
     fName: string,
     content: string,
@@ -81,6 +87,44 @@ export function FileImportModal({
     await runPreview(file.name, text, targetAcc);
   };
 
+  const updateCsvMapping = async (next: CsvMapping) => {
+    setMapping(next);
+    await runPreview(fileName, fileContent, accountId, next);
+  };
+
+  const switchAmountMode = async (mode: "single" | "dual") => {
+    if (!mapping || !preview?.csvHeaders) return;
+    if (mode === "single") {
+      const fallbackAmount =
+        mapping.amountCol ??
+        mapping.outflowCol ??
+        mapping.inflowCol ??
+        Math.min(2, Math.max(0, preview.csvHeaders.length - 1));
+      await updateCsvMapping({
+        ...mapping,
+        amountCol: fallbackAmount,
+        outflowCol: undefined,
+        inflowCol: undefined,
+      });
+    } else {
+      const fallbackOut =
+        mapping.outflowCol ??
+        mapping.amountCol ??
+        Math.min(2, Math.max(0, preview.csvHeaders.length - 1));
+      const fallbackIn =
+        mapping.inflowCol ??
+        (fallbackOut + 1 < preview.csvHeaders.length
+          ? fallbackOut + 1
+          : undefined);
+      await updateCsvMapping({
+        ...mapping,
+        amountCol: undefined,
+        outflowCol: fallbackOut,
+        inflowCol: fallbackIn,
+      });
+    }
+  };
+
   const handleCommit = async () => {
     if (!preview) return;
     setCommitting(true);
@@ -99,6 +143,7 @@ export function FileImportModal({
             memo: i.memo,
             amountMilliunits: i.amountMilliunits,
             importId: i.importId,
+            cleared: i.cleared,
             status: i.status,
             matchedTransactionId: i.matchedTransactionId,
           })),
@@ -114,6 +159,40 @@ export function FileImportModal({
     } finally {
       setCommitting(false);
     }
+  };
+
+  const renderColumnSelect = (
+    label: string,
+    key: keyof Omit<CsvMapping, "hasHeader">,
+    allowNone = true,
+  ) => {
+    if (!mapping || !preview?.csvHeaders) return null;
+    return (
+      <div key={key}>
+        <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
+          {label}
+        </label>
+        <select
+          value={mapping[key] ?? -1}
+          onChange={async (e) => {
+            const v = Number(e.target.value);
+            const next: CsvMapping = {
+              ...mapping,
+              [key]: v >= 0 ? v : undefined,
+            };
+            await updateCsvMapping(next);
+          }}
+          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+        >
+          {allowNone && <option value={-1}>— None —</option>}
+          {preview.csvHeaders.map((h, idx) => (
+            <option key={idx} value={idx}>
+              {h || `Column ${idx + 1}`}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
   };
 
   return (
@@ -182,47 +261,68 @@ export function FileImportModal({
               </label>
             </div>
 
-            {/* CSV Column Mapping Controls */}
+            {/* CSV Column Mapping Controls (FR-104) */}
             {preview?.format === "csv" && preview.csvHeaders && mapping && (
-              <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-                <div className="mb-2 font-semibold text-slate-700">
-                  CSV Column Mapping
-                </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {(
-                    [
-                      ["Date", "dateCol"],
-                      ["Payee", "payeeCol"],
-                      ["Memo", "memoCol"],
-                      ["Amount", "amountCol"],
-                    ] as const
-                  ).map(([label, key]) => (
-                    <div key={key}>
-                      <label className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500">
-                        {label}
-                      </label>
-                      <select
-                        value={mapping[key] ?? -1}
-                        onChange={async (e) => {
-                          const v = Number(e.target.value);
-                          const next: CsvMapping = {
+              <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-3">
+                    <span className="font-semibold text-slate-700">
+                      CSV Column Mapping
+                    </span>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={mapping.hasHeader}
+                        onChange={async (e) =>
+                          updateCsvMapping({
                             ...mapping,
-                            [key]: v >= 0 ? v : undefined,
-                          };
-                          setMapping(next);
-                          await runPreview(fileName, fileContent, accountId, next);
-                        }}
-                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                      >
-                        <option value={-1}>— None —</option>
-                        {preview.csvHeaders!.map((h, idx) => (
-                          <option key={idx} value={idx}>
-                            {h || `Column ${idx + 1}`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
+                            hasHeader: e.target.checked,
+                          })
+                        }
+                      />
+                      First row is header
+                    </label>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => switchAmountMode("single")}
+                      className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                        amountMode === "single"
+                          ? "bg-teal-600 text-white"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Single Amount
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchAmountMode("dual")}
+                      className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                        amountMode === "dual"
+                          ? "bg-teal-600 text-white"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Outflow / Inflow
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+                  {renderColumnSelect("Date", "dateCol", false)}
+                  {renderColumnSelect("Payee", "payeeCol", false)}
+                  {renderColumnSelect("Memo", "memoCol", true)}
+                  {amountMode === "single" ? (
+                    renderColumnSelect("Amount", "amountCol", true)
+                  ) : (
+                    <>
+                      {renderColumnSelect("Outflow", "outflowCol", true)}
+                      {renderColumnSelect("Inflow", "inflowCol", true)}
+                    </>
+                  )}
+                  {renderColumnSelect("Category", "categoryCol", true)}
+                  {renderColumnSelect("Cleared", "clearedCol", true)}
                 </div>
               </div>
             )}

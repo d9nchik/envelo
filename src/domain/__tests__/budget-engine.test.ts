@@ -351,4 +351,104 @@ describe("zero-based budget engine (docs/02 & docs/04)", () => {
     expect(oct.categoriesById["cat_groceries"]?.available).toBe(M(100));
     expect(oct.readyToAssign).toBe(M(300));
   });
+
+  it("FR-092: computes exact CC breakdown (prior + spending + interest + payments = current) and CC payments history", () => {
+    const transactions: EngineTransaction[] = [
+      {
+        id: "tx_chk_in",
+        accountId: "checking",
+        date: "2026-09-01",
+        categoryId: "cat_rta",
+        amountMilliunits: M(2000),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      // Prior balance in Sep: -$200 on Visa
+      {
+        id: "tx_visa_sep",
+        accountId: "visa",
+        date: "2026-09-15",
+        categoryId: "cat_groceries",
+        amountMilliunits: M(-200),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      // Oct spending: -$80 groceries
+      {
+        id: "tx_visa_oct_spend",
+        accountId: "visa",
+        date: "2026-10-05",
+        categoryId: "cat_groceries",
+        amountMilliunits: M(-80),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      // Oct interest charge: -$15
+      {
+        id: "tx_visa_oct_int",
+        accountId: "visa",
+        date: "2026-10-15",
+        categoryId: "cat_dining",
+        isInterestCharge: true,
+        amountMilliunits: M(-15),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      // Oct payment: $100 from Checking -> Visa
+      {
+        id: "tx_pay_out",
+        accountId: "checking",
+        date: "2026-10-20",
+        categoryId: null,
+        amountMilliunits: M(-100),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: "tx_pay_in",
+      },
+      {
+        id: "tx_pay_in",
+        accountId: "visa",
+        date: "2026-10-20",
+        categoryId: null,
+        amountMilliunits: M(100),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: "tx_pay_out",
+      },
+    ];
+
+    const assignments: EngineMonthAssignment[] = [
+      { categoryId: "cat_groceries", monthKey: "2026-09", assignedMilliunits: M(200), targetSnoozed: false },
+      { categoryId: "cat_groceries", monthKey: "2026-10", assignedMilliunits: M(80), targetSnoozed: false },
+    ];
+
+    const oct = computeBudgetState({
+      accounts: baseAccounts,
+      categories: baseCategories,
+      transactions,
+      assignments,
+      viewedMonth: "2026-10",
+    });
+
+    const br = oct.ccBreakdownsByAccountId["visa"];
+    expect(br).toBeDefined();
+    expect(br?.priorBalance).toBe(M(-200));
+    expect(br?.spendingOutflows).toBe(M(-80));
+    expect(br?.interestCharges).toBe(M(-15));
+    expect(br?.paymentsInflows).toBe(M(100));
+    expect(br?.currentBalance).toBe(M(-195));
+    // Accounting identity holds exactly
+    expect(
+      br!.priorBalance +
+        br!.spendingOutflows +
+        br!.interestCharges +
+        br!.paymentsInflows,
+    ).toBe(br!.currentBalance);
+    expect(br?.paymentsFromCash).toBe(M(100));
+    expect(oct.ccPaymentsByAccountAndMonth["visa"]?.["2026-10"]).toBe(M(100));
+  });
 });

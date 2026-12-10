@@ -8,6 +8,7 @@ import {
 } from "@simplewebauthn/browser";
 import { Check, Fingerprint, Pencil, Plus, Trash2, X } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { useConfirm } from "@/components/ui/UiFeedbackProvider";
 
 interface PasskeyRow {
   id: string;
@@ -19,6 +20,7 @@ interface PasskeyRow {
 }
 
 export function PasskeysPanel() {
+  const { confirm } = useConfirm();
   const [passkeys, setPasskeys] = useState<PasskeyRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [deviceName, setDeviceName] = useState("");
@@ -114,7 +116,14 @@ export function PasskeysPanel() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm("Remove this passkey from your account?")) return;
+    const ok = await confirm({
+      title: "Remove Passkey?",
+      description:
+        "Remove this passkey from your account? You will no longer be able to sign in with it.",
+      confirmLabel: "Remove Passkey",
+      tone: "danger",
+    });
+    if (!ok) return;
     setError(null);
     setMessage(null);
     try {

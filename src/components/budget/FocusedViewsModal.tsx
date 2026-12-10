@@ -2,13 +2,93 @@
 
 import React, { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Plus, Trash2, X } from "lucide-react";
+import {
+  DndContext,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { GripVertical, Plus, Trash2, X } from "lucide-react";
 import type {
   CategoryGroupBudgetDTO,
   FocusedViewDTO,
   PlanDTO,
 } from "@/lib/types";
 import { apiFetch } from "@/lib/client-api";
+
+function SortableViewItem({
+  view,
+  active,
+  onSelect,
+  onDelete,
+}: {
+  view: FocusedViewDTO;
+  active: boolean;
+  onSelect: () => void;
+  onDelete: () => void;
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: view.id });
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.5 : 1,
+      }}
+      onClick={onSelect}
+      className={`flex cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2 py-2 ${
+        active
+          ? "bg-teal-50 font-semibold text-teal-800"
+          : "hover:bg-slate-50"
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-1.5">
+        <button
+          type="button"
+          aria-label={`Reorder ${view.name}`}
+          onClick={(e) => e.stopPropagation()}
+          {...attributes}
+          {...listeners}
+          className="cursor-grab text-slate-300 hover:text-slate-600 active:cursor-grabbing"
+        >
+          <GripVertical className="h-3.5 w-3.5" />
+        </button>
+        <span className="truncate">
+          {view.icon ? `${view.icon} ` : ""}
+          {view.name}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onDelete();
+        }}
+        className="shrink-0 text-slate-400 hover:text-red-600"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
 
 export function FocusedViewsModal({
   open,
@@ -25,11 +105,20 @@ export function FocusedViewsModal({
   views: FocusedViewDTO[];
   onSaved: () => Promise<void>;
 }) {
+  const [orderedViews, setOrderedViews] = useState<FocusedViewDTO[]>(views);
   const [editingId, setEditingId] = useState<string | "new">("new");
   const [name, setName] = useState("");
   const [icon, setIcon] = useState("📌");
   const [selectedCatIds, setSelectedCatIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+  );
+
+  useEffect(() => {
+    setOrderedViews(views);
+  }, [views]);
 
   useEffect(() => {
     if (!open) return;
@@ -60,6 +149,22 @@ export function FocusedViewsModal({
     } else {
       setSelectedCatIds((prev) => Array.from(new Set([...prev, ...ids])));
     }
+  };
+
+  const handleDragEnd = async (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const oldIdx = orderedViews.findIndex((v) => v.id === active.id);
+    const newIdx = orderedViews.findIndex((v) => v.id === over.id);
+    if (oldIdx < 0 || newIdx < 0) return;
+
+    const next = arrayMove(orderedViews, oldIdx, newIdx);
+    setOrderedViews(next);
+    await apiFetch(`/api/plans/${plan.id}/focused-views`, {
+      method: "PATCH",
+      body: JSON.stringify({ viewOrder: next.map((v) => v.id) }),
+    });
+    await onSaved();
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -111,7 +216,7 @@ export function FocusedViewsModal({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px]" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 flex max-h-[82vh] w-full max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 flex max-h-[82vh] w-[94vw] max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
           <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
             <Dialog.Title className="text-lg font-semibold text-slate-900">
               Manage Custom Focused Views
@@ -122,8 +227,8 @@ export function FocusedViewsModal({
           </div>
 
           <div className="flex min-h-0 flex-1 overflow-hidden">
-            {/* Existing Custom Views */}
-            <div className="w-56 border-r border-slate-200 p-3 text-xs">
+            {/* Existing Custom Views (Sortable via DnD — FR-093) */}
+            <div className="w-56 overflow-y-auto border-r border-slate-200 p-3 text-xs">
               <button
                 type="button"
                 onClick={() => {
@@ -138,40 +243,39 @@ export function FocusedViewsModal({
                 New View
               </button>
 
-              <div className="space-y-1">
-                {views.length === 0 ? (
-                  <p className="px-2 py-4 text-center text-slate-400">
-                    No custom views yet
-                  </p>
-                ) : (
-                  views.map((v) => (
-                    <div
-                      key={v.id}
-                      onClick={() => selectForEdit(v)}
-                      className={`flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 ${
-                        editingId === v.id
-                          ? "bg-teal-50 font-semibold text-teal-800"
-                          : "hover:bg-slate-50"
-                      }`}
-                    >
-                      <span className="truncate">
-                        {v.icon ? `${v.icon} ` : ""}
-                        {v.name}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDelete(v.id);
-                        }}
-                        className="text-slate-400 hover:text-red-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+              {orderedViews.length === 0 ? (
+                <p className="px-2 py-4 text-center text-slate-400">
+                  No custom views yet
+                </p>
+              ) : (
+                <DndContext
+                  sensors={sensors}
+                  collisionDetection={closestCenter}
+                  onDragEnd={handleDragEnd}
+                >
+                  <SortableContext
+                    items={orderedViews.map((v) => v.id)}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    <div className="space-y-1">
+                      {orderedViews.map((v) => (
+                        <SortableViewItem
+                          key={v.id}
+                          view={v}
+                          active={editingId === v.id}
+                          onSelect={() => selectForEdit(v)}
+                          onDelete={() => handleDelete(v.id)}
+                        />
+                      ))}
                     </div>
-                  ))
-                )}
-              </div>
+                  </SortableContext>
+                </DndContext>
+              )}
+              {orderedViews.length > 1 && (
+                <p className="mt-3 px-1 text-[10px] text-slate-400">
+                  Drag handles to reorder pills in the Plan toolbar.
+                </p>
+              )}
             </div>
 
             {/* Editor */}

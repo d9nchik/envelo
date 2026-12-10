@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { TransactionAttachmentDTO } from "@/lib/types";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { useConfirm } from "@/components/ui/UiFeedbackProvider";
 
 export function ReceiptAttachmentsModal({
   open,
@@ -30,6 +31,7 @@ export function ReceiptAttachmentsModal({
   attachments: TransactionAttachmentDTO[];
   onChanged: () => Promise<void>;
 }) {
+  const { confirm } = useConfirm();
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +63,13 @@ export function ReceiptAttachmentsModal({
   };
 
   const handleDelete = async (attId: string) => {
-    if (!window.confirm("Delete this receipt attachment?")) return;
+    const ok = await confirm({
+      title: "Delete Receipt Attachment?",
+      description: "This receipt file will be permanently deleted.",
+      confirmLabel: "Delete Receipt",
+      tone: "danger",
+    });
+    if (!ok) return;
     setError(null);
     try {
       await apiFetch(`/api/plans/${planId}/attachments/${attId}`, {

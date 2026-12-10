@@ -301,34 +301,50 @@ export interface SpendingTrendMonth {
   totalSpending: bigint;
   deltaFromAverage: bigint;
   deltaPct: number | null;
+  byGroup: Record<string, bigint>;
 }
 
 export interface SpendingTrendsResult {
   totalSpending: bigint;
   averageMonthlySpending: bigint;
+  groups: Array<{ id: string; name: string }>;
   months: SpendingTrendMonth[];
 }
 
 /**
- * Spending Trends Report (FR-081): monthly spending bars & comparison to average.
+ * Spending Trends Report (FR-081, FR-109): monthly spending bars, stacked-by-group breakdown & comparison to average.
  */
 export function computeSpendingTrends(params: {
   transactions: ReportTransaction[];
   categories: ReportCategory[];
+  categoryGroups?: ReportCategoryGroup[];
   startMonth: string;
   endMonth: string;
   accountIds?: string[];
   categoryIds?: string[];
 }): SpendingTrendsResult {
-  const { transactions, categories, startMonth, endMonth, accountIds, categoryIds } =
-    params;
+  const {
+    transactions,
+    categories,
+    categoryGroups = [],
+    startMonth,
+    endMonth,
+    accountIds,
+    categoryIds,
+  } = params;
   const months = getMonthSequence(startMonth, endMonth);
   const catById = new Map(categories.map((c) => [c.id, c]));
+  const groupById = new Map(categoryGroups.map((g) => [g.id, g]));
   const accountSet = accountIds ? new Set(accountIds) : null;
   const categorySet = categoryIds ? new Set(categoryIds) : null;
 
   const netByMonth = new Map<string, bigint>();
-  for (const mk of months) netByMonth.set(mk, 0n);
+  const netByMonthAndGroup = new Map<string, Map<string, bigint>>();
+  const seenGroupIds = new Set<string>();
+  for (const mk of months) {
+    netByMonth.set(mk, 0n);
+    netByMonthAndGroup.set(mk, new Map());
+  }
 
   const processLeaf = (
     monthKey: string,
@@ -343,6 +359,11 @@ export function computeSpendingTrends(params: {
     if (categorySet && !categorySet.has(categoryId)) return;
     // Outflows are negative; spending is -amount
     netByMonth.set(monthKey, (netByMonth.get(monthKey) ?? 0n) - amount);
+    const gm = netByMonthAndGroup.get(monthKey);
+    if (gm) {
+      gm.set(cat.groupId, (gm.get(cat.groupId) ?? 0n) - amount);
+      seenGroupIds.add(cat.groupId);
+    }
   };
 
   for (const tx of transactions) {
@@ -369,11 +390,23 @@ export function computeSpendingTrends(params: {
     }
   }
 
+  const groups = Array.from(seenGroupIds)
+    .map((gid) => ({
+      id: gid,
+      name: groupById.get(gid)?.name ?? "Other",
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
   let totalSpending = 0n;
   const monthlyVals = months.map((mk) => {
     const val = maxBigInt(0n, netByMonth.get(mk) ?? 0n);
     totalSpending += val;
-    return { monthKey: mk, totalSpending: val };
+    const gm = netByMonthAndGroup.get(mk) ?? new Map<string, bigint>();
+    const byGroup: Record<string, bigint> = {};
+    for (const g of groups) {
+      byGroup[g.id] = maxBigInt(0n, gm.get(g.id) ?? 0n);
+    }
+    return { monthKey: mk, totalSpending: val, byGroup };
   });
 
   const avg =
@@ -382,6 +415,7 @@ export function computeSpendingTrends(params: {
   return {
     totalSpending,
     averageMonthlySpending: avg,
+    groups,
     months: monthlyVals.map((m) => {
       const delta = m.totalSpending - avg;
       const deltaPct =
@@ -391,9 +425,146 @@ export function computeSpendingTrends(params: {
         totalSpending: m.totalSpending,
         deltaFromAverage: delta,
         deltaPct,
+        byGroup: m.byGroup,
       };
     }),
   };
+}
+
+export interface ReportDrilldownRow {
+  transactionId: string;
+  accountId: string;
+  accountName: string;
+  date: string;
+  payeeName: string | null;
+  categoryName: string | null;
+  memo: string;
+  amountMilliunits: bigint;
+}
+
+export interface ReportDrilldownResult {
+  rows: ReportDrilldownRow[];
+  totalMilliunits: bigint;
+}
+
+/**
+ * Extracts exact contributing transaction leaves for Reflect drill-down modals (FR-107),
+ * matching Spending Breakdown, Spending Trends, and Income v Expense inclusion rules.
+ */
+export function computeReportDrilldown(params: {
+  accounts: ReportAccount[];
+  categories: ReportCategory[];
+  payees: ReportPayee[];
+  transactions: ReportTransaction[];
+  startDate: string;
+  endDate: string;
+  accountIds?: string[];
+  categoryIds?: string[];
+  filterCategoryId?: string;
+  filterGroupId?: string;
+  filterPayeeId?: string; // "__unknown_payee__" matches null payee
+  kind: "expense" | "income" | "all";
+}): ReportDrilldownResult {
+  const {
+    accounts,
+    categories,
+    payees,
+    transactions,
+    startDate,
+    endDate,
+    accountIds,
+    categoryIds,
+    filterCategoryId,
+    filterGroupId,
+    filterPayeeId,
+    kind,
+  } = params;
+
+  const accById = new Map(accounts.map((a) => [a.id, a]));
+  const catById = new Map(categories.map((c) => [c.id, c]));
+  const payeeById = new Map(payees.map((p) => [p.id, p]));
+  const accountSet = accountIds ? new Set(accountIds) : null;
+  const categorySet = categoryIds ? new Set(categoryIds) : null;
+
+  const rows: ReportDrilldownRow[] = [];
+  let totalMilliunits = 0n;
+
+  const inspectLeaf = (
+    tx: ReportTransaction,
+    categoryId: string | null,
+    payeeId: string | null,
+    memo: string,
+    amountMilliunits: bigint,
+    isTransfer: boolean,
+  ) => {
+    if (isTransfer && !categoryId) return;
+    if (!categoryId) return;
+    const cat = catById.get(categoryId);
+    if (!cat || cat.isCreditCardPayment) return;
+
+    const isRta = cat.systemType === "rta_inflow";
+    if (kind === "income") {
+      if (!isRta) return;
+      if (filterPayeeId) {
+        const effPayeeKey = payeeId ?? "__unknown_payee__";
+        if (effPayeeKey !== filterPayeeId) return;
+      }
+    } else if (kind === "expense") {
+      if (isRta) return;
+      if (categorySet && !categorySet.has(categoryId)) return;
+      if (filterCategoryId && categoryId !== filterCategoryId) return;
+      if (filterGroupId && cat.groupId !== filterGroupId) return;
+    } else {
+      if (!isRta && categorySet && !categorySet.has(categoryId)) return;
+      if (filterCategoryId && categoryId !== filterCategoryId) return;
+      if (filterGroupId && cat.groupId !== filterGroupId) return;
+      if (filterPayeeId && (payeeId ?? "__unknown_payee__") !== filterPayeeId) return;
+    }
+
+    const acc = accById.get(tx.accountId);
+    const payee = payeeId ? payeeById.get(payeeId) : undefined;
+    rows.push({
+      transactionId: tx.id,
+      accountId: tx.accountId,
+      accountName: acc?.name ?? "",
+      date: tx.date,
+      payeeName: payee?.name ?? null,
+      categoryName: cat.name,
+      memo,
+      amountMilliunits,
+    });
+    totalMilliunits += amountMilliunits;
+  };
+
+  for (const tx of transactions) {
+    if (accountSet && !accountSet.has(tx.accountId)) continue;
+    if (tx.date < startDate || tx.date > endDate) continue;
+
+    if (tx.isSplit && tx.subTransactions && tx.subTransactions.length > 0) {
+      for (const sub of tx.subTransactions) {
+        inspectLeaf(
+          tx,
+          sub.categoryId,
+          sub.payeeId ?? tx.payeeId,
+          sub.memo || tx.memo,
+          sub.amountMilliunits,
+          Boolean(sub.transferTransactionId),
+        );
+      }
+    } else {
+      inspectLeaf(
+        tx,
+        tx.categoryId,
+        tx.payeeId,
+        tx.memo,
+        tx.amountMilliunits,
+        Boolean(tx.transferTransactionId),
+      );
+    }
+  }
+
+  rows.sort((a, b) => b.date.localeCompare(a.date));
+  return { rows, totalMilliunits };
 }
 
 export interface NetWorthMonthPoint {

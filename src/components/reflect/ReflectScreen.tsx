@@ -1,14 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import * as Popover from "@radix-ui/react-popover";
-import { Download, Filter } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Filter } from "lucide-react";
 import { usePlan } from "@/components/shell/PlanProvider";
 import type { CategoryOptionDTO } from "@/lib/types";
 import {
   addMonths,
   currentMonthKey,
+  formatMonthShort,
   todayIsoDate,
 } from "@/domain/formatting";
 import { apiFetch } from "@/lib/client-api";
@@ -26,6 +27,10 @@ import {
   type IncomeVsExpenseDTO,
 } from "./IncomeVsExpenseView";
 import { AgeOfMoneyView, type AgeOfMoneyDTO } from "./AgeOfMoneyView";
+import {
+  ReportDrilldownModal,
+  type ReportDrilldownRequest,
+} from "./ReportDrilldownModal";
 
 export type ReportType =
   | "spending-breakdown"
@@ -41,81 +46,138 @@ type RangePreset =
   | "last_12_months"
   | "ytd"
   | "last_year"
+  | "all_dates"
   | "custom";
 
-function computeReportRange(preset: RangePreset): {
+function lastDayOfMonthIso(monthKey: string): string {
+  const [yStr, mStr] = monthKey.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = new Date(Date.UTC(y, m, 0));
+  return d.toISOString().slice(0, 10);
+}
+
+function monthDiff(startMonth: string, endMonth: string): number {
+  const [sy, sm] = startMonth.split("-").map(Number);
+  const [ey, em] = endMonth.split("-").map(Number);
+  return (ey! - sy!) * 12 + (em! - sm!);
+}
+
+function computeReportRange(
+  preset: RangePreset,
+  stepOffset: number,
+): {
   startDate: string;
   endDate: string;
   startMonth: string;
   endMonth: string;
+  allDates: boolean;
 } {
   const curMonth = currentMonthKey();
   const today = todayIsoDate();
   const year = Number(curMonth.slice(0, 4));
+
+  if (preset === "all_dates") {
+    return {
+      startDate: `${curMonth}-01`,
+      endDate: today,
+      startMonth: curMonth,
+      endMonth: curMonth,
+      allDates: true,
+    };
+  }
+
+  let spanMonths = 6;
+  let baseStartMonth = addMonths(curMonth, -5);
+  let baseEndMonth = curMonth;
+  let baseStartDate = `${baseStartMonth}-01`;
+  let baseEndDate = today;
+
   switch (preset) {
     case "this_month":
-      return {
-        startDate: `${curMonth}-01`,
-        endDate: today,
-        startMonth: curMonth,
-        endMonth: curMonth,
-      };
-    case "last_3_months": {
-      const sm = addMonths(curMonth, -2);
-      return {
-        startDate: `${sm}-01`,
-        endDate: today,
-        startMonth: sm,
-        endMonth: curMonth,
-      };
-    }
-    case "last_6_months": {
-      const sm = addMonths(curMonth, -5);
-      return {
-        startDate: `${sm}-01`,
-        endDate: today,
-        startMonth: sm,
-        endMonth: curMonth,
-      };
-    }
-    case "last_12_months": {
-      const sm = addMonths(curMonth, -11);
-      return {
-        startDate: `${sm}-01`,
-        endDate: today,
-        startMonth: sm,
-        endMonth: curMonth,
-      };
-    }
+      spanMonths = 1;
+      baseStartMonth = curMonth;
+      baseEndMonth = curMonth;
+      baseStartDate = `${curMonth}-01`;
+      baseEndDate = today;
+      break;
+    case "last_3_months":
+      spanMonths = 3;
+      baseStartMonth = addMonths(curMonth, -2);
+      baseEndMonth = curMonth;
+      baseStartDate = `${baseStartMonth}-01`;
+      baseEndDate = today;
+      break;
+    case "last_6_months":
+      spanMonths = 6;
+      baseStartMonth = addMonths(curMonth, -5);
+      baseEndMonth = curMonth;
+      baseStartDate = `${baseStartMonth}-01`;
+      baseEndDate = today;
+      break;
+    case "last_12_months":
+      spanMonths = 12;
+      baseStartMonth = addMonths(curMonth, -11);
+      baseEndMonth = curMonth;
+      baseStartDate = `${baseStartMonth}-01`;
+      baseEndDate = today;
+      break;
     case "ytd":
-      return {
-        startDate: `${year}-01-01`,
-        endDate: today,
-        startMonth: `${year}-01`,
-        endMonth: curMonth,
-      };
+      spanMonths = 12;
+      baseStartMonth = `${year}-01`;
+      baseEndMonth = curMonth;
+      baseStartDate = `${year}-01-01`;
+      baseEndDate = today;
+      break;
     case "last_year":
-      return {
-        startDate: `${year - 1}-01-01`,
-        endDate: `${year - 1}-12-31`,
-        startMonth: `${year - 1}-01`,
-        endMonth: `${year - 1}-12`,
-      };
-    default: {
-      const sm = addMonths(curMonth, -5);
-      return {
-        startDate: `${sm}-01`,
-        endDate: today,
-        startMonth: sm,
-        endMonth: curMonth,
-      };
-    }
+      spanMonths = 12;
+      baseStartMonth = `${year - 1}-01`;
+      baseEndMonth = `${year - 1}-12`;
+      baseStartDate = `${year - 1}-01-01`;
+      baseEndDate = `${year - 1}-12-31`;
+      break;
   }
+
+  if (stepOffset === 0) {
+    return {
+      startDate: baseStartDate,
+      endDate: baseEndDate,
+      startMonth: baseStartMonth,
+      endMonth: baseEndMonth,
+      allDates: false,
+    };
+  }
+
+  if (preset === "ytd" || preset === "last_year") {
+    const targetYear =
+      (preset === "last_year" ? year - 1 : year) + stepOffset;
+    const sm = `${targetYear}-01`;
+    const em = targetYear === year ? curMonth : `${targetYear}-12`;
+    return {
+      startDate: `${targetYear}-01-01`,
+      endDate: targetYear === year ? today : `${targetYear}-12-31`,
+      startMonth: sm,
+      endMonth: em,
+      allDates: false,
+    };
+  }
+
+  const shift = stepOffset * spanMonths;
+  const sm = addMonths(baseStartMonth, shift);
+  const em = addMonths(baseEndMonth, shift);
+  return {
+    startDate: `${sm}-01`,
+    endDate: lastDayOfMonthIso(em),
+    startMonth: sm,
+    endMonth: em,
+    allDates: false,
+  };
 }
 
 export function ReflectScreen({ reportType }: { reportType: ReportType }) {
   const { plan, accounts, dataVersion } = usePlan();
   const [rangePreset, setRangePreset] = useState<RangePreset>("last_6_months");
+  const [stepOffset, setStepOffset] = useState(0);
   const [customStart, setCustomStart] = useState(
     () => `${addMonths(currentMonthKey(), -5)}-01`,
   );
@@ -133,6 +195,8 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
   const [pnlData, setPnlData] = useState<IncomeVsExpenseDTO | null>(null);
   const [aomData, setAomData] = useState<AgeOfMoneyDTO | null>(null);
   const [loading, setLoading] = useState(true);
+  const [drilldownReq, setDrilldownReq] =
+    useState<ReportDrilldownRequest | null>(null);
 
   useEffect(() => {
     apiFetch<{ categories: CategoryOptionDTO[] }>(
@@ -144,6 +208,49 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     );
   }, [plan.id]);
 
+  // Group categories by parent groupName for grouped multi-select (FR-108)
+  const groupedCategories = useMemo(() => {
+    const map = new Map<string, CategoryOptionDTO[]>();
+    for (const c of categories) {
+      const arr = map.get(c.groupName) ?? [];
+      arr.push(c);
+      map.set(c.groupName, arr);
+    }
+    return Array.from(map.entries()).map(([groupName, items]) => ({
+      groupName,
+      items,
+    }));
+  }, [categories]);
+
+  const activeRange = useMemo(() => {
+    if (rangePreset === "custom") {
+      return {
+        startDate: customStart,
+        endDate: customEnd,
+        startMonth: customStart.slice(0, 7),
+        endMonth: customEnd.slice(0, 7),
+        allDates: false,
+      };
+    }
+    return computeReportRange(rangePreset, stepOffset);
+  }, [rangePreset, stepOffset, customStart, customEnd]);
+
+  const handleStepRange = (direction: -1 | 1) => {
+    if (rangePreset === "all_dates") return;
+    if (rangePreset === "custom") {
+      const span = Math.max(
+        1,
+        monthDiff(customStart.slice(0, 7), customEnd.slice(0, 7)) + 1,
+      );
+      const nextStartMonth = addMonths(customStart.slice(0, 7), direction * span);
+      const nextEndMonth = addMonths(customEnd.slice(0, 7), direction * span);
+      setCustomStart(`${nextStartMonth}-01`);
+      setCustomEnd(lastDayOfMonthIso(nextEndMonth));
+      return;
+    }
+    setStepOffset((prev) => prev + direction);
+  };
+
   const buildQueryParams = useCallback(() => {
     const params = new URLSearchParams();
     params.set("type", reportType);
@@ -152,17 +259,13 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
       return params;
     }
 
-    if (rangePreset === "custom") {
-      params.set("startDate", customStart);
-      params.set("endDate", customEnd);
-      params.set("startMonth", customStart.slice(0, 7));
-      params.set("endMonth", customEnd.slice(0, 7));
+    if (activeRange.allDates) {
+      params.set("allDates", "true");
     } else {
-      const r = computeReportRange(rangePreset);
-      params.set("startDate", r.startDate);
-      params.set("endDate", r.endDate);
-      params.set("startMonth", r.startMonth);
-      params.set("endMonth", r.endMonth);
+      params.set("startDate", activeRange.startDate);
+      params.set("endDate", activeRange.endDate);
+      params.set("startMonth", activeRange.startMonth);
+      params.set("endMonth", activeRange.endMonth);
     }
     if (selectedAccountIds.length > 0) {
       params.set("accountIds", selectedAccountIds.join(","));
@@ -174,9 +277,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
   }, [
     reportType,
     aomRangeMonths,
-    rangePreset,
-    customStart,
-    customEnd,
+    activeRange,
     selectedAccountIds,
     selectedCategoryIds,
   ]);
@@ -217,9 +318,78 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     id: string,
     list: string[],
     setter: React.Dispatch<React.SetStateAction<string[]>>,
+    allIds: string[],
   ) => {
-    setter(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+    const next = list.includes(id)
+      ? list.filter((x) => x !== id)
+      : [...list, id];
+    setter(next.length === allIds.length ? [] : next);
   };
+
+  const toggleCategoryGroup = (groupItems: CategoryOptionDTO[]) => {
+    const allIds = categories.map((c) => c.id);
+    const currentSet = new Set(
+      selectedCategoryIds.length === 0 ? allIds : selectedCategoryIds,
+    );
+    const groupIds = groupItems.map((c) => c.id);
+    const allGroupSelected = groupIds.every((id) => currentSet.has(id));
+    if (allGroupSelected) {
+      for (const id of groupIds) currentSet.delete(id);
+    } else {
+      for (const id of groupIds) currentSet.add(id);
+    }
+    const next = Array.from(currentSet);
+    setSelectedCategoryIds(next.length === allIds.length ? [] : next);
+  };
+
+  const openDrilldown = useCallback(
+    (
+      partial: Omit<
+        ReportDrilldownRequest,
+        "accountIds" | "categoryIds" | "allDates"
+      > & {
+        startDate?: string;
+        endDate?: string;
+      },
+    ) => {
+      const useAllDates =
+        activeRange.allDates && !partial.startDate && !partial.endDate;
+      setDrilldownReq({
+        ...partial,
+        startDate: partial.startDate ?? activeRange.startDate,
+        endDate: partial.endDate ?? activeRange.endDate,
+        allDates: useAllDates,
+        accountIds:
+          selectedAccountIds.length > 0 ? selectedAccountIds : undefined,
+        categoryIds:
+          selectedCategoryIds.length > 0 && reportType !== "net-worth"
+            ? selectedCategoryIds
+            : undefined,
+      });
+    },
+    [activeRange, selectedAccountIds, selectedCategoryIds, reportType],
+  );
+
+  // Display resolved range summary badge
+  const resolvedRangeLabel = useMemo(() => {
+    if (reportType === "spending-breakdown" && spendingData?.resolvedStartDate && spendingData?.resolvedEndDate) {
+      return `${formatMonthShort(spendingData.resolvedStartDate.slice(0, 7))} – ${formatMonthShort(spendingData.resolvedEndDate.slice(0, 7))}`;
+    }
+    if (reportType === "spending-trends" && trendsData?.resolvedStartMonth && trendsData?.resolvedEndMonth) {
+      return `${formatMonthShort(trendsData.resolvedStartMonth)} – ${formatMonthShort(trendsData.resolvedEndMonth)}`;
+    }
+    if (reportType === "net-worth" && netWorthData?.resolvedStartMonth && netWorthData?.resolvedEndMonth) {
+      return `${formatMonthShort(netWorthData.resolvedStartMonth)} – ${formatMonthShort(netWorthData.resolvedEndMonth)}`;
+    }
+    if (reportType === "income-expense" && pnlData?.resolvedStartMonth && pnlData?.resolvedEndMonth) {
+      return `${formatMonthShort(pnlData.resolvedStartMonth)} – ${formatMonthShort(pnlData.resolvedEndMonth)}`;
+    }
+    if (activeRange.allDates) return "All Dates";
+    if (activeRange.startMonth === activeRange.endMonth) {
+      return formatMonthShort(activeRange.startMonth);
+    }
+    return `${formatMonthShort(activeRange.startMonth)} – ${formatMonthShort(activeRange.endMonth)}`;
+  }, [reportType, spendingData, trendsData, netWorthData, pnlData, activeRange]);
 
   const tabs: Array<{ id: ReportType; label: string }> = [
     { id: "spending-breakdown", label: "Spending Breakdown" },
@@ -269,19 +439,59 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
       {/* Shared Filters Bar (hidden on Age of Money which uses 6m/1y/2y controls) */}
       {reportType !== "age-of-money" && (
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-6 py-2.5 text-xs">
-          <select
-            value={rangePreset}
-            onChange={(e) => setRangePreset(e.target.value as RangePreset)}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-800"
-          >
-            <option value="this_month">This Month</option>
-            <option value="last_3_months">Last 3 Months</option>
-            <option value="last_6_months">Last 6 Months</option>
-            <option value="last_12_months">Last 12 Months</option>
-            <option value="ytd">Year To Date</option>
-            <option value="last_year">Last Year</option>
-            <option value="custom">Custom Range</option>
-          </select>
+          <div className="inline-flex items-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+            <button
+              type="button"
+              onClick={() => handleStepRange(-1)}
+              disabled={rangePreset === "all_dates"}
+              title="Previous period"
+              aria-label="Previous period"
+              className="border-r border-slate-200 px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <select
+              value={rangePreset}
+              onChange={(e) => {
+                setRangePreset(e.target.value as RangePreset);
+                setStepOffset(0);
+              }}
+              className="bg-transparent px-2.5 py-1.5 font-medium text-slate-800 outline-none"
+            >
+              <option value="this_month">This Month</option>
+              <option value="last_3_months">Last 3 Months</option>
+              <option value="last_6_months">Last 6 Months</option>
+              <option value="last_12_months">Last 12 Months</option>
+              <option value="ytd">Year To Date</option>
+              <option value="last_year">Last Year</option>
+              <option value="all_dates">All Dates</option>
+              <option value="custom">Custom Range</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => handleStepRange(1)}
+              disabled={rangePreset === "all_dates"}
+              title="Next period"
+              aria-label="Next period"
+              className="border-l border-slate-200 px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <span className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600">
+            {resolvedRangeLabel}
+          </span>
+
+          {stepOffset !== 0 && rangePreset !== "custom" && rangePreset !== "all_dates" && (
+            <button
+              type="button"
+              onClick={() => setStepOffset(0)}
+              className="text-[11px] font-semibold text-teal-700 hover:underline"
+            >
+              Reset to current
+            </button>
+          )}
 
           {rangePreset === "custom" && (
             <div className="flex items-center gap-1.5">
@@ -348,6 +558,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
                               ? accounts.map((x) => x.id)
                               : selectedAccountIds,
                             setSelectedAccountIds,
+                            accounts.map((x) => x.id),
                           )
                         }
                       />
@@ -376,45 +587,77 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
                 <Popover.Content
                   sideOffset={6}
                   align="start"
-                  className="z-50 max-h-72 w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-xl"
+                  className="z-50 max-h-80 w-72 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-xl"
                 >
-                  <div className="mb-2 flex items-center justify-between">
+                  <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-2">
                     <span className="font-semibold text-slate-700">
                       Categories
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedCategoryIds([])}
-                      className="text-teal-700 hover:underline"
-                    >
-                      All
-                    </button>
-                  </div>
-                  <div className="space-y-1.5">
-                    {categories.map((c) => (
-                      <label
-                        key={c.id}
-                        className="flex cursor-pointer items-center gap-2 text-slate-700"
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategoryIds([])}
+                        className="font-medium text-teal-700 hover:underline"
                       >
-                        <input
-                          type="checkbox"
-                          checked={
-                            selectedCategoryIds.length === 0 ||
-                            selectedCategoryIds.includes(c.id)
-                          }
-                          onChange={() =>
-                            toggleItem(
-                              c.id,
-                              selectedCategoryIds.length === 0
-                                ? categories.map((x) => x.id)
-                                : selectedCategoryIds,
-                              setSelectedCategoryIds,
-                            )
-                          }
-                        />
-                        <span className="truncate">{c.name}</span>
-                      </label>
-                    ))}
+                        Select All
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-3">
+                    {groupedCategories.map((grp) => {
+                      const allChecked =
+                        selectedCategoryIds.length === 0 ||
+                        grp.items.every((c) =>
+                          selectedCategoryIds.includes(c.id),
+                        );
+                      const someChecked =
+                        !allChecked &&
+                        grp.items.some((c) =>
+                          selectedCategoryIds.includes(c.id),
+                        );
+                      return (
+                        <div key={grp.groupName} className="space-y-1">
+                          <label className="flex cursor-pointer items-center gap-2 font-semibold text-slate-800">
+                            <input
+                              type="checkbox"
+                              checked={allChecked}
+                              ref={(el) => {
+                                if (el) el.indeterminate = someChecked;
+                              }}
+                              onChange={() => toggleCategoryGroup(grp.items)}
+                            />
+                            <span className="truncate">{grp.groupName}</span>
+                          </label>
+                          <div className="space-y-1 pl-5">
+                            {grp.items.map((c) => (
+                              <label
+                                key={c.id}
+                                className="flex cursor-pointer items-center gap-2 text-slate-600 hover:text-slate-900"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={
+                                    selectedCategoryIds.length === 0 ||
+                                    selectedCategoryIds.includes(c.id)
+                                  }
+                                  onChange={() =>
+                                    toggleItem(
+                                      c.id,
+                                      selectedCategoryIds.length === 0
+                                        ? categories.map((x) => x.id)
+                                        : selectedCategoryIds,
+                                      setSelectedCategoryIds,
+                                      categories.map((x) => x.id),
+                                    )
+                                  }
+                                />
+                                <span className="truncate">{c.name}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </Popover.Content>
               </Popover.Portal>
@@ -429,13 +672,25 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
             Computing report...
           </div>
         ) : reportType === "spending-breakdown" && spendingData ? (
-          <SpendingBreakdownView plan={plan} data={spendingData} />
+          <SpendingBreakdownView
+            plan={plan}
+            data={spendingData}
+            onDrilldown={openDrilldown}
+          />
         ) : reportType === "spending-trends" && trendsData ? (
-          <SpendingTrendsView plan={plan} data={trendsData} />
+          <SpendingTrendsView
+            plan={plan}
+            data={trendsData}
+            onDrilldown={openDrilldown}
+          />
         ) : reportType === "net-worth" && netWorthData ? (
           <NetWorthView plan={plan} data={netWorthData} />
         ) : reportType === "income-expense" && pnlData ? (
-          <IncomeVsExpenseView plan={plan} data={pnlData} />
+          <IncomeVsExpenseView
+            plan={plan}
+            data={pnlData}
+            onDrilldown={openDrilldown}
+          />
         ) : reportType === "age-of-money" && aomData ? (
           <AgeOfMoneyView
             data={aomData}
@@ -444,6 +699,12 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
           />
         ) : null}
       </main>
+
+      <ReportDrilldownModal
+        plan={plan}
+        request={drilldownReq}
+        onClose={() => setDrilldownReq(null)}
+      />
     </div>
   );
 }

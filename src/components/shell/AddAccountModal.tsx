@@ -1,9 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import type { AccountType, PlanDTO } from "@/lib/types";
+import type {
+  AccountType,
+  CategoryOptionDTO,
+  PlanDTO,
+} from "@/lib/types";
+import { absBigInt } from "@/domain/milliunits";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { apiFetch, ApiError } from "@/lib/client-api";
 
@@ -63,6 +68,12 @@ export function AddAccountModal({
   const [note, setNote] = useState("");
   const [interestRatePct, setInterestRatePct] = useState("");
   const [minPayment, setMinPayment] = useState<bigint>(0n);
+  const [escrow, setEscrow] = useState<bigint>(0n);
+  const [pairMode, setPairMode] = useState<"none" | "existing" | "new">("none");
+  const [pairedCategoryId, setPairedCategoryId] = useState("");
+  const [newPairGroupId, setNewPairGroupId] = useState("");
+  const [newPairCatName, setNewPairCatName] = useState("");
+  const [categories, setCategories] = useState<CategoryOptionDTO[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -74,6 +85,34 @@ export function AddAccountModal({
     "medical_debt",
     "other_debt",
   ].includes(accountType);
+
+  useEffect(() => {
+    if (!open || !isLoan) return;
+    apiFetch<{ categories: CategoryOptionDTO[] }>(
+      `/api/plans/${plan.id}/categories`,
+    )
+      .then((res) => {
+        const usable = res.categories.filter(
+          (c) => !c.isRta && !c.isCreditCardPayment,
+        );
+        setCategories(usable);
+        if (!newPairGroupId && usable[0]) {
+          setNewPairGroupId(usable[0].groupId);
+        }
+      })
+      .catch(() => {});
+  }, [open, isLoan, plan.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const categoryGroupsList = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      if (!map.has(c.groupId)) map.set(c.groupId, c.groupName);
+    }
+    return Array.from(map.entries()).map(([id, gName]) => ({
+      id,
+      name: gName,
+    }));
+  }, [categories]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,7 +133,20 @@ export function AddAccountModal({
           note,
           interestRateBps,
           minimumPaymentMilliunits:
-            isLoan && minPayment !== 0n ? minPayment.toString() : null,
+            isLoan && minPayment !== 0n ? absBigInt(minPayment).toString() : null,
+          escrowMilliunits:
+            isLoan && escrow !== 0n ? absBigInt(escrow).toString() : null,
+          pairedCategoryId:
+            isLoan && pairMode === "existing" && pairedCategoryId
+              ? pairedCategoryId
+              : null,
+          createPairedCategory:
+            isLoan && pairMode === "new" && newPairGroupId
+              ? {
+                  groupId: newPairGroupId,
+                  name: newPairCatName.trim() || name.trim(),
+                }
+              : null,
         }),
       });
       await onCreated();
@@ -104,6 +156,10 @@ export function AddAccountModal({
       setNote("");
       setInterestRatePct("");
       setMinPayment(0n);
+      setEscrow(0n);
+      setPairMode("none");
+      setPairedCategoryId("");
+      setNewPairCatName("");
       onOpenChange(false);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not add account");
@@ -116,7 +172,7 @@ export function AddAccountModal({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px]" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90vh] w-[94vw] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
           <div className="mb-4 flex items-center justify-between">
             <Dialog.Title className="text-lg font-semibold text-slate-900">
               Add Unlinked Account
@@ -185,32 +241,114 @@ export function AddAccountModal({
             </div>
 
             {isLoan && (
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Interest Rate (% APR)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={interestRatePct}
-                    onChange={(e) => setInterestRatePct(e.target.value)}
-                    placeholder="6.50"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm tabular-nums"
-                  />
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-700">
+                      Interest Rate (% APR)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={interestRatePct}
+                      onChange={(e) => setInterestRatePct(e.target.value)}
+                      placeholder="6.50"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-700">
+                      Minimum Payment (P&amp;I)
+                    </label>
+                    <MoneyInput
+                      valueMilliunits={minPayment}
+                      formatSettings={plan}
+                      onCommit={setMinPayment}
+                      ariaLabel="Minimum Payment"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                    />
+                  </div>
                 </div>
+
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Minimum Payment
+                  <label className="mb-1 block font-medium text-slate-700">
+                    Monthly Escrow / Fees (optional)
                   </label>
                   <MoneyInput
-                    valueMilliunits={minPayment}
+                    valueMilliunits={escrow}
                     formatSettings={plan}
-                    onCommit={setMinPayment}
-                    ariaLabel="Minimum Payment"
+                    onCommit={(v) => setEscrow(absBigInt(v))}
+                    ariaLabel="Monthly Escrow or Fees"
                     className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
                   />
+                </div>
+
+                {/* FR-096: Pair with Plan Category */}
+                <div className="border-t border-slate-200 pt-2.5">
+                  <label className="mb-1.5 block font-semibold text-slate-700">
+                    Pair with Plan Category
+                  </label>
+                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-semibold">
+                    {(
+                      [
+                        ["none", "Skip"],
+                        ["existing", "Pick Existing"],
+                        ["new", "Create New"],
+                      ] as const
+                    ).map(([m, lbl]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setPairMode(m)}
+                        className={`rounded-md py-1 transition ${
+                          pairMode === m
+                            ? "bg-white text-teal-700 shadow-2xs"
+                            : "text-slate-600"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  {pairMode === "existing" && (
+                    <select
+                      value={pairedCategoryId}
+                      onChange={(e) => setPairedCategoryId(e.target.value)}
+                      className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="">— Select Category —</option>
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.groupName}: {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {pairMode === "new" && (
+                    <div className="mt-2 space-y-2">
+                      <select
+                        value={newPairGroupId}
+                        onChange={(e) => setNewPairGroupId(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        {categoryGroupsList.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            Group: {g.name}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={newPairCatName}
+                        onChange={(e) => setNewPairCatName(e.target.value)}
+                        placeholder={name.trim() || "New category name"}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}

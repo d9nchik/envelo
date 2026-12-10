@@ -231,13 +231,21 @@ describe("Phase 2 — OFX/QFX, QIF, CSV parsers, Renaming Rules & ZIP (FR-006, F
     expect(qRows).toHaveLength(1);
     expect(qRows[0]?.amountMilliunits).toBe(-19990n);
 
-    const csv = "Date,Payee,Memo,Outflow,Inflow\n2026-12-07,Market,Apples,12.50,\n2026-12-08,Employer,Salary,,2500.00\n";
+    const csv = "Date,Payee,Memo,Outflow,Inflow,Category,Cleared\n2026-12-07,Market,Apples,12.50,,Groceries,Cleared\n2026-12-08,Employer,Salary,,2500.00,Inflow: Ready to Assign,Uncleared\n";
     const grid = parseCsvGrid(csv);
     const mapping = detectCsvMapping(grid);
+    expect(mapping.outflowCol).toBe(3);
+    expect(mapping.inflowCol).toBe(4);
+    expect(mapping.categoryCol).toBe(5);
+    expect(mapping.clearedCol).toBe(6);
     const cRows = parseCsvWithMapping(grid, mapping);
     expect(cRows).toHaveLength(2);
     expect(cRows[0]?.amountMilliunits).toBe(-12500n);
+    expect(cRows[0]?.categoryName).toBe("Groceries");
+    expect(cRows[0]?.cleared).toBe("cleared");
     expect(cRows[1]?.amountMilliunits).toBe(2500000n);
+    expect(cRows[1]?.categoryName).toBe("Inflow: Ready to Assign");
+    expect(cRows[1]?.cleared).toBe("uncleared");
   });
 
   it("applies Payee Renaming Rules across all 4 match types", () => {

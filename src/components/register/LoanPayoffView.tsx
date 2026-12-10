@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Link from "next/link";
 import {
   Area,
   AreaChart,
@@ -11,23 +12,54 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Calculator, Check, Landmark, Pencil, Sparkles, TrendingDown } from "lucide-react";
-import type { PlanDTO, SidebarAccountDTO } from "@/lib/types";
+import {
+  Calculator,
+  Check,
+  CreditCard,
+  Landmark,
+  Link2,
+  Pencil,
+  Share2,
+  Sparkles,
+  Target,
+  TrendingDown,
+} from "lucide-react";
+import type {
+  CategoryOptionDTO,
+  PlanDTO,
+  SidebarAccountDTO,
+} from "@/lib/types";
 import { compareLoanPayoff } from "@/domain/loan-engine";
-import { formatMoney, formatMonthShort } from "@/domain/formatting";
+import {
+  currentMonthKey,
+  formatMoney,
+  formatMonthShort,
+} from "@/domain/formatting";
 import { absBigInt } from "@/domain/milliunits";
 import { MoneyInput } from "@/components/ui/MoneyInput";
+import { useToast } from "@/components/ui/UiFeedbackProvider";
+import {
+  ShareProgressModal,
+  type ShareProgressCardConfig,
+} from "@/components/reflect/ShareProgressModal";
 import { apiFetch } from "@/lib/client-api";
 
 export function LoanPayoffView({
   plan,
   account,
+  categories = [],
+  onRecordPayment,
+  onAddActivity,
   onAccountUpdated,
 }: {
   plan: PlanDTO;
   account: SidebarAccountDTO;
+  categories?: CategoryOptionDTO[];
+  onRecordPayment?: () => void;
+  onAddActivity?: () => void;
   onAccountUpdated: () => Promise<void>;
 }) {
+  const { toast } = useToast();
   const debtMilliunits = absBigInt(BigInt(account.workingBalance));
 
   const [editingTerms, setEditingTerms] = useState(
@@ -45,7 +77,15 @@ export function LoanPayoffView({
         ? debtMilliunits / 60n
         : 500_000n,
   );
+  const [escrowMilli, setEscrowMilli] = useState<bigint>(
+    account.escrowMilliunits ? BigInt(account.escrowMilliunits) : 0n,
+  );
+  const [pairedCatId, setPairedCatId] = useState<string>(
+    account.pairedCategoryId ?? "",
+  );
   const [savingTerms, setSavingTerms] = useState(false);
+  const [creatingTarget, setCreatingTarget] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
 
   // Interactive what-if simulator inputs
   const [extraMonthlyMilli, setExtraMonthlyMilli] = useState<bigint>(0n);
@@ -55,6 +95,19 @@ export function LoanPayoffView({
   const effectiveBps = Math.max(
     0,
     Math.round((parseFloat(aprInput) || 0) * 100),
+  );
+
+  const pairedCategory = useMemo(
+    () =>
+      account.pairedCategoryId
+        ? categories.find((c) => c.id === account.pairedCategoryId) ?? null
+        : null,
+    [account.pairedCategoryId, categories],
+  );
+
+  const nonSystemCategories = useMemo(
+    () => categories.filter((c) => !c.isRta && !c.isCreditCardPayment),
+    [categories],
   );
 
   const comparison = useMemo(
@@ -75,7 +128,6 @@ export function LoanPayoffView({
     const maxLen = Math.max(baseSched.length, accSched.length);
     if (maxLen === 0) return [];
 
-    // Sample up to ~36 chart points for crisp rendering on 30-year mortgages
     const step = Math.max(1, Math.ceil(maxLen / 36));
     const points: Array<{
       month: string;
@@ -85,11 +137,12 @@ export function LoanPayoffView({
       {
         month: "Now",
         Baseline: Number(debtMilliunits) / 1000,
-        "With Extra": Number(
-          debtMilliunits > oneTimeExtraMilli
-            ? debtMilliunits - oneTimeExtraMilli
-            : 0n,
-        ) / 1000,
+        "With Extra":
+          Number(
+            debtMilliunits > oneTimeExtraMilli
+              ? debtMilliunits - oneTimeExtraMilli
+              : 0n,
+          ) / 1000,
       },
     ];
 
@@ -128,12 +181,43 @@ export function LoanPayoffView({
         body: JSON.stringify({
           interestRateBps: effectiveBps,
           minimumPaymentMilliunits: minPayMilli.toString(),
+          escrowMilliunits: escrowMilli > 0n ? escrowMilli.toString() : null,
+          pairedCategoryId: pairedCatId || null,
         }),
       });
       await onAccountUpdated();
       setEditingTerms(false);
+      toast({ title: "Loan terms updated", tone: "success" });
     } finally {
       setSavingTerms(false);
+    }
+  };
+
+  const handleCreateDebtTarget = async () => {
+    if (!pairedCategory) return;
+    const totalMonthly = minPayMilli + escrowMilli + extraMonthlyMilli;
+    if (totalMonthly <= 0n) return;
+    setCreatingTarget(true);
+    try {
+      await apiFetch(
+        `/api/plans/${plan.id}/categories/${pairedCategory.id}/target`,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            cadence: "monthly",
+            behavior: "debt_pay_monthly",
+            targetAmountMilliunits: totalMonthly.toString(),
+          }),
+        },
+      );
+      await onAccountUpdated();
+      toast({
+        title: `Debt payment target set on ${pairedCategory.name}`,
+        description: `${formatMoney(totalMonthly, plan)} / month`,
+        tone: "success",
+      });
+    } finally {
+      setCreatingTarget(false);
     }
   };
 
@@ -146,10 +230,85 @@ export function LoanPayoffView({
   };
 
   const extraMonthlySliderVal = Math.min(2000, Number(extraMonthlyMilli / 1000n));
+  const totalMonthlyRequired = minPayMilli + escrowMilli;
+  const interestSavedPct =
+    comparison.baseline.totalInterestMilliunits > 0n
+      ? (
+          (Number(comparison.interestSavedMilliunits) /
+            Number(comparison.baseline.totalInterestMilliunits)) *
+          100
+        ).toFixed(1)
+      : "0.0";
+
+  const shareConfig: ShareProgressCardConfig = {
+    eyebrow: "Loan Payoff Plan",
+    title: account.name,
+    subtitle:
+      comparison.accelerated.willPayOff && comparison.accelerated.payoffMonthKey
+        ? `Projected Debt-Free: ${formatMonthShort(comparison.accelerated.payoffMonthKey)}`
+        : `${(effectiveBps / 100).toFixed(2)}% APR Loan`,
+    headlineMetric:
+      comparison.interestSavedMilliunits > 0n
+        ? `${formatMoney(comparison.interestSavedMilliunits, plan)} saved`
+        : `${formatMoney(debtMilliunits, plan)} remaining`,
+    headlinePctOnly:
+      comparison.interestSavedMilliunits > 0n
+        ? `${interestSavedPct}% interest saved`
+        : comparison.accelerated.willPayOff
+          ? `${formatDuration(comparison.accelerated.monthsToPayoff)} to debt-free`
+          : "In Progress",
+    stats: [
+      {
+        label: "Payoff Timeline",
+        value: comparison.accelerated.willPayOff
+          ? formatDuration(comparison.accelerated.monthsToPayoff)
+          : "—",
+        pctValue: comparison.accelerated.willPayOff
+          ? formatDuration(comparison.accelerated.monthsToPayoff)
+          : "—",
+      },
+      {
+        label: "Time Saved",
+        value:
+          comparison.monthsSaved > 0
+            ? formatDuration(comparison.monthsSaved)
+            : "Baseline",
+        pctValue:
+          comparison.monthsSaved > 0
+            ? `${formatDuration(comparison.monthsSaved)} faster`
+            : "On schedule",
+      },
+      {
+        label: "APR",
+        value: `${(effectiveBps / 100).toFixed(2)}%`,
+        pctValue: `${(effectiveBps / 100).toFixed(2)}%`,
+      },
+    ],
+    series:
+      chartData.length >= 2
+        ? chartData.map((p) => p["With Extra"])
+        : [Number(debtMilliunits) / 1000, 0],
+    seriesLabel: "Projected Balance Trajectory",
+  };
 
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50/70 p-4 sm:p-6">
       <div className="mx-auto max-w-5xl space-y-5 pb-16">
+        {/* Top Action Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs text-slate-500">
+            Track principal, interest, escrow, and extra-payment savings.
+          </div>
+          <button
+            type="button"
+            onClick={() => setShareOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50"
+          >
+            <Share2 className="h-3.5 w-3.5 text-teal-600" />
+            Share Your Progress
+          </button>
+        </div>
+
         {/* Top KPI Summary Cards */}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
@@ -208,13 +367,23 @@ export function LoanPayoffView({
                 : "—"}
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
-              Monthly payment:{" "}
+              Monthly P&amp;I:{" "}
               <span data-money="true" className="font-semibold">
                 {formatMoney(
                   comparison.accelerated.effectiveMonthlyPaymentMilliunits,
                   plan,
                 )}
               </span>
+              {escrowMilli > 0n && (
+                <>
+                  {" "}
+                  +{" "}
+                  <span data-money="true" className="font-semibold">
+                    {formatMoney(escrowMilli, plan)}
+                  </span>{" "}
+                  escrow
+                </>
+              )}
             </div>
           </div>
 
@@ -233,6 +402,99 @@ export function LoanPayoffView({
               {comparison.monthsSaved > 0
                 ? `${formatDuration(comparison.monthsSaved)} faster payoff`
                 : "Add extra payment below to simulate"}
+            </div>
+          </div>
+        </div>
+
+        {/* FR-096: Paired Plan Category Card */}
+        <div className="rounded-2xl border border-teal-200 bg-white p-5 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
+                <Link2 className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-teal-700">
+                  Paired Plan Category
+                </div>
+                {pairedCategory ? (
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900">
+                    <Link
+                      href={`/plans/${plan.id}/budget/${currentMonthKey()}?categoryId=${pairedCategory.id}`}
+                      className="hover:text-teal-700 hover:underline"
+                    >
+                      {pairedCategory.groupName}: {pairedCategory.name}
+                    </Link>
+                    {pairedCategory.availableMilliunits !== undefined && (
+                      <span
+                        data-money="true"
+                        className={`rounded-full px-2 py-0.5 text-xs font-bold tabular-nums ${
+                          BigInt(pairedCategory.availableMilliunits) > 0n
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {formatMoney(
+                          BigInt(pairedCategory.availableMilliunits),
+                          plan,
+                        )}{" "}
+                        Available
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-500">
+                    No category paired yet. Pair a budget category to budget
+                    monthly loan payments and auto-track targets.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {pairedCategory ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={creatingTarget || totalMonthlyRequired <= 0n}
+                    onClick={handleCreateDebtTarget}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-teal-600 bg-white px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-50 disabled:opacity-50"
+                  >
+                    <Target className="h-3.5 w-3.5" />
+                    {creatingTarget
+                      ? "Saving Target..."
+                      : "Create Debt Payment Target"}
+                  </button>
+                  {onRecordPayment && (
+                    <button
+                      type="button"
+                      onClick={onRecordPayment}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700"
+                    >
+                      <CreditCard className="h-3.5 w-3.5" />
+                      Record Payment
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setEditingTerms(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700"
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  Pair with Category
+                </button>
+              )}
+              {onAddActivity && (
+                <button
+                  type="button"
+                  onClick={onAddActivity}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Add Activity
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -272,7 +534,7 @@ export function LoanPayoffView({
                   </div>
                   <div>
                     <label className="mb-1 block font-semibold text-slate-700">
-                      Minimum Monthly Payment
+                      Minimum Monthly Payment (Principal &amp; Interest)
                     </label>
                     <MoneyInput
                       formatSettings={plan}
@@ -281,6 +543,35 @@ export function LoanPayoffView({
                       onLiveChange={setMinPayMilli}
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-right text-sm tabular-nums"
                     />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold text-slate-700">
+                      Monthly Escrow / Fees (optional)
+                    </label>
+                    <MoneyInput
+                      formatSettings={plan}
+                      valueMilliunits={escrowMilli}
+                      onCommit={(v) => setEscrowMilli(absBigInt(v))}
+                      onLiveChange={(v) => setEscrowMilli(absBigInt(v))}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-right text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold text-slate-700">
+                      Paired Plan Category
+                    </label>
+                    <select
+                      value={pairedCatId}
+                      onChange={(e) => setPairedCatId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">— None —</option>
+                      {nonSystemCategories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.groupName}: {c.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <button
                     type="submit"
@@ -300,7 +591,9 @@ export function LoanPayoffView({
                     </dd>
                   </div>
                   <div className="flex justify-between">
-                    <dt className="text-slate-500">Minimum Monthly Payment</dt>
+                    <dt className="text-slate-500">
+                      Minimum Payment (P&amp;I)
+                    </dt>
                     <dd
                       data-money="true"
                       className="font-bold tabular-nums text-slate-900"
@@ -308,6 +601,32 @@ export function LoanPayoffView({
                       {formatMoney(minPayMilli, plan)}
                     </dd>
                   </div>
+                  {escrowMilli > 0n && (
+                    <>
+                      <div className="flex justify-between">
+                        <dt className="text-slate-500">
+                          Monthly Escrow &amp; Fees
+                        </dt>
+                        <dd
+                          data-money="true"
+                          className="font-bold tabular-nums text-slate-900"
+                        >
+                          {formatMoney(escrowMilli, plan)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between border-t border-slate-100 pt-2">
+                        <dt className="font-semibold text-slate-700">
+                          Total Monthly Payment
+                        </dt>
+                        <dd
+                          data-money="true"
+                          className="font-extrabold tabular-nums text-teal-700"
+                        >
+                          {formatMoney(totalMonthlyRequired, plan)}
+                        </dd>
+                      </div>
+                    </>
+                  )}
                 </dl>
               )}
             </div>
@@ -502,6 +821,12 @@ export function LoanPayoffView({
           </div>
         )}
       </div>
+
+      <ShareProgressModal
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        config={shareConfig}
+      />
     </div>
   );
 }

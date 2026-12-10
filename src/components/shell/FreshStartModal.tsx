@@ -19,14 +19,12 @@ export function FreshStartModal({
 }) {
   const router = useRouter();
   const [newPlanName, setNewPlanName] = useState(plan.name);
-  const [stopImports, setStopImports] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setNewPlanName(plan.name);
-      setStopImports(true);
       setError(null);
     }
   }, [open, plan.name]);
@@ -102,15 +100,6 @@ export function FreshStartModal({
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
-
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
-              <input
-                type="checkbox"
-                checked={stopImports}
-                onChange={(e) => setStopImports(e.target.checked)}
-              />
-              Stop importing transactions in my archived plan
-            </label>
 
             <div className="flex justify-end gap-2 pt-2">
               <Dialog.Close asChild>

@@ -11,6 +11,8 @@ import type {
 } from "@/lib/types";
 import { todayIsoDate } from "@/domain/formatting";
 import { MoneyInput } from "@/components/ui/MoneyInput";
+import { CategoryCombobox } from "@/components/register/CategoryCombobox";
+import { PayeeCombobox } from "@/components/register/PayeeCombobox";
 import { apiFetch, ApiError } from "@/lib/client-api";
 
 export function QuickAddTransactionModal({
@@ -51,7 +53,7 @@ export function QuickAddTransactionModal({
 
     Promise.all([
       apiFetch<{ categories: CategoryOptionDTO[] }>(
-        `/api/plans/${plan.id}/categories`,
+        `/api/plans/${plan.id}/categories?includeBalances=true`,
       ),
       apiFetch<{ payees: PayeeOptionDTO[] }>(`/api/plans/${plan.id}/payees`),
     ])
@@ -169,28 +171,22 @@ export function QuickAddTransactionModal({
                 <label className="mb-1 block text-xs font-semibold text-slate-600">
                   Payee
                 </label>
-                <input
-                  type="text"
-                  list="quick-add-payees"
-                  value={payeeName}
-                  onChange={(e) => {
-                    setPayeeName(e.target.value);
-                    const found = payees.find(
-                      (p) =>
-                        p.name.toLowerCase() === e.target.value.toLowerCase(),
-                    );
-                    if (found?.autoCategoryId && !categoryId) {
-                      setCategoryId(found.autoCategoryId);
+                <PayeeCombobox
+                  payees={payees}
+                  currentAccountId={accountId}
+                  valueText={payeeName}
+                  onSelect={({ payeeName: nextName, payee }) => {
+                    setPayeeName(nextName);
+                    const suggested =
+                      payee?.effectiveAutoCategoryId !== undefined
+                        ? payee.effectiveAutoCategoryId
+                        : (payee?.autoCategoryId ?? null);
+                    if (suggested && !categoryId) {
+                      setCategoryId(suggested);
                     }
                   }}
                   placeholder="Coffee Shop, Groceries..."
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
-                <datalist id="quick-add-payees">
-                  {payees.map((p) => (
-                    <option key={p.id} value={p.name} />
-                  ))}
-                </datalist>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -227,19 +223,19 @@ export function QuickAddTransactionModal({
                 <label className="mb-1 block text-xs font-semibold text-slate-600">
                   Category
                 </label>
-                <select
+                <CategoryCombobox
+                  plan={plan}
+                  categories={categories}
                   value={categoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs"
-                >
-                  <option value="">Uncategorized</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.groupName ? `${c.groupName}: ` : ""}
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setCategoryId}
+                  onCategoryCreated={async () => {
+                    const cRes = await apiFetch<{
+                      categories: CategoryOptionDTO[];
+                    }>(`/api/plans/${plan.id}/categories?includeBalances=true`);
+                    setCategories(cRes.categories);
+                  }}
+                  placeholder="Uncategorized"
+                />
               </div>
 
               <div>

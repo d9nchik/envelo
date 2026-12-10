@@ -33,6 +33,9 @@ const SECTIONS: Array<{
     title: "Account Register",
     items: [
       ["Add New Transaction", "Shift + N"],
+      ["Move Focus Between Rows", "↑ / ↓"],
+      ["Extend Row Selection", "Shift + ↑ / ↓"],
+      ["Range Select Rows", "Shift + Click"],
       ["Approve / Approve All / Reject", "A  /  Shift + L  /  Shift + R"],
       ["Categorize / Split", "K  /  S"],
       ["Enter Scheduled Now", "E"],

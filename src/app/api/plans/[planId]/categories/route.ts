@@ -13,14 +13,20 @@ const createCategorySchema = z.object({
 });
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ planId: string }> },
 ) {
   try {
     const user = await requireUser();
     const { planId } = await context.params;
     await requirePlanAccess(user.id, planId);
-    const categories = await listCategoryOptions(planId);
+    const url = new URL(request.url);
+    const includeBalances = url.searchParams.get("includeBalances") === "true";
+    const monthKey = url.searchParams.get("monthKey") ?? undefined;
+    const categories = await listCategoryOptions(planId, {
+      includeBalances,
+      monthKey,
+    });
     return jsonOk({ categories });
   } catch (err) {
     return handleRouteError(err);

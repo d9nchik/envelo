@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import * as Popover from "@radix-ui/react-popover";
 import {
   DndContext,
@@ -20,6 +20,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import {
   AlertTriangle,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -28,13 +29,16 @@ import {
   GripVertical,
   History,
   Info,
+  PanelRight,
   Pencil,
   Plus,
   Redo2,
+  Search,
   SlidersHorizontal,
   StickyNote,
   Trash2,
   Undo2,
+  X,
   XCircle,
 } from "lucide-react";
 import type {
@@ -46,6 +50,11 @@ import type {
 } from "@/lib/types";
 import { usePlan } from "@/components/shell/PlanProvider";
 import {
+  useConfirm,
+  usePrompt,
+  useToast,
+} from "@/components/ui/UiFeedbackProvider";
+import {
   addMonths,
   formatMoney,
   formatMonthLong,
@@ -53,6 +62,7 @@ import {
   parseMonthKey,
   toMonthKey,
 } from "@/domain/formatting";
+import { maxBigInt } from "@/domain/milliunits";
 import { apiFetch, ApiError } from "@/lib/client-api";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { BudgetInspector } from "./BudgetInspector";
@@ -60,14 +70,55 @@ import { MoveMoneyPopover } from "./MoveMoneyPopover";
 import { ActivityModal } from "./ActivityModal";
 import { RecentMovesModal } from "./RecentMovesModal";
 import { FocusedViewsModal } from "./FocusedViewsModal";
+import { DeleteCategoryModal } from "./DeleteCategoryModal";
 
 type ActiveViewFilter =
   | "all"
+  | "overspent"
   | "snoozed"
   | "underfunded"
   | "overfunded"
   | "money_available"
   | `custom:${string}`;
+
+function SortableGroupWrapper({
+  group,
+  disabled,
+  children,
+}: {
+  group: CategoryGroupBudgetDTO;
+  disabled: boolean;
+  children: (dragHandleProps: {
+    attributes: ReturnType<typeof useSortable>["attributes"];
+    listeners: ReturnType<typeof useSortable>["listeners"];
+  }) => React.ReactNode;
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id: `grp:${group.id}`,
+    disabled: group.isSystem || disabled,
+    data: { type: "group", group },
+  });
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.55 : 1,
+      }}
+    >
+      {children({ attributes, listeners })}
+    </div>
+  );
+}
 
 function SortableCategoryRow({
   cat,
@@ -228,6 +279,22 @@ function SortableCategoryRow({
                 <StickyNote className="h-3.5 w-3.5" />
               </span>
             )}
+            {(cat.scheduledCount ?? 0) > 0 && (
+              <span
+                title={
+                  cat.scheduledItems
+                    ?.map(
+                      (si) =>
+                        `${si.date}: ${si.payeeName ?? "Scheduled"} (${formatMoney(BigInt(si.amountMilliunits), plan)})`,
+                    )
+                    .join("\n") ?? `${cat.scheduledCount} upcoming scheduled`
+                }
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700"
+              >
+                <CalendarClock className="h-2.5 w-2.5" />
+                {cat.scheduledCount} upcoming
+              </span>
+            )}
             {!cat.isCreditCardPayment && (
               <span className="ml-auto flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
                 <button
@@ -271,21 +338,62 @@ function SortableCategoryRow({
             (tEval.hasTarget ||
               BigInt(cat.scheduledOutflows) > 0n ||
               cashOver < 0n ||
-              creditOver < 0n) && (
-              <div className="mt-1">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-                  <div
-                    className={`h-full rounded-full transition-all ${progressBarColor}`}
-                    style={{ width: `${tEval.progressPct}%` }}
-                  />
-                </div>
-                {statusSubtitle && (
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    {statusSubtitle}
+              creditOver < 0n) &&
+            (() => {
+              // FR-094: YNAB-style dual-segment bar (hatched spent + solid remaining)
+              const spent = BigInt(tEval.spentMilliunits);
+              const totalGoal = maxBigInt(
+                BigInt(tEval.totalToAssign),
+                BigInt(cat.scheduledOutflows),
+              );
+              const fundedAvail = maxBigInt(0n, available);
+              const denom = maxBigInt(totalGoal, fundedAvail + spent);
+
+              let spentPct = 0;
+              let remainingPct = tEval.progressPct;
+              if (cashOver < 0n || creditOver < 0n) {
+                spentPct = 100;
+                remainingPct = 0;
+              } else if (denom > 0n) {
+                spentPct = Math.min(100, Number((spent * 100n) / denom));
+                const totalFundedPct = Math.min(
+                  100,
+                  Number(((spent + fundedAvail) * 100n) / denom),
+                );
+                remainingPct = Math.max(0, totalFundedPct - spentPct);
+              }
+
+              const stripedClass =
+                cashOver < 0n
+                  ? "progress-striped-rose"
+                  : creditOver < 0n || tEval.status === "underfunded"
+                    ? "progress-striped-amber"
+                    : "progress-striped-emerald";
+
+              return (
+                <div className="mt-1">
+                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                    {spentPct > 0 && (
+                      <div
+                        className={`h-full transition-all ${stripedClass}`}
+                        style={{ width: `${spentPct}%` }}
+                      />
+                    )}
+                    {remainingPct > 0 && (
+                      <div
+                        className={`h-full transition-all ${progressBarColor}`}
+                        style={{ width: `${remainingPct}%` }}
+                      />
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+                  {statusSubtitle && (
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {statusSubtitle}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
         </div>
       </div>
 
@@ -294,7 +402,6 @@ function SortableCategoryRow({
         className="flex justify-end"
         onClick={(e) => {
           e.stopPropagation();
-          onRowClick(e);
           setEditingAssigned(true);
         }}
       >
@@ -378,6 +485,7 @@ export function BudgetScreen({
 }) {
   const {
     plan,
+    accounts,
     dataVersion,
     progressBarsOn,
     setProgressBarsOn,
@@ -392,11 +500,25 @@ export function BudgetScreen({
     refreshPlan,
   } = usePlan();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const { confirm, confirmChoice } = useConfirm();
+  const prompt = usePrompt();
+  const { toast } = useToast();
 
   const [budget, setBudget] = useState<BudgetMonthViewDTO>(initialBudget);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => {
+    const cid = searchParams.get("categoryId");
+    return cid ? [cid] : [];
+  });
   const [activeView, setActiveView] = useState<ActiveViewFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [hiddenOpen, setHiddenOpen] = useState(false);
+
+  // FR-085: Responsive Inspector panel (collapsible on lg/xl, drawer/sheet on <lg)
+  const [inspectorDockedOpen, setInspectorDockedOpen] = useState(true);
+  const [inspectorDrawerOpen, setInspectorDrawerOpen] = useState(false);
+  const [deletingCategory, setDeletingCategory] =
+    useState<CategoryBudgetRowDTO | null>(null);
 
   // Month note inline editor (FR-019)
   const [editingMonthNote, setEditingMonthNote] = useState(false);
@@ -441,8 +563,9 @@ export function BudgetScreen({
     setBudget(initialBudget);
     setMonthNoteDraft(initialBudget.monthNote);
     setPickerYear(parseMonthKey(initialBudget.monthKey).year);
-    setSelectedIds([]);
-  }, [initialBudget]);
+    const cid = searchParams.get("categoryId");
+    setSelectedIds(cid ? [cid] : []);
+  }, [initialBudget, searchParams]);
 
   useEffect(() => {
     if (dataVersion > 0) {
@@ -454,11 +577,40 @@ export function BudgetScreen({
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
   );
 
-  // Filter groups/categories by active Focused View (FR-032, FR-033)
-  const visibleGroups = useMemo(() => {
-    if (activeView === "all") return budget.groups;
+  // Filter groups/categories by active Focused View + inline search (FR-032, FR-033, FR-093)
+  const overspentCount = useMemo(
+    () =>
+      budget.groups
+        .flatMap((g) => g.categories)
+        .filter(
+          (c) =>
+            BigInt(c.cashOverspent) < 0n ||
+            BigInt(c.creditOverspent) < 0n ||
+            BigInt(c.available) < 0n,
+        ).length,
+    [budget.groups],
+  );
 
-    const matchesCategory = (c: CategoryBudgetRowDTO): boolean => {
+  const visibleGroups = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const matchesCategory = (
+      c: CategoryBudgetRowDTO,
+      groupName: string,
+    ): boolean => {
+      if (q) {
+        const hit =
+          c.name.toLowerCase().includes(q) ||
+          groupName.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      if (activeView === "all") return true;
+      if (activeView === "overspent") {
+        return (
+          BigInt(c.cashOverspent) < 0n ||
+          BigInt(c.creditOverspent) < 0n ||
+          BigInt(c.available) < 0n
+        );
+      }
       if (activeView === "snoozed") return c.targetSnoozed;
       if (activeView === "underfunded")
         return BigInt(c.autoAssign.underfunded) > 0n;
@@ -478,13 +630,15 @@ export function BudgetScreen({
       return true;
     };
 
+    if (activeView === "all" && !q) return budget.groups;
+
     return budget.groups
       .map((g) => ({
         ...g,
-        categories: g.categories.filter(matchesCategory),
+        categories: g.categories.filter((c) => matchesCategory(c, g.name)),
       }))
       .filter((g) => g.categories.length > 0);
-  }, [budget.groups, budget.focusedViews, activeView]);
+  }, [budget.groups, budget.focusedViews, activeView, searchQuery]);
 
   const allVisibleCategories = useMemo(
     () => visibleGroups.flatMap((g) => g.categories),
@@ -702,18 +856,64 @@ export function BudgetScreen({
     categoryIds?: string[],
   ) => {
     const ym = budget.monthKey;
+    let capToRta = false;
+
+    // FR-091: When Ready to Assign is positive but smaller than total Underfunded,
+    // offer priority-capped funding (default) vs full uncapped override.
+    if (strategy === "underfunded") {
+      const rtaNow = BigInt(budget.readyToAssign);
+      const scopeCats = budget.groups
+        .flatMap((g) => g.categories)
+        .filter((c) =>
+          categoryIds && categoryIds.length > 0
+            ? categoryIds.includes(c.id)
+            : !c.isCreditCardPayment,
+        );
+      const totalUnderfunded = scopeCats.reduce(
+        (acc, c) => acc + BigInt(c.autoAssign.underfunded),
+        0n,
+      );
+      if (rtaNow > 0n && totalUnderfunded > rtaNow) {
+        const choice = await confirmChoice({
+          title: "Ready to Assign is Less Than Underfunded",
+          description: (
+            <>
+              You have{" "}
+              <strong data-money="true">{formatMoney(rtaNow, plan)}</strong>{" "}
+              Ready to Assign, while total underfunded is{" "}
+              <strong data-money="true">
+                {formatMoney(totalUnderfunded, plan)}
+              </strong>
+              . Priority funding covers overspending first, then upcoming
+              scheduled transactions, then targets by due date.
+            </>
+          ),
+          confirmLabel: `Fund Up to ${formatMoney(rtaNow, plan)}`,
+          secondaryAction: {
+            label: `Fund Full ${formatMoney(totalUnderfunded, plan)}`,
+            tone: "danger",
+          },
+          cancelLabel: "Cancel",
+        });
+        if (choice === "cancel") return;
+        capToRta = choice === "confirm";
+      }
+    }
+
     const res = await apiFetch<{
       budget: BudgetMonthViewDTO;
       previousAssignments: Array<{
         categoryId: string;
         assignedMilliunits: string;
       }>;
+      cappedByRta?: boolean;
     }>(`/api/plans/${plan.id}/budget/${ym}`, {
       method: "PATCH",
       body: JSON.stringify({
         action: "auto_assign",
         strategy,
         categoryIds,
+        ...(capToRta ? { capToRta: true } : {}),
       }),
     });
     setBudget(res.budget);
@@ -749,6 +949,13 @@ export function BudgetScreen({
           });
         },
       });
+      if (res.cappedByRta) {
+        toast({
+          title: "Funded highest-priority categories up to Ready to Assign",
+          tone: "success",
+          onUndo: () => undo(),
+        });
+      }
     }
   };
 
@@ -793,7 +1000,11 @@ export function BudgetScreen({
 
   const handleRenameGroup = async (grp: CategoryGroupBudgetDTO) => {
     if (grp.isSystem) return;
-    const nextName = window.prompt("Rename Category Group", grp.name);
+    const nextName = await prompt({
+      title: "Rename Category Group",
+      defaultValue: grp.name,
+      confirmLabel: "Rename",
+    });
     if (!nextName || !nextName.trim() || nextName.trim() === grp.name) return;
     await apiFetch(`/api/plans/${plan.id}/category-groups/${grp.id}`, {
       method: "PATCH",
@@ -804,14 +1015,17 @@ export function BudgetScreen({
 
   const handleDeleteGroup = async (grp: CategoryGroupBudgetDTO) => {
     if (grp.isSystem) return;
-    if (
-      !window.confirm(`Delete category group "${grp.name}" and its categories?`)
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: `Delete "${grp.name}"?`,
+      description: `Delete category group "${grp.name}" and its categories?`,
+      confirmLabel: "Delete Group",
+      tone: "danger",
+    });
+    if (!ok) return;
     await apiFetch(`/api/plans/${plan.id}/category-groups/${grp.id}`, {
       method: "DELETE",
     });
+    toast({ title: `Deleted group "${grp.name}"`, tone: "info" });
     await reloadBudget();
   };
 
@@ -828,7 +1042,11 @@ export function BudgetScreen({
   };
 
   const handleRenameCategory = async (cat: CategoryBudgetRowDTO) => {
-    const nextName = window.prompt("Rename Category", cat.name);
+    const nextName = await prompt({
+      title: "Rename Category",
+      defaultValue: cat.name,
+      confirmLabel: "Rename",
+    });
     if (!nextName || !nextName.trim() || nextName.trim() === cat.name) return;
     await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
       method: "PATCH",
@@ -847,32 +1065,35 @@ export function BudgetScreen({
   };
 
   const handleDeleteCategory = async (cat: CategoryBudgetRowDTO) => {
-    if (!window.confirm(`Delete category "${cat.name}"?`)) return;
+    // If category already has non-zero balance/assigned/activity/scheduled, open target picker directly (FR-090)
+    const hasLocalBalance =
+      BigInt(cat.available) !== 0n ||
+      BigInt(cat.assigned) !== 0n ||
+      BigInt(cat.activity) !== 0n ||
+      (cat.scheduledCount ?? 0) > 0;
+    if (hasLocalBalance) {
+      setDeletingCategory(cat);
+      return;
+    }
+
+    const ok = await confirm({
+      title: `Delete "${cat.name}"?`,
+      description: `Permanently delete category "${cat.name}"?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!ok) return;
+
     try {
       await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
         method: "DELETE",
       });
       setSelectedIds((prev) => prev.filter((id) => id !== cat.id));
+      toast({ title: `Deleted category "${cat.name}"`, tone: "info" });
       await reloadBudget();
     } catch (err) {
       if (err instanceof ApiError && err.code === "REASSIGN_REQUIRED") {
-        const fallback = budget.groups
-          .flatMap((g) => g.categories)
-          .find((c) => c.id !== cat.id && !c.isCreditCardPayment);
-        if (
-          fallback &&
-          window.confirm(
-            `"${cat.name}" has existing transactions. Reassign them to "${fallback.name}" and delete "${cat.name}"?`,
-          )
-        ) {
-          await apiFetch(
-            `/api/plans/${plan.id}/categories/${cat.id}?reassignCategoryId=${fallback.id}`,
-            { method: "DELETE" },
-          );
-          setSelectedIds((prev) => prev.filter((id) => id !== cat.id));
-          await reloadBudget();
-          bumpDataVersion();
-        }
+        setDeletingCategory(cat);
       } else {
         setErrorBanner(
           err instanceof ApiError ? err.message : "Failed to delete category",
@@ -881,12 +1102,56 @@ export function BudgetScreen({
     }
   };
 
+  const handleConfirmReassignDelete = async (reassignCategoryId: string) => {
+    if (!deletingCategory) return;
+    await apiFetch(
+      `/api/plans/${plan.id}/categories/${deletingCategory.id}?reassignCategoryId=${encodeURIComponent(reassignCategoryId)}`,
+      { method: "DELETE" },
+    );
+    setSelectedIds((prev) => prev.filter((id) => id !== deletingCategory.id));
+    toast({
+      title: `Deleted "${deletingCategory.name}" and reassigned history`,
+      tone: "success",
+    });
+    setDeletingCategory(null);
+    await reloadBudget();
+    bumpDataVersion();
+  };
+
+  const canReorderGroups = activeView === "all" && !searchQuery.trim();
+
   const handleDragEnd = async (event: DragEndEvent) => {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
 
     const activeStr = String(active.id);
     const overStr = String(over.id);
+
+    // FR-089: Category Group Drag-and-Drop Reordering
+    if (activeStr.startsWith("grp:") && overStr.startsWith("grp:")) {
+      if (!canReorderGroups) return;
+      const activeGrpId = activeStr.slice(4);
+      const overGrpId = overStr.slice(4);
+      const nonSystem = budget.groups.filter((g) => !g.isSystem);
+      const oldIdx = nonSystem.findIndex((g) => g.id === activeGrpId);
+      const newIdx = nonSystem.findIndex((g) => g.id === overGrpId);
+      if (oldIdx < 0 || newIdx < 0) return;
+
+      const reordered = arrayMove(nonSystem, oldIdx, newIdx);
+      const systemGroups = budget.groups.filter((g) => g.isSystem);
+      setBudget((prev) => ({
+        ...prev,
+        groups: [...systemGroups, ...reordered],
+      }));
+
+      await apiFetch(`/api/plans/${plan.id}/category-groups`, {
+        method: "PATCH",
+        body: JSON.stringify({ groupOrder: reordered.map((g) => g.id) }),
+      });
+      await reloadBudget();
+      return;
+    }
+
     if (!activeStr.startsWith("cat:") || !overStr.startsWith("cat:")) return;
 
     const activeCatId = activeStr.slice(4);
@@ -974,12 +1239,57 @@ export function BudgetScreen({
   const nextMonth = addMonths(budget.monthKey, 1);
   const canGoNext = nextMonth <= budget.maxAccessibleMonth;
 
+  const allGroupSortableIds = visibleGroups
+    .filter((g) => !g.isSystem)
+    .map((g) => `grp:${g.id}`);
+
   const allCategorySortableIds = visibleGroups.flatMap((g) =>
     g.categories.map((c) => `cat:${c.id}`),
   );
 
-  const builtInViews: Array<{ id: ActiveViewFilter; label: string }> = [
+  // FR-091: Live preview totals for Header Assign -> Auto popover
+  const nonCcCategories = useMemo(
+    () =>
+      budget.groups
+        .flatMap((g) => g.categories)
+        .filter((c) => !c.isCreditCardPayment),
+    [budget.groups],
+  );
+  const autoAssignHeaderPreviews = useMemo(() => {
+    const sum = (fn: (c: CategoryBudgetRowDTO) => bigint) =>
+      nonCcCategories.reduce((acc, c) => acc + fn(c), 0n);
+    return [
+      {
+        id: "underfunded" as AutoAssignStrategy,
+        label: "Underfunded",
+        amount: sum((c) => BigInt(c.autoAssign.underfunded)),
+      },
+      {
+        id: "assigned_last_month" as AutoAssignStrategy,
+        label: "Assigned Last Month",
+        amount: sum((c) => BigInt(c.autoAssign.assignedLastMonth)),
+      },
+      {
+        id: "spent_last_month" as AutoAssignStrategy,
+        label: "Spent Last Month",
+        amount: sum((c) => BigInt(c.autoAssign.spentLastMonth)),
+      },
+      {
+        id: "average_assigned" as AutoAssignStrategy,
+        label: "Average Assigned",
+        amount: sum((c) => BigInt(c.autoAssign.averageAssigned)),
+      },
+      {
+        id: "average_spent" as AutoAssignStrategy,
+        label: "Average Spent",
+        amount: sum((c) => BigInt(c.autoAssign.averageSpent)),
+      },
+    ];
+  }, [nonCcCategories]);
+
+  const builtInViews: Array<{ id: ActiveViewFilter; label: string; count?: number }> = [
     { id: "all", label: "All" },
+    { id: "overspent", label: "Overspent", count: overspentCount },
     { id: "snoozed", label: "Snoozed" },
     { id: "underfunded", label: "Underfunded" },
     { id: "overfunded", label: "Overfunded" },
@@ -1280,25 +1590,23 @@ export function BudgetScreen({
 
                 {quickAssignTab === "auto" ? (
                   <div className="space-y-1.5 text-xs">
-                    {(
-                      [
-                        ["underfunded", "Underfunded"],
-                        ["assigned_last_month", "Assigned Last Month"],
-                        ["spent_last_month", "Spent Last Month"],
-                        ["average_assigned", "Average Assigned"],
-                        ["average_spent", "Average Spent"],
-                      ] as Array<[AutoAssignStrategy, string]>
-                    ).map(([strat, label]) => (
+                    {autoAssignHeaderPreviews.map((p) => (
                       <button
-                        key={strat}
+                        key={p.id}
                         type="button"
                         onClick={async () => {
-                          await handleRunAutoAssign(strat);
                           setQuickAssignOpen(false);
+                          await handleRunAutoAssign(p.id);
                         }}
                         className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 font-medium hover:border-teal-500 hover:bg-teal-50"
                       >
-                        <span>{label}</span>
+                        <span>{p.label}</span>
+                        <span
+                          data-money="true"
+                          className="font-semibold tabular-nums text-teal-700"
+                        >
+                          {formatMoney(p.amount, plan)}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -1362,52 +1670,109 @@ export function BudgetScreen({
             </Popover.Portal>
           </Popover.Root>
         </div>
+
+        {/* FR-085: Responsive Inspector Toggle Button (all viewports) */}
+        <button
+          type="button"
+          onClick={() => {
+            if (typeof window !== "undefined" && window.innerWidth < 1024) {
+              setInspectorDrawerOpen((v) => !v);
+            } else {
+              setInspectorDockedOpen((v) => !v);
+            }
+          }}
+          title="Toggle Budget Inspector"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-teal-500 hover:text-teal-700"
+        >
+          <PanelRight className="h-4 w-4 text-teal-600" />
+          <span>Inspector</span>
+        </button>
       </header>
 
-      {/* Row 1: Focused Views Bar (FR-032, FR-033) */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-5 py-2 text-xs">
-        {builtInViews.map((v) => (
-          <button
-            key={v.id}
-            type="button"
-            onClick={() => setActiveView(v.id)}
-            className={`rounded-full px-3 py-1 font-semibold transition ${
-              activeView === v.id
-                ? "bg-teal-600 text-white shadow-2xs"
-                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-            }`}
-          >
-            {v.label}
-          </button>
-        ))}
-
-        {budget.focusedViews.map((v) => {
-          const fid: ActiveViewFilter = `custom:${v.id}`;
-          return (
+      {/* Row 1: Focused Views Bar (FR-032, FR-033, FR-093) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-5 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {builtInViews.map((v) => (
             <button
               key={v.id}
               type="button"
-              onClick={() => setActiveView(fid)}
-              className={`rounded-full px-3 py-1 font-semibold transition ${
-                activeView === fid
-                  ? "bg-teal-600 text-white shadow-2xs"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              onClick={() => setActiveView(v.id)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
+                activeView === v.id
+                  ? v.id === "overspent"
+                    ? "bg-rose-600 text-white shadow-2xs"
+                    : "bg-teal-600 text-white shadow-2xs"
+                  : v.id === "overspent" && (v.count ?? 0) > 0
+                    ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               }`}
             >
-              {v.icon ? `${v.icon} ` : ""}
-              {v.name}
+              <span>{v.label}</span>
+              {v.count !== undefined && v.count > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                    activeView === v.id
+                      ? "bg-white/25 text-white"
+                      : "bg-rose-600 text-white"
+                  }`}
+                >
+                  {v.count}
+                </span>
+              )}
             </button>
-          );
-        })}
+          ))}
 
-        <button
-          type="button"
-          onClick={() => setViewsModalOpen(true)}
-          className="ml-1 inline-flex items-center gap-1 rounded-full border border-slate-200 px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-100"
-        >
-          <SlidersHorizontal className="h-3 w-3" />
-          Views Menu
-        </button>
+          {budget.focusedViews.map((v) => {
+            const fid: ActiveViewFilter = `custom:${v.id}`;
+            return (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => setActiveView(fid)}
+                className={`rounded-full px-3 py-1 font-semibold transition ${
+                  activeView === fid
+                    ? "bg-teal-600 text-white shadow-2xs"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                {v.icon ? `${v.icon} ` : ""}
+                {v.name}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setViewsModalOpen(true)}
+            className="ml-1 inline-flex items-center gap-1 rounded-full border border-slate-200 px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-100"
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            Views Menu
+          </button>
+        </div>
+
+        {/* FR-093: Inline Category Search Box */}
+        <div className="relative w-full sm:w-56">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter categories..."
+            aria-label="Filter categories"
+            className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1 pr-7 pl-8 text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label="Clear category filter"
+              onClick={() => setSearchQuery("")}
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Row 2: Action Toolbar (+ Category Group, Undo/Redo, Recent Moves, Progress Bars) */}
@@ -1567,12 +1932,14 @@ export function BudgetScreen({
             onDragEnd={handleDragEnd}
           >
             <SortableContext
-              items={allCategorySortableIds}
+              items={[...allGroupSortableIds, ...allCategorySortableIds]}
               strategy={verticalListSortingStrategy}
             >
               {visibleGroups.length === 0 ? (
                 <div className="py-16 text-center text-sm text-slate-400">
-                  No categories match this Focused View.
+                  {searchQuery.trim()
+                    ? `No categories match "${searchQuery.trim()}".`
+                    : "No categories match this Focused View."}
                 </div>
               ) : (
                 visibleGroups.map((grp) => {
@@ -1583,7 +1950,13 @@ export function BudgetScreen({
                     grpIds.every((id) => selectedIds.includes(id));
 
                   return (
-                    <div key={grp.id}>
+                    <SortableGroupWrapper
+                      key={grp.id}
+                      group={grp}
+                      disabled={!canReorderGroups}
+                    >
+                      {({ attributes: grpDragAttrs, listeners: grpDragListeners }) => (
+                        <>
                       {/* Category Group Header Row */}
                       <div
                         onClick={(e) => e.stopPropagation()}
@@ -1607,6 +1980,18 @@ export function BudgetScreen({
                             }}
                             className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
                           />
+                          {!grp.isSystem && canReorderGroups && (
+                            <button
+                              type="button"
+                              {...grpDragAttrs}
+                              {...grpDragListeners}
+                              aria-label={`Reorder group ${grp.name}`}
+                              title="Drag to reorder group"
+                              className="cursor-grab text-slate-300 opacity-0 transition group-hover:opacity-100 hover:text-slate-600 active:cursor-grabbing"
+                            >
+                              <GripVertical className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleToggleGroupCollapse(grp)}
@@ -1744,6 +2129,13 @@ export function BudgetScreen({
                                 );
                               } else {
                                 setSelectedIds([cat.id]);
+                                // FR-085: On <1024px viewports, tapping a row opens the Inspector drawer/sheet
+                                if (
+                                  typeof window !== "undefined" &&
+                                  window.innerWidth < 1024
+                                ) {
+                                  setInspectorDrawerOpen(true);
+                                }
                               }
                             }}
                             onToggleCheck={() =>
@@ -1766,7 +2158,9 @@ export function BudgetScreen({
                             onDelete={handleDeleteCategory}
                           />
                         ))}
-                    </div>
+                        </>
+                      )}
+                    </SortableGroupWrapper>
                   );
                 })
               )}
@@ -1832,20 +2226,56 @@ export function BudgetScreen({
           </div>
         </div>
 
-        {/* Right Inspector Panel */}
-        <BudgetInspector
-          plan={plan}
-          budget={budget}
-          selectedCategories={selectedCategories}
-          allVisibleCategories={allVisibleCategories}
-          onReload={reloadBudget}
-          onRunAutoAssign={handleRunAutoAssign}
-          onToggleSnooze={handleToggleSnooze}
-          onPlanUpdated={refreshPlan}
-        />
+        {/* FR-085: Right Inspector Panel — collapsible docked on >=1024px (lg+), drawer/sheet on <1024px */}
+        {inspectorDockedOpen && (
+          <div className="hidden lg:flex">
+            <BudgetInspector
+              plan={plan}
+              accounts={accounts}
+              budget={budget}
+              selectedCategories={selectedCategories}
+              allVisibleCategories={allVisibleCategories}
+              mode="docked"
+              onClose={() => setInspectorDockedOpen(false)}
+              onReload={reloadBudget}
+              onRunAutoAssign={handleRunAutoAssign}
+              onToggleSnooze={handleToggleSnooze}
+              onPlanUpdated={refreshPlan}
+            />
+          </div>
+        )}
+
+        {inspectorDrawerOpen && (
+          <div className="lg:hidden">
+            <BudgetInspector
+              plan={plan}
+              accounts={accounts}
+              budget={budget}
+              selectedCategories={selectedCategories}
+              allVisibleCategories={allVisibleCategories}
+              mode="drawer"
+              onClose={() => setInspectorDrawerOpen(false)}
+              onReload={reloadBudget}
+              onRunAutoAssign={handleRunAutoAssign}
+              onToggleSnooze={handleToggleSnooze}
+              onPlanUpdated={refreshPlan}
+            />
+          </div>
+        )}
       </div>
 
       {/* Modals */}
+      <DeleteCategoryModal
+        open={Boolean(deletingCategory)}
+        onOpenChange={(open) => {
+          if (!open) setDeletingCategory(null);
+        }}
+        plan={plan}
+        category={deletingCategory}
+        groups={budget.groups}
+        onConfirm={handleConfirmReassignDelete}
+      />
+
       {activityTarget && (
         <ActivityModal
           open={Boolean(activityTarget)}

@@ -4,8 +4,10 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Check, Copy, KeyRound, Plus, Trash2 } from "lucide-react";
 import type { ApiTokenDTO, PlanDTO } from "@/lib/types";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { useConfirm } from "@/components/ui/UiFeedbackProvider";
 
 export function ApiTokensPanel({ plans }: { plans: PlanDTO[] }) {
+  const { confirm } = useConfirm();
   const [tokens, setTokens] = useState<ApiTokenDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
@@ -60,7 +62,14 @@ export function ApiTokensPanel({ plans }: { plans: PlanDTO[] }) {
   };
 
   const handleRevoke = async (tokenId: string) => {
-    if (!window.confirm("Revoke this Personal Access Token?")) return;
+    const ok = await confirm({
+      title: "Revoke Personal Access Token?",
+      description:
+        "Any scripts or integrations using this token will immediately lose API access.",
+      confirmLabel: "Revoke Token",
+      tone: "danger",
+    });
+    if (!ok) return;
     await apiFetch(`/api/tokens/${tokenId}`, { method: "DELETE" });
     await load();
   };

@@ -18,6 +18,7 @@ import {
   type NumberFormatId,
 } from "@/domain/formatting";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { useConfirm } from "@/components/ui/UiFeedbackProvider";
 
 export function PlansDirectoryClient({
   user,
@@ -27,6 +28,7 @@ export function PlansDirectoryClient({
   initialPlans: PlanDTO[];
 }) {
   const router = useRouter();
+  const { confirm } = useConfirm();
   const [plans, setPlans] = useState<PlanDTO[]>(initialPlans);
   const [showNew, setShowNew] = useState(initialPlans.length === 0);
   const [name, setName] = useState("");
@@ -85,13 +87,14 @@ export function PlansDirectoryClient({
   };
 
   const handleDelete = async (plan: PlanDTO) => {
-    if (
-      !window.confirm(
-        `Delete plan "${plan.name}"? All accounts, categories, and transactions in this plan will be permanently deleted.`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: `Delete "${plan.name}"?`,
+      description:
+        "All accounts, categories, targets, and transactions in this plan will be permanently deleted. This cannot be undone.",
+      confirmLabel: "Delete Plan",
+      tone: "danger",
+    });
+    if (!ok) return;
     setDeletingId(plan.id);
     try {
       await apiFetch(`/api/plans/${plan.id}`, { method: "DELETE" });

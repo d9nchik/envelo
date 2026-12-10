@@ -7,7 +7,13 @@ import { deleteTarget, upsertTarget } from "@/server/services/budget.service";
 
 const upsertTargetSchema = z.object({
   cadence: z.enum(["weekly", "monthly", "yearly", "custom"]).default("monthly"),
-  behavior: z.enum(["set_aside", "refill", "balance"]),
+  behavior: z.enum([
+    "set_aside",
+    "refill",
+    "balance",
+    "debt_payoff_by_date",
+    "debt_pay_monthly",
+  ]),
   targetAmountMilliunits: z.string(),
   dayOfWeek: z.number().int().min(0).max(6).nullable().optional(),
   dayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
