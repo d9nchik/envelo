@@ -49,6 +49,7 @@ interface PlanContextValue {
   progressBarsOn: boolean;
   setProgressBarsOn: (v: boolean) => void;
   differentiateWithoutColor: boolean;
+  showDaysOfBuffering: boolean;
   hideAmounts: boolean;
   toggleHideAmounts: () => void;
   // Global Undo / Redo (FR-015)
@@ -116,6 +117,7 @@ export function PlanProvider({
   const [progressBarsOn, setProgressBarsOnState] = useState(true);
   const [differentiateWithoutColor, setDifferentiateWithoutColor] =
     useState(false);
+  const [showDaysOfBuffering, setShowDaysOfBuffering] = useState(false);
   const [hideAmounts, setHideAmounts] = useState(false);
 
   // Modals
@@ -147,6 +149,7 @@ export function PlanProvider({
           theme: ThemeChoice;
           progressBarsOn: boolean;
           differentiateWithoutColor: boolean;
+          showDaysOfBuffering: boolean;
           hideAmounts: boolean;
         }>;
         if (parsed.theme) setTheme(parsed.theme);
@@ -154,6 +157,8 @@ export function PlanProvider({
           setProgressBarsOnState(parsed.progressBarsOn);
         if (typeof parsed.differentiateWithoutColor === "boolean")
           setDifferentiateWithoutColor(parsed.differentiateWithoutColor);
+        if (typeof parsed.showDaysOfBuffering === "boolean")
+          setShowDaysOfBuffering(parsed.showDaysOfBuffering);
         if (typeof parsed.hideAmounts === "boolean")
           setHideAmounts(parsed.hideAmounts);
       }
@@ -171,6 +176,7 @@ export function PlanProvider({
           theme,
           progressBarsOn,
           differentiateWithoutColor,
+          showDaysOfBuffering,
           hideAmounts,
         }),
       );
@@ -192,7 +198,7 @@ export function PlanProvider({
       mq.addEventListener("change", applyDarkClass);
       return () => mq.removeEventListener("change", applyDarkClass);
     }
-  }, [theme, progressBarsOn, differentiateWithoutColor, hideAmounts]);
+  }, [theme, progressBarsOn, differentiateWithoutColor, showDaysOfBuffering, hideAmounts]);
 
   const bumpDataVersion = useCallback(() => {
     setDataVersion((v) => v + 1);
@@ -306,6 +312,7 @@ export function PlanProvider({
         progressBarsOn,
         setProgressBarsOn: setProgressBarsOnState,
         differentiateWithoutColor,
+        showDaysOfBuffering,
         hideAmounts,
         toggleHideAmounts: () => setHideAmounts((v) => !v),
         canUndo: stackCounts.undo > 0,
@@ -391,10 +398,12 @@ export function PlanProvider({
         theme={theme}
         progressBarsOn={progressBarsOn}
         differentiateWithoutColor={differentiateWithoutColor}
+        showDaysOfBuffering={showDaysOfBuffering}
         onApply={(next) => {
           setTheme(next.theme);
           setProgressBarsOnState(next.progressBarsOn);
           setDifferentiateWithoutColor(next.differentiateWithoutColor);
+          setShowDaysOfBuffering(next.showDaysOfBuffering);
         }}
       />
 

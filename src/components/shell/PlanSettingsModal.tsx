@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { X } from "lucide-react";
+import { Archive, Download, Upload, X } from "lucide-react";
 import type { PlanDTO } from "@/lib/types";
 import { CURRENCIES } from "@/domain/currencies";
 import {
@@ -15,6 +15,7 @@ import {
   type NumberFormatId,
 } from "@/domain/formatting";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { ImportRestoreModal, type ImportRestoreTab } from "./ImportRestoreModal";
 
 export function PlanSettingsModal({
   open,
@@ -38,6 +39,8 @@ export function PlanSettingsModal({
   const [dateFormat, setDateFormat] = useState<DateFormatId>(plan.dateFormat);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importModalTab, setImportModalTab] = useState<ImportRestoreTab>("backup");
 
   useEffect(() => {
     if (open) {
@@ -75,7 +78,8 @@ export function PlanSettingsModal({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <>
+      <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px]" />
         <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
@@ -213,8 +217,56 @@ export function PlanSettingsModal({
               </button>
             </div>
           </form>
+
+          {/* Lossless Backup & YNAB Migration (FR-126, FR-116) */}
+          <div className="mt-5 border-t border-slate-200 pt-4">
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Backup &amp; Migration
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={`/api/plans/${plan.id}/backup`}
+                download
+                className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 transition hover:bg-teal-100"
+              >
+                <Download className="h-3.5 w-3.5 text-teal-600" />
+                Full Backup (.envelo.json.gz)
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setImportModalTab("backup");
+                  onOpenChange(false);
+                  setImportModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                <Upload className="h-3.5 w-3.5 text-slate-500" />
+                Restore Backup
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setImportModalTab("ynab");
+                  onOpenChange(false);
+                  setImportModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                <Archive className="h-3.5 w-3.5 text-slate-500" />
+                Import YNAB ZIP
+              </button>
+            </div>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
-    </Dialog.Root>
+      </Dialog.Root>
+
+      <ImportRestoreModal
+        open={importModalOpen}
+        onOpenChange={setImportModalOpen}
+        initialTab={importModalTab}
+      />
+    </>
   );
 }

@@ -4,6 +4,7 @@ import type {
   NumberFormatId,
 } from "@/domain/formatting";
 import type { AccountGroup } from "@/domain/budget-engine";
+export type { AccountGroup };
 import type { TargetBehavior, TargetCadence, TargetStatus } from "@/domain/target-engine";
 import type { ScheduledFrequency } from "@/domain/scheduled-dates";
 
@@ -234,6 +235,14 @@ export interface UncategorizedMonthDTO {
   creditOverspent: string;
 }
 
+export interface StealingFromFutureDTO {
+  stealingAmount: string;
+  firstNegativeMonth: string;
+  worstNegativeMonth: string;
+  worstNegativeRta: string;
+  affectedMonthCount: number;
+}
+
 export interface BudgetMonthViewDTO {
   planId: string;
   monthKey: string;
@@ -260,6 +269,8 @@ export interface BudgetMonthViewDTO {
     expectedMonthlyIncome: string;
   };
   uncategorized: UncategorizedMonthDTO;
+  stealingFromFuture: StealingFromFutureDTO | null;
+  daysOfBuffering: number | null;
   groups: CategoryGroupBudgetDTO[];
   hiddenCategories: {
     assigned: string;

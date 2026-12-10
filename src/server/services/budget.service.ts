@@ -36,7 +36,9 @@ import {
   currentMonthKey,
   dateToMonthKey,
   parseMonthKey,
+  todayIsoDate,
 } from "@/domain/formatting";
+import { computeDaysOfBuffering } from "@/domain/reports-engine";
 import { getOccurrencesInMonth } from "@/domain/scheduled-dates";
 import { absBigInt, maxBigInt, minBigInt } from "@/domain/milliunits";
 import type {
@@ -672,6 +674,38 @@ export async function getBudgetMonthView(
     categoryIds: v.categoryIds,
   }));
 
+  const dobQuick = computeDaysOfBuffering({
+    accounts: accRows.map((a) => ({
+      id: a.id,
+      name: a.name,
+      accountGroup: a.accountGroup,
+      closed: a.closed,
+    })),
+    transactions: txRows.map((t) => ({
+      id: t.id,
+      accountId: t.accountId,
+      date: t.date,
+      payeeId: t.payeeId,
+      categoryId: t.categoryId,
+      memo: t.memo,
+      amountMilliunits: t.amountMilliunits,
+      isSplit: t.isSplit,
+      transferTransactionId: t.transferTransactionId,
+      subTransactions: (subsByTxId.get(t.id) ?? []).map((s) => ({
+        id: s.id,
+        transactionId: s.transactionId,
+        categoryId: s.categoryId,
+        payeeId: null,
+        memo: "",
+        amountMilliunits: s.amountMilliunits,
+        transferTransactionId: s.transferTransactionId,
+      })),
+    })),
+    lookback: "6M",
+    todayIso: todayIsoDate(),
+    rangeMonths: 6,
+  });
+
   return {
     planId,
     monthKey,
@@ -717,6 +751,16 @@ export async function getBudgetMonthView(
       cashOverspent: engineResult.uncategorized.cashOverspent.toString(),
       creditOverspent: engineResult.uncategorized.creditOverspent.toString(),
     },
+    stealingFromFuture: engineResult.stealingFromFuture
+      ? {
+          stealingAmount: engineResult.stealingFromFuture.stealingAmount.toString(),
+          firstNegativeMonth: engineResult.stealingFromFuture.firstNegativeMonth,
+          worstNegativeMonth: engineResult.stealingFromFuture.worstNegativeMonth,
+          worstNegativeRta: engineResult.stealingFromFuture.worstNegativeRta.toString(),
+          affectedMonthCount: engineResult.stealingFromFuture.affectedMonthCount,
+        }
+      : null,
+    daysOfBuffering: dobQuick.daysOfBuffering,
     groups,
     hiddenCategories: {
       assigned: hidAssigned.toString(),

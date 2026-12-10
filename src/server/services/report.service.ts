@@ -10,11 +10,14 @@ import {
 } from "@/db/schema";
 import {
   computeAgeOfMoney,
+  computeDaysOfBuffering,
+  computeFinancialHealth,
   computeIncomeVsExpense,
   computeNetWorth,
   computeReportDrilldown,
   computeSpendingBreakdown,
   computeSpendingTrends,
+  type BufferingLookback,
   type ReportSubTransaction,
   type ReportTransaction,
 } from "@/domain/reports-engine";
@@ -347,4 +350,116 @@ export async function getAgeOfMoneyReport(
     endMonth: params.endMonth,
     rangeMonths: params.rangeMonths,
   });
+}
+
+export async function getDaysOfBufferingReport(
+  planId: string,
+  params: {
+    lookback: BufferingLookback;
+    rangeMonths: 6 | 12 | 24;
+    accountIds?: string[];
+  },
+) {
+  const { accRows, reportTxs } = await loadReportDataset(planId);
+  const res = computeDaysOfBuffering({
+    accounts: accRows,
+    transactions: reportTxs,
+    lookback: params.lookback,
+    todayIso: todayIsoDate(),
+    accountIds: params.accountIds,
+    rangeMonths: params.rangeMonths,
+  });
+  return {
+    daysOfBuffering: res.daysOfBuffering,
+    totalBudgetCash: res.totalBudgetCash.toString(),
+    averageDailyOutflow: res.averageDailyOutflow.toString(),
+    totalOutflowInWindow: res.totalOutflowInWindow.toString(),
+    lookback: res.lookback,
+    effectiveDays: res.effectiveDays,
+    startDate: res.startDate,
+    endDate: res.endDate,
+    points: res.points,
+  };
+}
+
+export async function getFinancialHealthReport(
+  planId: string,
+  params: {
+    targetMonth?: string;
+    essentialCategoryIds?: string[];
+    emergencyAccountIds?: string[];
+    accountIds?: string[];
+  },
+) {
+  const { accRows, grpRows, catRows, payeeRows, reportTxs } =
+    await loadReportDataset(planId);
+  const today = todayIsoDate();
+  const targetMonth = params.targetMonth ?? currentMonthKey();
+
+  const health = computeFinancialHealth({
+    accounts: accRows,
+    categories: catRows,
+    categoryGroups: grpRows,
+    payees: payeeRows,
+    transactions: reportTxs,
+    targetMonth,
+    todayIso: today,
+    essentialCategoryIds: params.essentialCategoryIds,
+    emergencyAccountIds: params.emergencyAccountIds,
+    accountIds: params.accountIds,
+  });
+
+  const buffering = computeDaysOfBuffering({
+    accounts: accRows,
+    transactions: reportTxs,
+    lookback: "6M",
+    todayIso: today,
+    accountIds: params.accountIds,
+    rangeMonths: 6,
+  });
+
+  return {
+    targetMonth: health.targetMonth,
+    currentMonth: {
+      income: health.currentMonth.income.toString(),
+      spending: health.currentMonth.spending.toString(),
+      netSavings: health.currentMonth.netSavings.toString(),
+      savingsRatePct: health.currentMonth.savingsRatePct,
+    },
+    trailing12Months: {
+      income: health.trailing12Months.income.toString(),
+      spending: health.trailing12Months.spending.toString(),
+      netSavings: health.trailing12Months.netSavings.toString(),
+      savingsRatePct: health.trailing12Months.savingsRatePct,
+    },
+    monthlySavingsSeries: health.monthlySavingsSeries.map((p) => ({
+      monthKey: p.monthKey,
+      income: p.income.toString(),
+      spending: p.spending.toString(),
+      netSavings: p.netSavings.toString(),
+      savingsRatePct: p.savingsRatePct,
+    })),
+    essentialRunway: {
+      runwayMonths: health.essentialRunway.runwayMonths,
+      liquidCash: health.essentialRunway.liquidCash.toString(),
+      emergencyAccountCash:
+        health.essentialRunway.emergencyAccountCash.toString(),
+      avgMonthlyEssentialSpending:
+        health.essentialRunway.avgMonthlyEssentialSpending.toString(),
+      essentialCategoryIds: health.essentialRunway.essentialCategoryIds,
+      lookbackMonths: health.essentialRunway.lookbackMonths,
+    },
+    daysOfBuffering: buffering.daysOfBuffering,
+    anomalies: health.anomalies.map((a) => ({
+      categoryId: a.categoryId,
+      categoryName: a.categoryName,
+      groupId: a.groupId,
+      groupName: a.groupName,
+      currentMonthSpending: a.currentMonthSpending.toString(),
+      sixMonthAverage: a.sixMonthAverage.toString(),
+      deltaMilliunits: a.deltaMilliunits.toString(),
+      percentAboveAvg: a.percentAboveAvg,
+      transactionCount: a.transactionCount,
+    })),
+  };
 }

@@ -533,4 +533,70 @@ describe("zero-based budget engine (docs/02 & docs/04)", () => {
     expect(nov.carryoverByCategoryAndMonth["cat_groceries"]?.["2026-10"]).toBe(0n);
     expect(nov.carryoverByCategoryAndMonth["cat_groceries"]?.["2026-11"]).toBe(M(200));
   });
+
+  it("FR-117: detects Stealing from the Future when current-month cash overspending pushes future RTA below 0 while current RTA stays 0", () => {
+    const transactions: EngineTransaction[] = [
+      {
+        id: "tx_in",
+        accountId: "checking",
+        date: "2026-10-01",
+        categoryId: "cat_rta",
+        amountMilliunits: M(1000),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      // Overspend Groceries by $120 in cash (assigned $200, spent $320)
+      {
+        id: "tx_over",
+        accountId: "checking",
+        date: "2026-10-15",
+        categoryId: "cat_groceries",
+        amountMilliunits: M(-320),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+      },
+    ];
+    const assignments: EngineMonthAssignment[] = [
+      { categoryId: "cat_groceries", monthKey: "2026-10", assignedMilliunits: M(200), targetSnoozed: false },
+      { categoryId: "cat_dining", monthKey: "2026-10", assignedMilliunits: M(300), targetSnoozed: false },
+      // Remaining $500 fully assigned in Nov 2026
+      { categoryId: "cat_groceries", monthKey: "2026-11", assignedMilliunits: M(500), targetSnoozed: false },
+    ];
+
+    const oct = computeBudgetState({
+      accounts: baseAccounts,
+      categories: baseCategories,
+      transactions,
+      assignments,
+      viewedMonth: "2026-10",
+    });
+
+    // Current month RTA deceptively looks like $0.00!
+    expect(oct.readyToAssign).toBe(0n);
+    // FR-117 catches the -$120 stolen from 2026-11
+    expect(oct.stealingFromFuture).not.toBeNull();
+    expect(oct.stealingFromFuture?.stealingAmount).toBe(M(120));
+    expect(oct.stealingFromFuture?.firstNegativeMonth).toBe("2026-11");
+    expect(oct.stealingFromFuture?.worstNegativeMonth).toBe("2026-11");
+    expect(oct.stealingFromFuture?.worstNegativeRta).toBe(M(-120));
+    expect(oct.stealingFromFuture?.affectedMonthCount).toBe(1);
+
+    // Covering the $120 overspending from Dining in Oct clears the alert
+    const coveredAssignments: EngineMonthAssignment[] = [
+      { categoryId: "cat_groceries", monthKey: "2026-10", assignedMilliunits: M(320), targetSnoozed: false },
+      { categoryId: "cat_dining", monthKey: "2026-10", assignedMilliunits: M(180), targetSnoozed: false },
+      { categoryId: "cat_groceries", monthKey: "2026-11", assignedMilliunits: M(500), targetSnoozed: false },
+    ];
+    const octFixed = computeBudgetState({
+      accounts: baseAccounts,
+      categories: baseCategories,
+      transactions,
+      assignments: coveredAssignments,
+      viewedMonth: "2026-10",
+    });
+    expect(octFixed.readyToAssign).toBe(0n);
+    expect(octFixed.stealingFromFuture).toBeNull();
+  });
 });

@@ -8,9 +8,11 @@ import {
   formatMoney,
   todayIsoDate,
 } from "@/domain/formatting";
-import { toCsv } from "@/domain/reports-engine";
+import { toCsv, type BufferingLookback } from "@/domain/reports-engine";
 import {
   getAgeOfMoneyReport,
+  getDaysOfBufferingReport,
+  getFinancialHealthReport,
   getIncomeVsExpenseReport,
   getNetWorthReport,
   getReportDrilldown,
@@ -237,20 +239,104 @@ export async function GET(
       const rangeParam = Number(url.searchParams.get("rangeMonths") ?? "6");
       const rangeMonths: 6 | 12 | 24 =
         rangeParam === 24 ? 24 : rangeParam === 12 ? 12 : 6;
-      const report = await getAgeOfMoneyReport(planId, {
-        endMonth: curMonth,
-        rangeMonths,
-      });
+      const lookbackParam = url.searchParams.get("lookback") ?? "6M";
+      const lookback: BufferingLookback =
+        lookbackParam === "3M" ||
+        lookbackParam === "6M" ||
+        lookbackParam === "12M" ||
+        lookbackParam === "all"
+          ? lookbackParam
+          : "6M";
+
+      const [report, daysOfBuffering] = await Promise.all([
+        getAgeOfMoneyReport(planId, {
+          endMonth: curMonth,
+          rangeMonths,
+        }),
+        getDaysOfBufferingReport(planId, {
+          lookback,
+          rangeMonths,
+          accountIds,
+        }),
+      ]);
 
       if (format === "csv") {
+        const dobByMonth = new Map(
+          daysOfBuffering.points.map((p) => [p.monthKey, p.daysOfBuffering]),
+        );
         const csv = toCsv(
-          ["Month", "Age of Money (Days)"],
-          report.points.map((p) => [p.monthKey, p.ageDays]),
+          ["Month", "Age of Money (Days)", `Days of Buffering (${lookback})`],
+          report.points.map((p) => [
+            p.monthKey,
+            p.ageDays,
+            dobByMonth.get(p.monthKey) ?? "",
+          ]),
         );
         return new NextResponse(csv, {
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
-            "Content-Disposition": `attachment; filename="age-of-money-${rangeMonths}m.csv"`,
+            "Content-Disposition": `attachment; filename="age-of-money-and-buffering-${rangeMonths}m.csv"`,
+          },
+        });
+      }
+      return jsonOk({ report, daysOfBuffering });
+    }
+
+    if (type === "days-of-buffering") {
+      const rangeParam = Number(url.searchParams.get("rangeMonths") ?? "12");
+      const rangeMonths: 6 | 12 | 24 =
+        rangeParam === 24 ? 24 : rangeParam === 6 ? 6 : 12;
+      const lookbackParam = url.searchParams.get("lookback") ?? "6M";
+      const lookback: BufferingLookback =
+        lookbackParam === "3M" ||
+        lookbackParam === "6M" ||
+        lookbackParam === "12M" ||
+        lookbackParam === "all"
+          ? lookbackParam
+          : "6M";
+      const report = await getDaysOfBufferingReport(planId, {
+        lookback,
+        rangeMonths,
+        accountIds,
+      });
+      return jsonOk({ report });
+    }
+
+    if (type === "financial-health") {
+      const targetMonth = url.searchParams.get("targetMonth") ?? curMonth;
+      const essentialParam = url.searchParams.get("essentialCategoryIds");
+      const emergencyParam = url.searchParams.get("emergencyAccountIds");
+      const essentialCategoryIds =
+        essentialParam !== null
+          ? essentialParam.split(",").filter(Boolean)
+          : undefined;
+      const emergencyAccountIds =
+        emergencyParam !== null
+          ? emergencyParam.split(",").filter(Boolean)
+          : undefined;
+
+      const report = await getFinancialHealthReport(planId, {
+        targetMonth,
+        essentialCategoryIds,
+        emergencyAccountIds,
+        accountIds,
+      });
+
+      if (format === "csv") {
+        const csv = toCsv(
+          ["Month", "Income", "Spending", "Net Savings", "Savings Rate (%)"],
+          report.monthlySavingsSeries.map((p) => [
+            p.monthKey,
+            formatMoney(BigInt(p.income), fmtOpts),
+            formatMoney(BigInt(p.spending), fmtOpts),
+            formatMoney(BigInt(p.netSavings), fmtOpts),
+            p.savingsRatePct === null ? "" : `${p.savingsRatePct.toFixed(1)}%`,
+          ]),
+        );
+        return new NextResponse(csv, {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="financial-health-${report.targetMonth}.csv"`,
           },
         });
       }

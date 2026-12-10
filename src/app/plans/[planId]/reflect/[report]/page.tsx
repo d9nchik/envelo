@@ -11,6 +11,7 @@ const VALID_REPORTS = new Set<ReportType>([
   "net-worth",
   "income-expense",
   "age-of-money",
+  "financial-health",
 ]);
 
 export default async function ReflectReportPage({

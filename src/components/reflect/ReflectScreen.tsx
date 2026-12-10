@@ -27,7 +27,16 @@ import {
   IncomeVsExpenseView,
   type IncomeVsExpenseDTO,
 } from "./IncomeVsExpenseView";
-import { AgeOfMoneyView, type AgeOfMoneyDTO } from "./AgeOfMoneyView";
+import {
+  AgeOfMoneyView,
+  type AgeOfMoneyDTO,
+  type DaysOfBufferingDTO,
+} from "./AgeOfMoneyView";
+import {
+  FinancialHealthView,
+  type FinancialHealthDTO,
+} from "./FinancialHealthView";
+import type { BufferingLookback } from "@/domain/reports-engine";
 import {
   ReportDrilldownModal,
   type ReportDrilldownRequest,
@@ -38,7 +47,8 @@ export type ReportType =
   | "spending-trends"
   | "net-worth"
   | "income-expense"
-  | "age-of-money";
+  | "age-of-money"
+  | "financial-health";
 
 type RangePreset =
   | "this_month"
@@ -220,6 +230,61 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     const v = Number(searchParams.get("aom") ?? "6");
     return v === 24 ? 24 : v === 12 ? 12 : 6;
   });
+  const [dobLookback, setDobLookback] = useState<BufferingLookback>(() => {
+    const lb = searchParams.get("lookback");
+    return lb === "3M" || lb === "6M" || lb === "12M" || lb === "all"
+      ? lb
+      : "6M";
+  });
+  // Essential categories & emergency accounts for Financial Health (FR-125), persisted per plan
+  const healthPrefsKey = `envelo_health_prefs_v1_${plan.id}`;
+  const [essentialCategoryIds, setEssentialCategoryIds] = useState<
+    string[] | null
+  >(null);
+  const [emergencyAccountIds, setEmergencyAccountIds] = useState<string[]>([]);
+  const [healthPrefsLoaded, setHealthPrefsLoaded] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(healthPrefsKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{
+          essentialCategoryIds: string[] | null;
+          emergencyAccountIds: string[];
+        }>;
+        if (
+          parsed.essentialCategoryIds === null ||
+          Array.isArray(parsed.essentialCategoryIds)
+        ) {
+          setEssentialCategoryIds(parsed.essentialCategoryIds);
+        }
+        if (Array.isArray(parsed.emergencyAccountIds)) {
+          setEmergencyAccountIds(parsed.emergencyAccountIds);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    } finally {
+      setHealthPrefsLoaded(true);
+    }
+  }, [healthPrefsKey]);
+
+  useEffect(() => {
+    if (!healthPrefsLoaded) return;
+    try {
+      window.localStorage.setItem(
+        healthPrefsKey,
+        JSON.stringify({ essentialCategoryIds, emergencyAccountIds }),
+      );
+    } catch {
+      // ignore
+    }
+  }, [
+    healthPrefsKey,
+    healthPrefsLoaded,
+    essentialCategoryIds,
+    emergencyAccountIds,
+  ]);
   // null = All, [] = Select None, string[] = specific subset (FR-141)
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[] | null>(
     () => parseUrlSelection(searchParams.get("accounts")),
@@ -236,6 +301,8 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
   const [netWorthData, setNetWorthData] = useState<NetWorthDTO | null>(null);
   const [pnlData, setPnlData] = useState<IncomeVsExpenseDTO | null>(null);
   const [aomData, setAomData] = useState<AgeOfMoneyDTO | null>(null);
+  const [dobData, setDobData] = useState<DaysOfBufferingDTO | null>(null);
+  const [healthData, setHealthData] = useState<FinancialHealthDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [drilldownReq, setDrilldownReq] =
     useState<ReportDrilldownRequest | null>(null);
@@ -317,6 +384,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
       );
     }
     if (aomRangeMonths !== 6) params.set("aom", String(aomRangeMonths));
+    if (dobLookback !== "6M") params.set("lookback", dobLookback);
     return params.toString();
   }, [
     rangePreset,
@@ -326,6 +394,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     selectedAccountIds,
     selectedCategoryIds,
     aomRangeMonths,
+    dobLookback,
   ]);
 
   useEffect(() => {
@@ -345,6 +414,20 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     params.set("type", reportType);
     if (reportType === "age-of-money") {
       params.set("rangeMonths", String(aomRangeMonths));
+      params.set("lookback", dobLookback);
+      return params;
+    }
+    if (reportType === "financial-health") {
+      params.set("targetMonth", activeRange.endMonth);
+      if (selectedAccountIds !== null) {
+        params.set("accountIds", selectedAccountIds.join(","));
+      }
+      if (essentialCategoryIds !== null) {
+        params.set("essentialCategoryIds", essentialCategoryIds.join(","));
+      }
+      if (emergencyAccountIds.length > 0) {
+        params.set("emergencyAccountIds", emergencyAccountIds.join(","));
+      }
       return params;
     }
 
@@ -366,16 +449,20 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
   }, [
     reportType,
     aomRangeMonths,
+    dobLookback,
+    essentialCategoryIds,
+    emergencyAccountIds,
     activeRange,
     selectedAccountIds,
     selectedCategoryIds,
   ]);
 
   useEffect(() => {
+    if (reportType === "financial-health" && !healthPrefsLoaded) return;
     let active = true;
     setLoading(true);
     const params = buildQueryParams();
-    apiFetch<{ report: unknown }>(
+    apiFetch<{ report: unknown; daysOfBuffering?: DaysOfBufferingDTO }>(
       `/api/plans/${plan.id}/reports?${params.toString()}`,
     )
       .then((res) => {
@@ -388,8 +475,11 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
           setNetWorthData(res.report as NetWorthDTO);
         } else if (reportType === "income-expense") {
           setPnlData(res.report as IncomeVsExpenseDTO);
+        } else if (reportType === "financial-health") {
+          setHealthData(res.report as FinancialHealthDTO);
         } else {
           setAomData(res.report as AgeOfMoneyDTO);
+          setDobData(res.daysOfBuffering ?? null);
         }
       })
       .finally(() => {
@@ -399,7 +489,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     return () => {
       active = false;
     };
-  }, [plan.id, reportType, buildQueryParams, dataVersion]);
+  }, [plan.id, reportType, buildQueryParams, dataVersion, healthPrefsLoaded]);
 
   const exportUrl = `/api/plans/${plan.id}/reports?${buildQueryParams().toString()}&format=csv`;
 
@@ -487,7 +577,8 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     { id: "spending-trends", label: "Spending Trends" },
     { id: "net-worth", label: "Net Worth" },
     { id: "income-expense", label: "Income v Expense" },
-    { id: "age-of-money", label: "Age of Money" },
+    { id: "age-of-money", label: "Age of Money & Buffer" },
+    { id: "financial-health", label: "Financial Health" },
   ];
 
   return (
@@ -671,7 +762,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
             </Popover.Portal>
           </Popover.Root>
 
-          {reportType !== "net-worth" && (
+          {reportType !== "net-worth" && reportType !== "financial-health" && (
             <Popover.Root>
               <Popover.Trigger asChild>
                 <button
@@ -803,9 +894,25 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
           />
         ) : reportType === "age-of-money" && aomData ? (
           <AgeOfMoneyView
+            plan={plan}
             data={aomData}
+            daysOfBuffering={dobData}
             rangeMonths={aomRangeMonths}
             onRangeChange={setAomRangeMonths}
+            lookback={dobLookback}
+            onLookbackChange={setDobLookback}
+          />
+        ) : reportType === "financial-health" && healthData ? (
+          <FinancialHealthView
+            plan={plan}
+            data={healthData}
+            categories={categories}
+            accounts={accounts}
+            selectedEssentialCategoryIds={essentialCategoryIds}
+            onEssentialCategoryIdsChange={setEssentialCategoryIds}
+            selectedEmergencyAccountIds={emergencyAccountIds}
+            onEmergencyAccountIdsChange={setEmergencyAccountIds}
+            onDrilldown={openDrilldown}
           />
         ) : null}
       </main>

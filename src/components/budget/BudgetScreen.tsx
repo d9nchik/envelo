@@ -37,6 +37,7 @@ import {
   Plus,
   Redo2,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   StickyNote,
   Trash2,
@@ -767,6 +768,7 @@ export function BudgetScreen({
     progressBarsOn,
     setProgressBarsOn,
     differentiateWithoutColor,
+    showDaysOfBuffering,
     canUndo,
     canRedo,
     undoBusy,
@@ -2405,23 +2407,88 @@ export function BudgetScreen({
           ) : null}
         </div>
 
-        {/* FR-085: Responsive Inspector Toggle Button (all viewports) */}
-        <button
-          type="button"
-          onClick={() => {
-            if (typeof window !== "undefined" && window.innerWidth < 1024) {
-              setInspectorDrawerOpen((v) => !v);
-            } else {
-              setInspectorDockedOpen((v) => !v);
-            }
-          }}
-          title="Toggle Budget Inspector"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-teal-500 hover:text-teal-700"
-        >
-          <PanelRight className="h-4 w-4 text-teal-600" />
-          <span>Inspector</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {/* FR-119: Optional Days of Buffering KPI chip in Plan header */}
+          {showDaysOfBuffering && (
+            <Link
+              href={`/plans/${plan.id}/reflect/age-of-money`}
+              title="Days of Buffering (6-month average daily outflow). Click to view details in Reflect."
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/70 px-2.5 py-1.5 text-xs font-semibold text-teal-800 transition hover:bg-teal-100"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-teal-600" />
+              <span className="tabular-nums">
+                {budget.daysOfBuffering !== null
+                  ? `${budget.daysOfBuffering}d Buffer`
+                  : "— Buffer"}
+              </span>
+            </Link>
+          )}
+
+          {/* FR-085: Responsive Inspector Toggle Button (all viewports) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                setInspectorDrawerOpen((v) => !v);
+              } else {
+                setInspectorDockedOpen((v) => !v);
+              }
+            }}
+            title="Toggle Budget Inspector"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-teal-500 hover:text-teal-700"
+          >
+            <PanelRight className="h-4 w-4 text-teal-600" />
+            <span>Inspector</span>
+          </button>
+        </div>
       </header>
+
+      {/* FR-117: Stealing from the Future Alert Banner */}
+      {budget.stealingFromFuture && (
+        <div
+          role="alert"
+          data-testid="stealing-from-future-banner"
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-red-300 bg-red-600 px-5 py-2.5 text-xs text-white"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-100" />
+            <div className="leading-snug">
+              <span className="font-bold">
+                You&apos;re stealing{" "}
+                <span data-money="true" className="tabular-nums underline decoration-red-200">
+                  {formatMoney(BigInt(budget.stealingFromFuture.stealingAmount), plan)}
+                </span>{" "}
+                from {formatMonthLong(budget.stealingFromFuture.firstNegativeMonth)}
+              </span>
+              {budget.stealingFromFuture.affectedMonthCount > 1 && (
+                <span className="ml-1 text-red-100">
+                  ({budget.stealingFromFuture.affectedMonthCount} future months affected)
+                </span>
+              )}
+              <span className="ml-1.5 text-red-100">
+                — Cash overspending or over-assigning here pushed a future month&apos;s Ready to Assign below zero.
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {overspentCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveView("overspent")}
+                className="rounded-lg bg-white/15 px-3 py-1 font-semibold text-white ring-1 ring-white/30 transition hover:bg-white/25"
+              >
+                Fix Overspending ({overspentCount})
+              </button>
+            )}
+            <Link
+              href={`/plans/${plan.id}/budget/${budget.stealingFromFuture.firstNegativeMonth}`}
+              className="rounded-lg bg-white px-3 py-1 font-bold text-red-700 shadow-2xs transition hover:bg-red-50"
+            >
+              Go to {formatMonthShort(budget.stealingFromFuture.firstNegativeMonth)}
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Row 1: Focused Views Bar (FR-032, FR-033, FR-093) */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-5 py-2 text-xs">

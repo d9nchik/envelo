@@ -547,7 +547,18 @@ export function AppSidebar({
                   className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none hover:bg-slate-100"
                 >
                   <Download className="h-3.5 w-3.5 text-slate-500" />
-                  Export Plan (ZIP)
+                  Export Plan (CSV ZIP)
+                </a>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item asChild>
+                <a
+                  href={`/api/plans/${plan.id}/backup`}
+                  download
+                  onClick={() => onNavigate?.()}
+                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none hover:bg-slate-100"
+                >
+                  <Download className="h-3.5 w-3.5 text-teal-600" />
+                  Export Full Backup (.json.gz)
                 </a>
               </DropdownMenu.Item>
               <DropdownMenu.Item

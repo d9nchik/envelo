@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeDaysOfBuffering,
+  computeFinancialHealth,
   computeIncomeVsExpense,
   computeNetWorth,
   computeReportDrilldown,
@@ -181,5 +183,182 @@ describe("reports engine (FR-079, FR-080, FR-082, FR-083)", () => {
     expect(emptyNw.currentNetWorth).toBe(0n);
     expect(emptyNw.currentAssets).toBe(0n);
     expect(emptyNw.currentDebts).toBe(0n);
+  });
+
+  it("FR-119: computes Days of Buffering across lookback windows while excluding internal transfers", () => {
+    const dobAccounts: ReportAccount[] = [
+      { id: "chk", name: "Checking", accountGroup: "cash", closed: false },
+      { id: "sav", name: "Savings", accountGroup: "cash", closed: false },
+      { id: "cc", name: "Visa", accountGroup: "credit", closed: false },
+    ];
+    const dobTxs: ReportTransaction[] = [
+      // Starting balance $3000 in Checking
+      {
+        id: "t1",
+        accountId: "chk",
+        date: "2026-09-01",
+        payeeId: "p_emp",
+        categoryId: "rta",
+        memo: "",
+        amountMilliunits: M(3000),
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      // Internal cash transfer $1000 Checking -> Savings (must NOT count as outflow!)
+      {
+        id: "t_x1",
+        accountId: "chk",
+        date: "2026-09-02",
+        payeeId: null,
+        categoryId: null,
+        memo: "",
+        amountMilliunits: M(-1000),
+        isSplit: false,
+        transferTransactionId: "t_x2",
+      },
+      {
+        id: "t_x2",
+        accountId: "sav",
+        date: "2026-09-02",
+        payeeId: null,
+        categoryId: null,
+        memo: "",
+        amountMilliunits: M(1000),
+        isSplit: false,
+        transferTransactionId: "t_x1",
+      },
+      // $1000 outflow over 20 days (Sep 1..Sep 20 => $50/day average; remaining cash = $2000 => 40 days)
+      {
+        id: "t_spend",
+        accountId: "chk",
+        date: "2026-09-10",
+        payeeId: "p_mkt",
+        categoryId: "c_groc",
+        memo: "",
+        amountMilliunits: M(-1000),
+        isSplit: false,
+        transferTransactionId: null,
+      },
+    ];
+
+    const res = computeDaysOfBuffering({
+      accounts: dobAccounts,
+      transactions: dobTxs,
+      lookback: "3M",
+      todayIso: "2026-09-20",
+      rangeMonths: 6,
+    });
+
+    expect(res.totalBudgetCash).toBe(M(2000));
+    expect(res.totalOutflowInWindow).toBe(M(1000));
+    expect(res.effectiveDays).toBe(20);
+    expect(res.averageDailyOutflow).toBe(M(50));
+    expect(res.daysOfBuffering).toBe(40);
+    expect(res.points).toHaveLength(6);
+  });
+
+  it("FR-125: computes Savings Rate %, Essential Runway, and >25% 6-Month Spending Anomalies", () => {
+    const healthTxs: ReportTransaction[] = [
+      // Income & normal spending in Jun..Oct (5 prior months)
+      ...["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"].flatMap(
+        (mk, idx) => [
+          {
+            id: `inc_${idx}`,
+            accountId: "chk",
+            date: `${mk}-01`,
+            payeeId: "p_emp",
+            categoryId: "c_rta",
+            memo: "",
+            amountMilliunits: M(4000),
+            isSplit: false,
+            transferTransactionId: null,
+          },
+          {
+            id: `rent_${idx}`,
+            accountId: "chk",
+            date: `${mk}-02`,
+            payeeId: "p_ll",
+            categoryId: "c_rent",
+            memo: "",
+            amountMilliunits: M(-1000),
+            isSplit: false,
+            transferTransactionId: null,
+          },
+          {
+            id: `groc_${idx}`,
+            accountId: "chk",
+            date: `${mk}-10`,
+            payeeId: "p_mkt",
+            categoryId: "c_food",
+            memo: "",
+            amountMilliunits: M(-400),
+            isSplit: false,
+            transferTransactionId: null,
+          },
+        ],
+      ),
+      // Target month Nov 2026: Income $4000, Rent $1000 (normal), Food $700 (+75% anomaly vs $400 avg!)
+      {
+        id: "inc_nov",
+        accountId: "chk",
+        date: "2026-11-01",
+        payeeId: "p_emp",
+        categoryId: "c_rta",
+        memo: "",
+        amountMilliunits: M(4000),
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      {
+        id: "rent_nov",
+        accountId: "chk",
+        date: "2026-11-02",
+        payeeId: "p_ll",
+        categoryId: "c_rent",
+        memo: "",
+        amountMilliunits: M(-1000),
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      {
+        id: "groc_nov",
+        accountId: "chk",
+        date: "2026-11-12",
+        payeeId: "p_mkt",
+        categoryId: "c_food",
+        memo: "",
+        amountMilliunits: M(-700),
+        isSplit: false,
+        transferTransactionId: null,
+      },
+    ];
+
+    const res = computeFinancialHealth({
+      accounts,
+      categories,
+      categoryGroups: groups,
+      payees,
+      transactions: healthTxs,
+      targetMonth: "2026-11",
+      todayIso: "2026-11-30",
+      essentialCategoryIds: ["c_rent"],
+    });
+
+    // Nov savings rate: (4000 - 1700) / 4000 = 57.5%
+    expect(res.currentMonth.income).toBe(M(4000));
+    expect(res.currentMonth.spending).toBe(M(1700));
+    expect(res.currentMonth.savingsRatePct).toBe(57.5);
+    expect(res.trailing12Months.savingsRatePct).toBeGreaterThan(60);
+
+    // Essential runway: liquid cash = 6*4000 - 6*1000 - 5*400 - 700 = $15,300; essential avg (Rent) = $1,000/mo => 15.3 months
+    expect(res.essentialRunway.liquidCash).toBe(M(15300));
+    expect(res.essentialRunway.avgMonthlyEssentialSpending).toBe(M(1000));
+    expect(res.essentialRunway.runwayMonths).toBe(15.3);
+
+    // Anomalies: Food ($700 vs $400 avg = +75%) flagged; Rent ($1000 vs $1000 = 0%) NOT flagged
+    expect(res.anomalies).toHaveLength(1);
+    expect(res.anomalies[0]?.categoryId).toBe("c_food");
+    expect(res.anomalies[0]?.percentAboveAvg).toBe(75);
+    expect(res.anomalies[0]?.deltaMilliunits).toBe(M(300));
   });
 });

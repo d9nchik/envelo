@@ -12,6 +12,7 @@ export function DisplayOptionsModal({
   theme,
   progressBarsOn,
   differentiateWithoutColor,
+  showDaysOfBuffering,
   onApply,
 }: {
   open: boolean;
@@ -19,23 +20,27 @@ export function DisplayOptionsModal({
   theme: ThemeChoice;
   progressBarsOn: boolean;
   differentiateWithoutColor: boolean;
+  showDaysOfBuffering: boolean;
   onApply: (next: {
     theme: ThemeChoice;
     progressBarsOn: boolean;
     differentiateWithoutColor: boolean;
+    showDaysOfBuffering: boolean;
   }) => void;
 }) {
   const [draftTheme, setDraftTheme] = useState<ThemeChoice>(theme);
   const [draftBars, setDraftBars] = useState(progressBarsOn);
   const [draftA11y, setDraftA11y] = useState(differentiateWithoutColor);
+  const [draftBuffering, setDraftBuffering] = useState(showDaysOfBuffering);
 
   useEffect(() => {
     if (open) {
       setDraftTheme(theme);
       setDraftBars(progressBarsOn);
       setDraftA11y(differentiateWithoutColor);
+      setDraftBuffering(showDaysOfBuffering);
     }
-  }, [open, theme, progressBarsOn, differentiateWithoutColor]);
+  }, [open, theme, progressBarsOn, differentiateWithoutColor, showDaysOfBuffering]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,6 +48,7 @@ export function DisplayOptionsModal({
       theme: draftTheme,
       progressBarsOn: draftBars,
       differentiateWithoutColor: draftA11y,
+      showDaysOfBuffering: draftBuffering,
     });
     onOpenChange(false);
   };
@@ -165,6 +171,30 @@ export function DisplayOptionsModal({
                   </div>
                 </label>
               </div>
+            </div>
+
+            {/* Days of Buffering Header Chip (FR-119) */}
+            <div>
+              <span className="mb-2 block text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Plan Header Metrics
+              </span>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-3 text-xs hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={draftBuffering}
+                  onChange={(e) => setDraftBuffering(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                />
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    Show Days of Buffering Chip
+                  </div>
+                  <div className="text-slate-500">
+                    Displays your liquid cash runway in days (6-month average
+                    daily outflow) right inside the Plan header.
+                  </div>
+                </div>
+              </label>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

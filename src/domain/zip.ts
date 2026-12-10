@@ -1,6 +1,9 @@
+import { inflateRawSync } from "node:zlib";
+
 /**
- * Lightweight pure-TypeScript ZIP archive builder (STORE method, CRC32)
- * for FR-006 (`Export Plan` CSV bundle) with zero external dependencies.
+ * Lightweight pure-TypeScript ZIP archive builder & extractor (STORE + DEFLATE, CRC32)
+ * for FR-006 (`Export Plan` CSV bundle) and FR-116 (`YNAB Export Plan` ZIP import)
+ * with zero external dependencies.
  */
 
 const CRC32_TABLE = new Uint32Array(256);
@@ -104,4 +107,139 @@ export function buildZipArchive(entries: ZipEntry[]): Uint8Array {
     pos += p.length;
   }
   return out;
+}
+
+export interface ExtractedZipEntry {
+  name: string;
+  bytes: Uint8Array;
+}
+
+/**
+ * Extracts entries from a standard ZIP archive (supporting STORE = 0 and DEFLATE = 8).
+ * Reads the Central Directory so archives written with streaming data descriptors
+ * (such as YNAB's Export Plan ZIPs) parse reliably.
+ */
+export function extractZipArchive(
+  bytes: Uint8Array,
+  options?: {
+    maxEntryBytes?: number;
+    maxTotalBytes?: number;
+    maxEntries?: number;
+  },
+): ExtractedZipEntry[] {
+  const maxEntryBytes = options?.maxEntryBytes ?? 32 * 1024 * 1024; // 32 MB per entry
+  const maxTotalBytes = options?.maxTotalBytes ?? 64 * 1024 * 1024; // 64 MB total
+  const maxEntries = options?.maxEntries ?? 256;
+
+  if (bytes.length < 22) {
+    throw new Error("Invalid ZIP archive: file too small");
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  // Locate End of Central Directory (EOCD) signature 0x06054b50 from end (max comment 65535)
+  const minEocdOffset = Math.max(0, bytes.length - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= minEocdOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error("Invalid ZIP archive: end of central directory not found");
+  }
+
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  const centralDirSize = view.getUint32(eocdOffset + 12, true);
+  const centralDirOffset = view.getUint32(eocdOffset + 16, true);
+
+  if (entryCount > maxEntries) {
+    throw new Error(`ZIP archive contains too many entries (${entryCount})`);
+  }
+  if (centralDirOffset + centralDirSize > bytes.length) {
+    throw new Error("Invalid ZIP archive: central directory out of bounds");
+  }
+
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const entries: ExtractedZipEntry[] = [];
+  let totalExtracted = 0;
+  let cdPos = centralDirOffset;
+
+  for (let i = 0; i < entryCount; i++) {
+    if (cdPos + 46 > bytes.length || view.getUint32(cdPos, true) !== 0x02014b50) {
+      throw new Error("Invalid ZIP archive: corrupted central directory header");
+    }
+
+    const compressionMethod = view.getUint16(cdPos + 10, true);
+    const expectedCrc = view.getUint32(cdPos + 16, true);
+    const compressedSize = view.getUint32(cdPos + 20, true);
+    const uncompressedSize = view.getUint32(cdPos + 24, true);
+    const fileNameLen = view.getUint16(cdPos + 28, true);
+    const extraLen = view.getUint16(cdPos + 30, true);
+    const commentLen = view.getUint16(cdPos + 32, true);
+    const localHeaderOffset = view.getUint32(cdPos + 42, true);
+
+    const nameStart = cdPos + 46;
+    const nameEnd = nameStart + fileNameLen;
+    if (nameEnd > bytes.length) {
+      throw new Error("Invalid ZIP archive: filename out of bounds");
+    }
+    const name = decoder.decode(bytes.subarray(nameStart, nameEnd));
+    cdPos = nameEnd + extraLen + commentLen;
+
+    // Skip directories
+    if (name.endsWith("/")) continue;
+
+    if (uncompressedSize > maxEntryBytes) {
+      throw new Error(`ZIP entry "${name}" exceeds maximum allowed size`);
+    }
+
+    if (
+      localHeaderOffset + 30 > bytes.length ||
+      view.getUint32(localHeaderOffset, true) !== 0x04034b50
+    ) {
+      throw new Error(`Invalid ZIP archive: bad local header for "${name}"`);
+    }
+
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > bytes.length) {
+      throw new Error(`Invalid ZIP archive: entry "${name}" data truncated`);
+    }
+
+    const compressedSlice = bytes.subarray(dataStart, dataEnd);
+    let data: Uint8Array;
+    if (compressionMethod === 0) {
+      data = compressedSlice.slice();
+    } else if (compressionMethod === 8) {
+      const inflated = inflateRawSync(compressedSlice, {
+        maxOutputLength: maxEntryBytes,
+      });
+      data = new Uint8Array(
+        inflated.buffer,
+        inflated.byteOffset,
+        inflated.byteLength,
+      );
+    } else {
+      throw new Error(
+        `Unsupported ZIP compression method (${compressionMethod}) for "${name}"`,
+      );
+    }
+
+    totalExtracted += data.length;
+    if (totalExtracted > maxTotalBytes) {
+      throw new Error("ZIP archive exceeds maximum total extracted size");
+    }
+
+    if (expectedCrc !== 0 && crc32(data) !== expectedCrc) {
+      throw new Error(`ZIP CRC32 mismatch for "${name}"`);
+    }
+
+    entries.push({ name, bytes: data });
+  }
+
+  return entries;
 }

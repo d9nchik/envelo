@@ -124,12 +124,21 @@ export interface UncategorizedMonthSummary {
   creditOverspent: bigint; // <= 0n
 }
 
+export interface StealingFromFutureAlert {
+  stealingAmount: bigint;      // > 0n magnitude of worst negative future RTA
+  firstNegativeMonth: string;  // earliest future YYYY-MM with RTA < 0
+  worstNegativeMonth: string;  // future YYYY-MM with lowest RTA
+  worstNegativeRta: bigint;    // < 0n
+  affectedMonthCount: number;
+}
+
 export interface BudgetEngineOutput {
   viewedMonth: string;
   readyToAssign: bigint;
   rtaBreakdown: ReadyToAssignBreakdown;
   monthSummary: BudgetMonthSummary;
   uncategorized: UncategorizedMonthSummary;
+  stealingFromFuture: StealingFromFutureAlert | null;
   categoriesById: Record<string, CategoryMonthComputed>;
   carryoverByCategoryAndMonth: Record<string, Record<string, bigint>>;
   futureAssignedByMonth: Array<{ monthKey: string; assigned: bigint }>;
@@ -309,6 +318,7 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
 
   // Snapshots needed for viewedMonth and future-month assignment totals
   const totalAssignedPerMonth = new Map<string, bigint>();
+  const poolBeforeFutureByMonth = new Map<string, bigint>();
   let viewedCategories: Record<string, CategoryMonthComputed> = {};
   let viewedPoolBeforeFuture = 0n;
   let viewedLeftOverFromPrev = 0n;
@@ -629,6 +639,7 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
     const leftOverFromPrev = prevPoolBeforeFuture;
     const poolBeforeFuture =
       leftOverFromPrev + inflowsRTA + prevCashOverspending - totalAssigned;
+    poolBeforeFutureByMonth.set(monthKey, poolBeforeFuture);
 
     if (monthKey === input.viewedMonth) {
       viewedCategories = monthComputed;
@@ -668,6 +679,59 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
 
   const readyToAssign = viewedPoolBeforeFuture - assignedInFuture;
 
+  // Detect Stealing from the Future (FR-117):
+  // When future months have assignments and any future month's RTA drops below 0
+  // while viewedMonth RTA looks >= 0 (or is less negative than the future deficit).
+  let stealingFromFuture: StealingFromFutureAlert | null = null;
+  if (assignedInFuture > 0n) {
+    let firstNegativeMonth: string | null = null;
+    let worstNegativeMonth: string | null = null;
+    let worstNegativeRta = 0n;
+    let affectedMonthCount = 0;
+
+    // Precompute suffix sums of positive future assignments
+    let suffixPositiveAssigned = 0n;
+    const futureAfterByMonth = new Map<string, bigint>();
+    for (let i = months.length - 1; i >= 0; i--) {
+      const mk = months[i]!;
+      futureAfterByMonth.set(mk, suffixPositiveAssigned);
+      const assigned = totalAssignedPerMonth.get(mk) ?? 0n;
+      if (assigned > 0n) {
+        suffixPositiveAssigned += assigned;
+      }
+    }
+
+    for (const mk of months) {
+      if (compareMonthKeys(mk, input.viewedMonth) <= 0) continue;
+      const pbf = poolBeforeFutureByMonth.get(mk) ?? 0n;
+      const futureAfter = futureAfterByMonth.get(mk) ?? 0n;
+      const rtaK = pbf - futureAfter;
+      if (rtaK < 0n) {
+        affectedMonthCount += 1;
+        if (!firstNegativeMonth) firstNegativeMonth = mk;
+        if (!worstNegativeMonth || rtaK < worstNegativeRta) {
+          worstNegativeMonth = mk;
+          worstNegativeRta = rtaK;
+        }
+      }
+    }
+
+    if (
+      firstNegativeMonth &&
+      worstNegativeMonth &&
+      worstNegativeRta < 0n &&
+      (readyToAssign >= 0n || worstNegativeRta < readyToAssign)
+    ) {
+      stealingFromFuture = {
+        stealingAmount: -worstNegativeRta,
+        firstNegativeMonth,
+        worstNegativeMonth,
+        worstNegativeRta,
+        affectedMonthCount,
+      };
+    }
+  }
+
   // Month Summary totals across all budget categories (docs/01 FR-035)
   let leftOverFromLastMonth = 0n;
   let assignedInMonth = 0n;
@@ -698,6 +762,7 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
       availableInMonth,
     },
     uncategorized: viewedUncategorized,
+    stealingFromFuture,
     categoriesById: viewedCategories,
     carryoverByCategoryAndMonth,
     futureAssignedByMonth,

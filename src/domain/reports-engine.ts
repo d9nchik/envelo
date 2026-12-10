@@ -991,9 +991,557 @@ export function computeAgeOfMoney(params: {
   });
 
   const currentAgeDays = calcAverageForSlice(outflowAges);
-  void isOnBudgetAccount;
 
   return { currentAgeDays, points };
+}
+
+function shiftIsoDays(iso: string, deltaDays: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+}
+
+function lastDayOfMonth(monthKey: string): string {
+  const { year, month } = parseMonthKey(monthKey);
+  const d = new Date(Date.UTC(year, month, 0));
+  return d.toISOString().slice(0, 10);
+}
+
+export type BufferingLookback = "3M" | "6M" | "12M" | "all";
+
+export interface DaysOfBufferingPoint {
+  monthKey: string;
+  daysOfBuffering: number | null;
+}
+
+export interface DaysOfBufferingResult {
+  daysOfBuffering: number | null;
+  totalBudgetCash: bigint;
+  averageDailyOutflow: bigint;
+  totalOutflowInWindow: bigint;
+  lookback: BufferingLookback;
+  effectiveDays: number;
+  startDate: string;
+  endDate: string;
+  points: DaysOfBufferingPoint[];
+}
+
+/**
+ * Days of Buffering Metric (FR-119):
+ * Total Budget Cash Balance ÷ Historical Average Daily Outflow over a configurable
+ * lookback window (`3M`, `6M`, `12M`, `all`), immune to Age of Money's lump-sum distortion.
+ */
+export function computeDaysOfBuffering(params: {
+  accounts: ReportAccount[];
+  transactions: ReportTransaction[];
+  lookback: BufferingLookback;
+  todayIso: string;
+  accountIds?: string[];
+  rangeMonths?: 6 | 12 | 24;
+}): DaysOfBufferingResult {
+  const { accounts, transactions, lookback, todayIso, accountIds } = params;
+  const rangeMonths = params.rangeMonths ?? 12;
+  const accountSet = accountIds ? new Set(accountIds) : null;
+  const accById = new Map(accounts.map((a) => [a.id, a]));
+  const txById = new Map(transactions.map((t) => [t.id, t]));
+
+  const isIncludedCashAccount = (accountId: string) => {
+    const acc = accById.get(accountId);
+    if (!acc || acc.accountGroup !== "cash") return false;
+    if (accountSet && !accountSet.has(accountId)) return false;
+    return true;
+  };
+
+  const isIncludedOnBudgetAccount = (accountId: string) => {
+    const acc = accById.get(accountId);
+    if (!acc || !isOnBudgetAccount(acc.accountGroup)) return false;
+    if (accountSet && !accountSet.has(accountId)) return false;
+    return true;
+  };
+
+  const isInternalOnBudgetTransfer = (
+    tx: ReportTransaction,
+    peerId: string | null,
+  ): boolean => {
+    if (!peerId) return false;
+    const peer = txById.get(peerId);
+    if (!peer) return false;
+    const acc = accById.get(tx.accountId);
+    const peerAcc = accById.get(peer.accountId);
+    if (!acc || !peerAcc) return false;
+    return (
+      isOnBudgetAccount(acc.accountGroup) &&
+      isOnBudgetAccount(peerAcc.accountGroup)
+    );
+  };
+
+  // Pre-extract cash balance deltas and on-budget spending outflows (net of refunds)
+  const cashEvents: Array<{ date: string; amount: bigint }> = [];
+  const outflowEvents: Array<{ date: string; outflow: bigint }> = [];
+  let earliestOnBudgetDate: string | null = null;
+
+  for (const tx of transactions) {
+    if (isIncludedCashAccount(tx.accountId)) {
+      cashEvents.push({ date: tx.date, amount: tx.amountMilliunits });
+    }
+    if (!isIncludedOnBudgetAccount(tx.accountId)) continue;
+    if (!earliestOnBudgetDate || tx.date < earliestOnBudgetDate) {
+      earliestOnBudgetDate = tx.date;
+    }
+
+    if (tx.isSplit && tx.subTransactions && tx.subTransactions.length > 0) {
+      for (const sub of tx.subTransactions) {
+        if (isInternalOnBudgetTransfer(tx, sub.transferTransactionId)) continue;
+        if (sub.amountMilliunits < 0n) {
+          outflowEvents.push({
+            date: tx.date,
+            outflow: absBigInt(sub.amountMilliunits),
+          });
+        }
+      }
+    } else {
+      if (isInternalOnBudgetTransfer(tx, tx.transferTransactionId)) continue;
+      if (tx.amountMilliunits < 0n) {
+        outflowEvents.push({
+          date: tx.date,
+          outflow: absBigInt(tx.amountMilliunits),
+        });
+      }
+    }
+  }
+
+  const computeAtDate = (asOfIso: string) => {
+    let cashBalance = 0n;
+    for (const ev of cashEvents) {
+      if (ev.date <= asOfIso) cashBalance += ev.amount;
+    }
+
+    const windowLengthDays =
+      lookback === "3M"
+        ? 90
+        : lookback === "6M"
+          ? 180
+          : lookback === "12M"
+            ? 365
+            : null;
+
+    let windowStart: string;
+    if (windowLengthDays !== null) {
+      const candidate = shiftIsoDays(asOfIso, -(windowLengthDays - 1));
+      windowStart =
+        earliestOnBudgetDate && earliestOnBudgetDate > candidate
+          ? earliestOnBudgetDate
+          : candidate;
+    } else {
+      windowStart = earliestOnBudgetDate ?? asOfIso;
+    }
+    if (windowStart > asOfIso) windowStart = asOfIso;
+
+    let totalOutflow = 0n;
+    for (const ev of outflowEvents) {
+      if (ev.date >= windowStart && ev.date <= asOfIso) {
+        totalOutflow += ev.outflow;
+      }
+    }
+
+    const effectiveDays = Math.max(1, daysBetweenInclusive(windowStart, asOfIso));
+    const avgDaily = totalOutflow / BigInt(effectiveDays);
+    const positiveCash = maxBigInt(0n, cashBalance);
+    const daysOfBuffering =
+      totalOutflow > 0n
+        ? Math.round(
+            (Number(positiveCash) / (Number(totalOutflow) / effectiveDays)),
+          )
+        : null;
+
+    return {
+      cashBalance,
+      totalOutflow,
+      effectiveDays,
+      avgDaily,
+      daysOfBuffering,
+      startDate: windowStart,
+      endDate: asOfIso,
+    };
+  };
+
+  const current = computeAtDate(todayIso);
+  const endMonth = dateToMonthKey(todayIso);
+  const startMonth = addMonths(endMonth, -(rangeMonths - 1));
+  const months = getMonthSequence(startMonth, endMonth);
+
+  const points: DaysOfBufferingPoint[] = months.map((mk) => {
+    const asOf = mk === endMonth ? todayIso : lastDayOfMonth(mk);
+    const snap = computeAtDate(asOf);
+    return { monthKey: mk, daysOfBuffering: snap.daysOfBuffering };
+  });
+
+  return {
+    daysOfBuffering: current.daysOfBuffering,
+    totalBudgetCash: current.cashBalance,
+    averageDailyOutflow: current.avgDaily,
+    totalOutflowInWindow: current.totalOutflow,
+    lookback,
+    effectiveDays: current.effectiveDays,
+    startDate: current.startDate,
+    endDate: current.endDate,
+    points,
+  };
+}
+
+export interface MonthlySavingsPoint {
+  monthKey: string;
+  income: bigint;
+  spending: bigint;
+  netSavings: bigint;
+  savingsRatePct: number | null;
+}
+
+export interface SpendingAnomalyRow {
+  categoryId: string;
+  categoryName: string;
+  groupId: string;
+  groupName: string;
+  currentMonthSpending: bigint;
+  sixMonthAverage: bigint;
+  deltaMilliunits: bigint;
+  percentAboveAvg: number;
+  transactionCount: number;
+}
+
+export interface FinancialHealthResult {
+  targetMonth: string;
+  currentMonth: {
+    income: bigint;
+    spending: bigint;
+    netSavings: bigint;
+    savingsRatePct: number | null;
+  };
+  trailing12Months: {
+    income: bigint;
+    spending: bigint;
+    netSavings: bigint;
+    savingsRatePct: number | null;
+  };
+  monthlySavingsSeries: MonthlySavingsPoint[];
+  essentialRunway: {
+    runwayMonths: number | null;
+    liquidCash: bigint;
+    emergencyAccountCash: bigint;
+    avgMonthlyEssentialSpending: bigint;
+    essentialCategoryIds: string[];
+    lookbackMonths: number;
+  };
+  anomalies: SpendingAnomalyRow[];
+}
+
+const ESSENTIAL_GROUP_RE =
+  /\b(bill|bills|need|needs|fixed|housing|rent|mortgage|utilit|immediate|essential|obligat|debt|insurance|grocer|health)\b/i;
+
+/**
+ * Financial Health Analytics (FR-125):
+ * 1. Monthly & Trailing-12-Month Savings Rate %
+ * 2. Essential Runway (months of essential spending covered by liquid cash + emergency funds)
+ * 3. Month-over-Month Category Spending Anomalies (>25% above trailing 6-month average)
+ */
+export function computeFinancialHealth(params: {
+  accounts: ReportAccount[];
+  categories: ReportCategory[];
+  categoryGroups: ReportCategoryGroup[];
+  payees: ReportPayee[];
+  transactions: ReportTransaction[];
+  targetMonth: string; // YYYY-MM
+  todayIso: string;
+  essentialCategoryIds?: string[];
+  emergencyAccountIds?: string[];
+  accountIds?: string[];
+}): FinancialHealthResult {
+  const {
+    accounts,
+    categories,
+    categoryGroups,
+    payees,
+    transactions,
+    targetMonth,
+    todayIso,
+    emergencyAccountIds,
+    accountIds,
+  } = params;
+
+  const start12Month = addMonths(targetMonth, -11);
+  const ive = computeIncomeVsExpense({
+    transactions,
+    categories,
+    categoryGroups,
+    payees,
+    startMonth: start12Month,
+    endMonth: targetMonth,
+    accountIds,
+  });
+
+  const calcSavingsRate = (income: bigint, spending: bigint): number | null => {
+    if (income <= 0n) return null;
+    return Number(((Number(income - spending) / Number(income)) * 100).toFixed(1));
+  };
+
+  const monthlySavingsSeries: MonthlySavingsPoint[] = ive.months.map((mk) => {
+    const income = maxBigInt(0n, ive.totalIncome.byMonth[mk] ?? 0n);
+    const rawExpense = ive.totalExpense.byMonth[mk] ?? 0n;
+    const spending = rawExpense < 0n ? absBigInt(rawExpense) : 0n;
+    const netSavings = income - spending;
+    return {
+      monthKey: mk,
+      income,
+      spending,
+      netSavings,
+      savingsRatePct: calcSavingsRate(income, spending),
+    };
+  });
+
+  const curPoint = monthlySavingsSeries[monthlySavingsSeries.length - 1] ?? {
+    monthKey: targetMonth,
+    income: 0n,
+    spending: 0n,
+    netSavings: 0n,
+    savingsRatePct: null,
+  };
+
+  let t12Income = 0n;
+  let t12Spending = 0n;
+  for (const pt of monthlySavingsSeries) {
+    t12Income += pt.income;
+    t12Spending += pt.spending;
+  }
+  const t12Net = t12Income - t12Spending;
+
+  // Determine default essential categories if not explicitly provided
+  const groupById = new Map(categoryGroups.map((g) => [g.id, g]));
+  const catById = new Map(categories.map((c) => [c.id, c]));
+  const expenseCategories = categories.filter(
+    (c) => !c.isCreditCardPayment && c.systemType !== "rta_inflow",
+  );
+
+  let resolvedEssentialIds: string[];
+  if (params.essentialCategoryIds && params.essentialCategoryIds.length > 0) {
+    const validIds = new Set(expenseCategories.map((c) => c.id));
+    resolvedEssentialIds = params.essentialCategoryIds.filter((id) =>
+      validIds.has(id),
+    );
+  } else {
+    const heuristic = expenseCategories.filter((c) => {
+      const grp = groupById.get(c.groupId);
+      return (
+        (grp && !grp.isSystem && ESSENTIAL_GROUP_RE.test(grp.name)) ||
+        ESSENTIAL_GROUP_RE.test(c.name)
+      );
+    });
+    resolvedEssentialIds = (
+      heuristic.length > 0 ? heuristic : expenseCategories
+    ).map((c) => c.id);
+  }
+  const essentialSet = new Set(resolvedEssentialIds);
+
+  // Liquid cash = open on-budget cash accounts + any explicitly selected emergency tracking accounts
+  const emergencyAccSet = new Set(emergencyAccountIds ?? []);
+  const accountSet = accountIds ? new Set(accountIds) : null;
+  const accById = new Map(accounts.map((a) => [a.id, a]));
+
+  let onBudgetCash = 0n;
+  let emergencyAccountCash = 0n;
+  for (const tx of transactions) {
+    if (tx.date > todayIso) continue;
+    const acc = accById.get(tx.accountId);
+    if (!acc || acc.closed) continue;
+    if (acc.accountGroup === "cash" && (!accountSet || accountSet.has(acc.id))) {
+      onBudgetCash += tx.amountMilliunits;
+    } else if (
+      acc.accountGroup === "tracking" &&
+      emergencyAccSet.has(acc.id)
+    ) {
+      emergencyAccountCash += tx.amountMilliunits;
+    }
+  }
+  const liquidCash = maxBigInt(0n, onBudgetCash) + maxBigInt(0n, emergencyAccountCash);
+
+  // Trailing 6 completed months prior to targetMonth (or including targetMonth if prior 6 are empty)
+  const prior6Months = getMonthSequence(
+    addMonths(targetMonth, -6),
+    addMonths(targetMonth, -1),
+  );
+  const prior6Set = new Set(prior6Months);
+
+  // Build per-category monthly spending & target-month transaction counts
+  const catMonthNet = new Map<string, Map<string, bigint>>();
+  const targetMonthTxCount = new Map<string, number>();
+
+  const recordLeaf = (
+    monthKey: string,
+    categoryId: string | null,
+    amount: bigint,
+    isTransfer: boolean,
+  ) => {
+    if (isTransfer && !categoryId) return;
+    if (!categoryId) return;
+    const cat = catById.get(categoryId);
+    if (!cat || cat.isCreditCardPayment || cat.systemType === "rta_inflow") {
+      return;
+    }
+    let mMap = catMonthNet.get(categoryId);
+    if (!mMap) {
+      mMap = new Map();
+      catMonthNet.set(categoryId, mMap);
+    }
+    mMap.set(monthKey, (mMap.get(monthKey) ?? 0n) + amount);
+    if (monthKey === targetMonth && amount < 0n) {
+      targetMonthTxCount.set(
+        categoryId,
+        (targetMonthTxCount.get(categoryId) ?? 0) + 1,
+      );
+    }
+  };
+
+  for (const tx of transactions) {
+    if (accountSet && !accountSet.has(tx.accountId)) continue;
+    const mk = dateToMonthKey(tx.date);
+    if (mk !== targetMonth && !prior6Set.has(mk)) continue;
+    if (tx.isSplit && tx.subTransactions && tx.subTransactions.length > 0) {
+      for (const sub of tx.subTransactions) {
+        recordLeaf(
+          mk,
+          sub.categoryId,
+          sub.amountMilliunits,
+          Boolean(sub.transferTransactionId),
+        );
+      }
+    } else {
+      recordLeaf(
+        mk,
+        tx.categoryId,
+        tx.amountMilliunits,
+        Boolean(tx.transferTransactionId),
+      );
+    }
+  }
+
+  // Average monthly essential spending across active months in the trailing 6M window (or targetMonth fallback)
+  let totalEssentialPrior6 = 0n;
+  const activePriorMonths = new Set<string>();
+  for (const [catId, mMap] of catMonthNet.entries()) {
+    for (const mk of prior6Months) {
+      const net = mMap.get(mk) ?? 0n;
+      if (net < 0n) {
+        activePriorMonths.add(mk);
+        if (essentialSet.has(catId)) {
+          totalEssentialPrior6 += absBigInt(net);
+        }
+      }
+    }
+  }
+
+  let lookbackMonths = activePriorMonths.size;
+  let avgMonthlyEssentialSpending = 0n;
+  if (lookbackMonths > 0 && totalEssentialPrior6 > 0n) {
+    avgMonthlyEssentialSpending =
+      totalEssentialPrior6 / BigInt(lookbackMonths);
+  } else {
+    // Fallback to targetMonth essential spending if plan has no prior completed months yet
+    let curEssential = 0n;
+    for (const catId of essentialSet) {
+      const net = catMonthNet.get(catId)?.get(targetMonth) ?? 0n;
+      if (net < 0n) curEssential += absBigInt(net);
+    }
+    if (curEssential > 0n) {
+      lookbackMonths = 1;
+      avgMonthlyEssentialSpending = curEssential;
+    }
+  }
+
+  const runwayMonths =
+    avgMonthlyEssentialSpending > 0n
+      ? Number(
+          (
+            Number(liquidCash) / Number(avgMonthlyEssentialSpending)
+          ).toFixed(1),
+        )
+      : null;
+
+  // Spending Anomalies: categories spending > 25% above their trailing 6-month average
+  const ANOMALY_MIN_DELTA = 10_000n; // >= 10 currency units above avg to avoid micro-noise
+  const anomalies: SpendingAnomalyRow[] = [];
+  const priorMonthDenominator = BigInt(Math.max(1, activePriorMonths.size));
+
+  if (activePriorMonths.size > 0) {
+    for (const [catId, mMap] of catMonthNet.entries()) {
+      const curNet = mMap.get(targetMonth) ?? 0n;
+      const curSpent = curNet < 0n ? absBigInt(curNet) : 0n;
+      if (curSpent <= 0n) continue;
+
+      let prior6Sum = 0n;
+      for (const mk of prior6Months) {
+        const net = mMap.get(mk) ?? 0n;
+        if (net < 0n) prior6Sum += absBigInt(net);
+      }
+      if (prior6Sum <= 0n) continue;
+
+      const sixMonthAvg = prior6Sum / priorMonthDenominator;
+      if (sixMonthAvg <= 0n) continue;
+
+      const delta = curSpent - sixMonthAvg;
+      if (delta < ANOMALY_MIN_DELTA) continue;
+
+      const pctAbove = (Number(delta) / Number(sixMonthAvg)) * 100;
+      if (pctAbove > 25) {
+        const cat = catById.get(catId);
+        const grp = cat ? groupById.get(cat.groupId) : undefined;
+        anomalies.push({
+          categoryId: catId,
+          categoryName: cat?.name ?? "Unknown",
+          groupId: cat?.groupId ?? "",
+          groupName: grp?.name ?? "Other",
+          currentMonthSpending: curSpent,
+          sixMonthAverage: sixMonthAvg,
+          deltaMilliunits: delta,
+          percentAboveAvg: Number(pctAbove.toFixed(1)),
+          transactionCount: targetMonthTxCount.get(catId) ?? 0,
+        });
+      }
+    }
+  }
+
+  anomalies.sort((a, b) =>
+    b.deltaMilliunits > a.deltaMilliunits
+      ? 1
+      : b.deltaMilliunits < a.deltaMilliunits
+        ? -1
+        : b.percentAboveAvg - a.percentAboveAvg,
+  );
+
+  return {
+    targetMonth,
+    currentMonth: {
+      income: curPoint.income,
+      spending: curPoint.spending,
+      netSavings: curPoint.netSavings,
+      savingsRatePct: curPoint.savingsRatePct,
+    },
+    trailing12Months: {
+      income: t12Income,
+      spending: t12Spending,
+      netSavings: t12Net,
+      savingsRatePct: calcSavingsRate(t12Income, t12Spending),
+    },
+    monthlySavingsSeries,
+    essentialRunway: {
+      runwayMonths,
+      liquidCash,
+      emergencyAccountCash,
+      avgMonthlyEssentialSpending,
+      essentialCategoryIds: resolvedEssentialIds,
+      lookbackMonths,
+    },
+    anomalies,
+  };
 }
 
 /**

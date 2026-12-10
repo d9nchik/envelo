@@ -3,7 +3,16 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Plus, Trash2, Wallet, LogOut, ArrowRight, UserCog, FlaskConical } from "lucide-react";
+import {
+  Plus,
+  Trash2,
+  Wallet,
+  LogOut,
+  ArrowRight,
+  UserCog,
+  FlaskConical,
+  Upload,
+} from "lucide-react";
 import type { PlanDTO } from "@/lib/types";
 import type { AuthUser } from "@/lib/auth/session";
 import { CURRENCIES } from "@/domain/currencies";
@@ -19,6 +28,7 @@ import {
 } from "@/domain/formatting";
 import { apiFetch, ApiError } from "@/lib/client-api";
 import { useConfirm } from "@/components/ui/UiFeedbackProvider";
+import { ImportRestoreModal } from "./ImportRestoreModal";
 
 export function PlansDirectoryClient({
   user,
@@ -41,6 +51,7 @@ export function PlansDirectoryClient({
   const [creating, setCreating] = useState(false);
   const [creatingSample, setCreatingSample] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const curMonth = currentMonthKey();
 
@@ -134,6 +145,14 @@ export function PlansDirectoryClient({
           </div>
 
           <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Upload className="h-4 w-4 text-teal-600" />
+              <span className="hidden sm:inline">Import / Restore</span>
+            </button>
             <button
               type="button"
               onClick={handleCreateSample}
@@ -368,6 +387,14 @@ export function PlansDirectoryClient({
           )}
         </section>
       </main>
+
+      <ImportRestoreModal
+        open={importModalOpen}
+        onOpenChange={setImportModalOpen}
+        onCreated={(created) => {
+          setPlans((prev) => [created, ...prev]);
+        }}
+      />
     </div>
   );
 }
