@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  FlaskConical,
   Keyboard,
   Landmark,
   LayoutGrid,
@@ -61,6 +62,7 @@ export function AppSidebar({
   const router = useRouter();
 
   const [collapsed, setCollapsed] = useState(false);
+  const [creatingSample, setCreatingSample] = useState(false);
   const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({
     STARRED: true,
     CASH: true,
@@ -125,6 +127,21 @@ export function AppSidebar({
       ? [{ key: "CLOSED", label: "CLOSED", items: closedAccounts }]
       : []),
   ];
+
+  const handleCreateSamplePlan = async () => {
+    if (creatingSample) return;
+    setCreatingSample(true);
+    try {
+      const res = await apiFetch<{ plan: { id: string } }>("/api/plans/sample", {
+        method: "POST",
+      });
+      onNavigate?.();
+      router.push(`/plans/${res.plan.id}/budget/${curMonth}`);
+      router.refresh();
+    } finally {
+      setCreatingSample(false);
+    }
+  };
 
   const handleLogout = async () => {
     await apiFetch("/api/auth/logout", { method: "POST" });
@@ -244,6 +261,18 @@ export function AppSidebar({
                 </DropdownMenu.Item>
               ))}
               <DropdownMenu.Separator className="my-1.5 h-px bg-slate-200" />
+              <DropdownMenu.Item
+                disabled={creatingSample}
+                onSelect={() => {
+                  void handleCreateSamplePlan();
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-slate-700 outline-none hover:bg-slate-100 disabled:opacity-50"
+              >
+                <FlaskConical className="h-4 w-4 text-teal-600" />
+                {creatingSample
+                  ? "Creating Test Plan..."
+                  : "Create Test Plan (Demo)"}
+              </DropdownMenu.Item>
               <DropdownMenu.Item
                 onSelect={() => router.push("/plans")}
                 className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-teal-700 outline-none hover:bg-slate-100"

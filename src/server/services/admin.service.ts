@@ -5,6 +5,7 @@ import { sessions, userInvitations, userPasskeys, users } from "@/db/schema";
 import { hashPassword } from "@/lib/auth/password";
 import { HttpError } from "@/lib/http";
 import { createPlan, listUserPlans } from "@/server/services/plan.service";
+import { createSampleTestPlan } from "@/server/services/sample-plan.service";
 import { acceptPendingInvitationsForUser } from "@/server/services/member.service";
 
 function sha256(val: string): string {
@@ -169,6 +170,7 @@ export async function createUserDirectly(input: {
       dateFormat: "MM/DD/YYYY",
     });
   }
+  await createSampleTestPlan(created.id);
 
   return {
     id: created.id,
@@ -350,6 +352,7 @@ export async function redeemUserInviteToken(
     });
     plansList = [starter];
   }
+  await createSampleTestPlan(createdUser.id);
 
   return {
     user: createdUser,

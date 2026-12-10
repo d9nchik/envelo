@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Plus, Trash2, Wallet, LogOut, ArrowRight, UserCog } from "lucide-react";
+import { Plus, Trash2, Wallet, LogOut, ArrowRight, UserCog, FlaskConical } from "lucide-react";
 import type { PlanDTO } from "@/lib/types";
 import type { AuthUser } from "@/lib/auth/session";
 import { CURRENCIES } from "@/domain/currencies";
@@ -37,6 +37,7 @@ export function PlansDirectoryClient({
   const [dateFormat, setDateFormat] = useState<DateFormatId>("MM/DD/YYYY");
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [creatingSample, setCreatingSample] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const curMonth = currentMonthKey();
@@ -62,6 +63,24 @@ export function PlansDirectoryClient({
       setError(err instanceof ApiError ? err.message : "Could not create plan");
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleCreateSample = async () => {
+    setError(null);
+    setCreatingSample(true);
+    try {
+      const res = await apiFetch<{ plan: PlanDTO }>("/api/plans/sample", {
+        method: "POST",
+      });
+      router.push(`/plans/${res.plan.id}/budget/${curMonth}`);
+      router.refresh();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Could not create test plan",
+      );
+    } finally {
+      setCreatingSample(false);
     }
   };
 
@@ -112,6 +131,17 @@ export function PlansDirectoryClient({
           </div>
 
           <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleCreateSample}
+              disabled={creatingSample}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60"
+            >
+              <FlaskConical className="h-4 w-4 text-teal-600" />
+              <span className="hidden sm:inline">
+                {creatingSample ? "Creating..." : "Create Test Plan"}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setShowNew((v) => !v)}

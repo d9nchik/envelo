@@ -7,6 +7,7 @@ import { getRegistrationStatus } from "@/lib/auth/registration";
 import { createSession } from "@/lib/auth/session";
 import { assertSameOrigin, handleRouteError, HttpError, jsonOk } from "@/lib/http";
 import { createPlan } from "@/server/services/plan.service";
+import { createSampleTestPlan } from "@/server/services/sample-plan.service";
 import { acceptPendingInvitationsForUser } from "@/server/services/member.service";
 
 const signupSchema = z.object({
@@ -93,6 +94,8 @@ export async function POST(request: Request) {
       numberFormat: "comma_dot",
       dateFormat: "MM/DD/YYYY",
     });
+
+    await createSampleTestPlan(user.id);
 
     return jsonOk({ user, defaultPlanId: starterPlan.id }, 201);
   } catch (err) {
