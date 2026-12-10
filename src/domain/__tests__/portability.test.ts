@@ -300,4 +300,38 @@ describe("Portability: ZIP Extractor, JSON Backup (FR-126) & YNAB ZIP Parser (FR
     expect(transferTxs).toHaveLength(2);
     expect(transferTxs[0]?.pairedTransferTempId).toBe(transferTxs[1]?.tempId);
   });
+
+  it("FR-116: parses YNAB Export Plan ZIP archives containing tab-separated .tsv files (European/UAH comma-decimal format)", () => {
+    const planTsv = [
+      "Month\tCategory Group/Category\tCategory Group\tCategory\tAssigned\tActivity\tAvailable",
+      "Nov 2026\tBills: Rent\tBills\tRent\t25 000,00 ₴\t-25 000,00 ₴\t0,00 ₴",
+      "Nov 2026\tNeeds: Groceries\tNeeds\tGroceries\t8 500,50 ₴\t-3 200,25 ₴\t5 300,25 ₴",
+    ].join("\r\n");
+
+    const registerTsv = [
+      "Account\tFlag\tDate\tPayee\tCategory Group/Category\tCategory Group\tCategory\tMemo\tOutflow\tInflow\tCleared",
+      "Monobank UAH\t\t01.11.2026\tEmployer\tInflow: Ready to Assign\tInflow\tReady to Assign\tSalary\t0,00 ₴\t50 000,00 ₴\tReconciled",
+      "Monobank UAH\tGreen\t05.11.2026\tSilpo\tNeeds: Groceries\tNeeds\tGroceries\tWeekly shop\t3 200,25 ₴\t0,00 ₴\tCleared",
+    ].join("\r\n");
+
+    const tsvZip = buildDeflateZip([
+      { name: "My UAH Plan as of 2026-12-10 - Plan.tsv", content: "\uFEFF" + planTsv },
+      { name: "My UAH Plan as of 2026-12-10 - Register.tsv", content: "\uFEFF" + registerTsv },
+    ]);
+
+    const parsed = parseYnabExportZip(tsvZip);
+    const preview = toYnabImportPreviewDTO(parsed);
+
+    expect(preview.planName).toBe("My UAH Plan");
+    expect(preview.currencyCode).toBe("UAH");
+    expect(preview.currencyPlacement).toBe("after");
+    expect(preview.numberFormat).toBe("space_comma");
+    expect(preview.dateFormat).toBe("DD.MM.YYYY");
+    expect(preview.accounts).toHaveLength(1);
+    expect(preview.accounts[0]?.netBalanceMilliunits).toBe("46799750");
+    expect(preview.assignmentCount).toBe(2);
+    expect(preview.transactionCount).toBe(2);
+    expect(parsed.transactions[1]?.date).toBe("2026-11-05");
+    expect(parsed.transactions[1]?.amountMilliunits).toBe(-3_200_250n);
+  });
 });

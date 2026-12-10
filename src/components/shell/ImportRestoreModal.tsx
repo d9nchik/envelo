@@ -281,7 +281,7 @@ export function ImportRestoreModal({
             <span className="mt-1 text-xs text-slate-500">
               {tab === "backup"
                 ? "Restores into a brand-new Plan without overwriting existing plans."
-                : "Export from YNAB via Plan Menu → Export Plan (contains *-Plan.csv & *-Register.csv)."}
+                : "Export from YNAB via Plan Menu → Export Plan (contains *-Plan.csv/.tsv & *-Register.csv/.tsv)."}
             </span>
             <input
               type="file"

@@ -235,11 +235,8 @@ export function parseYnabMoneyToMilliunits(raw: string): bigint {
   if (!s) return 0n;
 
   const isNegative =
-    s.startsWith("-") ||
-    s.includes("-$") ||
-    s.includes("-€") ||
-    s.includes("-£") ||
-    s.includes("-₴") ||
+    s.includes("-") ||
+    s.includes("\u2212") ||
     (s.startsWith("(") && s.endsWith(")"));
 
   // Strip everything except digits, commas, dots
@@ -412,9 +409,20 @@ function isSystemGroupName(groupName: string): boolean {
   );
 }
 
+function detectTableDelimiter(fileName: string, text: string): string {
+  if (fileName.toLowerCase().endsWith(".tsv")) return "\t";
+  const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
+  const tabs = (firstLine.match(/\t/g) ?? []).length;
+  const commas = (firstLine.match(/,/g) ?? []).length;
+  const semis = (firstLine.match(/;/g) ?? []).length;
+  if (tabs >= 3 && tabs >= commas) return "\t";
+  if (semis >= 3 && semis > commas) return ";";
+  return ",";
+}
+
 /**
- * Parses a standard YNAB Export Plan ZIP archive (`*-Plan.csv` / `*-Budget.csv` +
- * `*-Register.csv`) into a normalized intermediate plan ready for dry-run preview
+ * Parses a standard YNAB Export Plan ZIP archive (`*-Plan.csv|tsv` / `*-Budget.csv|tsv` +
+ * `*-Register.csv|tsv`) into a normalized intermediate plan ready for dry-run preview
  * or atomic creation in Envelo (FR-116).
  */
 export function parseYnabExportZip(
@@ -429,40 +437,70 @@ export function parseYnabExportZip(
   const decoder = new TextDecoder("utf-8");
   const warnings: string[] = [];
 
-  const csvEntries = entries.filter(
+  const tableEntries = entries.filter(
     (e) =>
       !e.name.startsWith("__MACOSX/") &&
       !e.name.split("/").pop()!.startsWith("._") &&
-      e.name.toLowerCase().endsWith(".csv"),
+      /\.(?:csv|tsv)$/i.test(e.name),
   );
 
-  const planEntry = csvEntries.find((e) =>
-    /(?:plan|budget)\.csv$/i.test(e.name),
+  let planEntry = tableEntries.find((e) =>
+    /(?:plan|budget)\.(?:csv|tsv)$/i.test(e.name),
   );
-  const registerEntry = csvEntries.find((e) =>
-    /register\.csv$/i.test(e.name),
+  let registerEntry = tableEntries.find((e) =>
+    /register\.(?:csv|tsv)$/i.test(e.name),
   );
+
+  // Header-based fallback if filenames are localized or renamed
+  if (!planEntry || !registerEntry) {
+    for (const entry of tableEntries) {
+      if (entry === planEntry || entry === registerEntry) continue;
+      const sampleText = stripBom(decoder.decode(entry.bytes.subarray(0, 4096)));
+      const delim = detectTableDelimiter(entry.name, sampleText);
+      const firstRow = (parseCsvGrid(sampleText.split(/\r?\n/, 1)[0] ?? "", delim)[0] ?? []).map(
+        normalizeHeader,
+      );
+      if (
+        !registerEntry &&
+        firstRow.includes("account") &&
+        firstRow.includes("payee") &&
+        (firstRow.includes("outflow") || firstRow.includes("inflow"))
+      ) {
+        registerEntry = entry;
+      } else if (
+        !planEntry &&
+        firstRow.includes("month") &&
+        (firstRow.includes("assigned") || firstRow.includes("budgeted"))
+      ) {
+        planEntry = entry;
+      }
+    }
+  }
 
   if (!registerEntry && !planEntry) {
     throw new Error(
-      "ZIP archive does not contain YNAB Export CSV files (*-Plan.csv / *-Register.csv)",
+      "ZIP archive does not contain YNAB Export files (*-Plan.csv/.tsv or *-Register.csv/.tsv)",
     );
   }
 
-  // Derive default plan name from filename prefix (e.g., "My Budget as of 2026-12-10 - Register.csv")
+  // Derive default plan name from filename prefix (e.g., "My Budget as of 2026-12-10 - Register.tsv")
   const refName = (planEntry ?? registerEntry)!.name.split("/").pop() ?? "YNAB Plan";
   const derivedName =
     refName
-      .replace(/\s*-\s*(?:Plan|Budget|Register)\.csv$/i, "")
+      .replace(/\s*-\s*(?:Plan|Budget|Register)\.(?:csv|tsv)$/i, "")
+      .replace(/^(?:Plan|Budget|Register)\.(?:csv|tsv)$/i, "")
       .replace(/\s+as of \d{4}-\d{2}-\d{2}.*$/i, "")
       .trim() || "Imported YNAB Plan";
 
-  const planGrid = planEntry
-    ? parseCsvGrid(stripBom(decoder.decode(planEntry.bytes)))
-    : [];
-  const registerGrid = registerEntry
-    ? parseCsvGrid(stripBom(decoder.decode(registerEntry.bytes)))
-    : [];
+  const parseEntryGrid = (entry: (typeof tableEntries)[number] | undefined) => {
+    if (!entry) return [];
+    const text = stripBom(decoder.decode(entry.bytes));
+    const delimiter = detectTableDelimiter(entry.name, text);
+    return parseCsvGrid(text, delimiter);
+  };
+
+  const planGrid = parseEntryGrid(planEntry);
+  const registerGrid = parseEntryGrid(registerEntry);
 
   // Collect money samples for currency & format detection
   const moneySamples: string[] = [];

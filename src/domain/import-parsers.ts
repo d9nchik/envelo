@@ -177,9 +177,9 @@ export function parseQif(
 }
 
 /**
- * Splits RFC-4180 CSV text into rows of string cells.
+ * Splits RFC-4180 CSV / TSV text into rows of string cells.
  */
-export function parseCsvGrid(content: string): string[][] {
+export function parseCsvGrid(content: string, delimiter = ","): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
@@ -199,9 +199,9 @@ export function parseCsvGrid(content: string): string[][] {
         cell += ch;
       }
     } else {
-      if (ch === '"') {
+      if (ch === '"' && cell.trim() === "") {
         inQuotes = true;
-      } else if (ch === ",") {
+      } else if (ch === delimiter) {
         row.push(cell.trim());
         cell = "";
       } else if (ch === "\r" || ch === "\n") {
