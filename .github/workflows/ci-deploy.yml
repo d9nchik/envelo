@@ -193,11 +193,23 @@ jobs:
         env:
           COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_WEBHOOK_URL }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
-          HTTP_STATUS=$(curl -sS -o /tmp/coolify-resp.txt -w "%{http_code}" \
-            -X GET \
-            -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
-            "${COOLIFY_WEBHOOK_URL}")
+          CURL_ARGS=(
+            -sS
+            -o /tmp/coolify-resp.txt
+            -w "%{http_code}"
+            -X GET
+            -H "Authorization: Bearer ${COOLIFY_TOKEN}"
+          )
+          if [ -n "$CF_ACCESS_CLIENT_ID" ] && [ -n "$CF_ACCESS_CLIENT_SECRET" ]; then
+            CURL_ARGS+=(
+              -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}"
+              -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}"
+            )
+          fi
+          HTTP_STATUS=$(curl "${CURL_ARGS[@]}" "${COOLIFY_WEBHOOK_URL}")
           cat /tmp/coolify-resp.txt
           echo ""
           if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then

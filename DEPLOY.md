@@ -62,6 +62,9 @@ The first time GitHub Actions pushes `ghcr.io/d9nchik/envelo`, GitHub creates th
 4. In GitHub → **Repo Settings → Secrets and variables → Actions**, add:
    - `COOLIFY_WEBHOOK_URL`: the webhook URL from step 2
    - `COOLIFY_TOKEN`: the Coolify API token from step 3
+   - *(Optional, if Coolify is behind Cloudflare Access)*:
+     - `CF_ACCESS_CLIENT_ID`: Cloudflare Access Service Token Client ID
+     - `CF_ACCESS_CLIENT_SECRET`: Cloudflare Access Service Token Client Secret
 
 ---
 
