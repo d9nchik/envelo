@@ -13,6 +13,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Fingerprint,
   Flag,
   KeyRound,
   Keyboard,
@@ -22,6 +23,7 @@ import {
   Palette,
   Plus,
   Settings,
+  Shield,
   ShieldCheck,
   Sparkles,
   Star,
@@ -58,6 +60,8 @@ export function AppSidebar({
     openSharePlan,
     openApiTokens,
     openTwoFactor,
+    openPasskeys,
+    openAdminUsers,
   } = usePlan();
   const pathname = usePathname();
   const router = useRouter();
@@ -322,6 +326,28 @@ export function AppSidebar({
                 <ShieldCheck className="h-3.5 w-3.5 text-slate-500" />
                 Two-Factor Auth (2FA)
               </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => {
+                  onNavigate?.();
+                  openPasskeys();
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none hover:bg-slate-100"
+              >
+                <Fingerprint className="h-3.5 w-3.5 text-teal-600" />
+                Passkeys (WebAuthn)
+              </DropdownMenu.Item>
+              {user.isAdmin && (
+                <DropdownMenu.Item
+                  onSelect={() => {
+                    onNavigate?.();
+                    openAdminUsers();
+                  }}
+                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-teal-700 outline-none hover:bg-teal-50"
+                >
+                  <Shield className="h-3.5 w-3.5 text-teal-600" />
+                  Manage Users (Admin)
+                </DropdownMenu.Item>
+              )}
               <DropdownMenu.Item
                 onSelect={openManagePayees}
                 className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none hover:bg-slate-100"

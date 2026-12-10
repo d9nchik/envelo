@@ -35,6 +35,7 @@ export interface AuthUser {
   id: string;
   email: string;
   displayName: string;
+  isAdmin: boolean;
 }
 
 export async function createSession(userId: string): Promise<void> {
@@ -95,6 +96,7 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
       userId: users.id,
       email: users.email,
       displayName: users.displayName,
+      isAdmin: users.isAdmin,
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
@@ -117,6 +119,7 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
     id: row.userId,
     email: row.email,
     displayName: row.displayName,
+    isAdmin: row.isAdmin,
   };
 }
 
@@ -124,6 +127,14 @@ export async function requireUser(): Promise<AuthUser> {
   const user = await getCurrentUser();
   if (!user) {
     throw new HttpError(401, "Authentication required", "UNAUTHORIZED");
+  }
+  return user;
+}
+
+export async function requireAdmin(): Promise<AuthUser> {
+  const user = await requireUser();
+  if (!user.isAdmin) {
+    throw new HttpError(403, "Administrator access required", "FORBIDDEN");
   }
   return user;
 }

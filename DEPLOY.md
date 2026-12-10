@@ -77,3 +77,6 @@ The first time GitHub Actions pushes `ghcr.io/d9nchik/envelo`, GitHub creates th
 | `PORT` | `3000` | Server port |
 | `RUN_MIGRATIONS` | `true` | Automatically applies `./drizzle` SQL migrations on container boot |
 | `COOKIE_SECURE` | auto (`x-forwarded-proto`) | Auto-detects HTTPS behind Coolify/Traefik; set `false` only for plain HTTP without proxy headers |
+| `SETUP_WINDOW_MINUTES` | `0` (until 1st user created) | Optional timeout (minutes after server boot) for initial Super Admin registration |
+| `ALLOW_PUBLIC_SIGNUP` | `false` | Public `/signup` is locked automatically once the first Super Admin registers; set `true` only to reopen public registration |
+| `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` | auto (`x-forwarded-host`) | Auto-derived from your Coolify domain for Passkeys; set explicitly only if using a custom proxy layout |

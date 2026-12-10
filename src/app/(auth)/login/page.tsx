@@ -1,9 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ShieldCheck, Wallet } from "lucide-react";
+import {
+  browserSupportsWebAuthn,
+  startAuthentication,
+  type PublicKeyCredentialRequestOptionsJSON,
+} from "@simplewebauthn/browser";
+import { Fingerprint, ShieldCheck, Wallet } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
 import { currentMonthKey } from "@/domain/formatting";
 
@@ -15,6 +20,30 @@ export default function LoginPage() {
   const [totpCode, setTotpCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [supportsPasskey, setSupportsPasskey] = useState(false);
+  const [regStatus, setRegStatus] = useState<{
+    allowed: boolean;
+    mode: "initial_setup" | "open" | "closed";
+  } | null>(null);
+
+  useEffect(() => {
+    setSupportsPasskey(browserSupportsWebAuthn());
+    apiFetch<{ allowed: boolean; mode: "initial_setup" | "open" | "closed" }>(
+      "/api/auth/registration-status",
+    )
+      .then(setRegStatus)
+      .catch(() => {});
+  }, []);
+
+  const redirectAfterLogin = (defaultPlanId?: string | null) => {
+    if (defaultPlanId) {
+      router.push(`/plans/${defaultPlanId}/budget/${currentMonthKey()}`);
+    } else {
+      router.push("/plans");
+    }
+    router.refresh();
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,16 +68,48 @@ export default function LoginPage() {
         return;
       }
 
-      if (res.defaultPlanId) {
-        router.push(`/plans/${res.defaultPlanId}/budget/${currentMonthKey()}`);
-      } else {
-        router.push("/plans");
-      }
-      router.refresh();
+      redirectAfterLogin(res.defaultPlanId);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Unable to sign in");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handlePasskeyLogin = async () => {
+    setError(null);
+    setPasskeyBusy(true);
+    try {
+      const { options } = await apiFetch<{
+        options: PublicKeyCredentialRequestOptionsJSON;
+      }>("/api/auth/passkeys/login/options", {
+        method: "POST",
+        body: JSON.stringify(email.trim() ? { email: email.trim() } : {}),
+      });
+
+      const assertion = await startAuthentication({ optionsJSON: options });
+      const res = await apiFetch<{ defaultPlanId?: string | null }>(
+        "/api/auth/passkeys/login/verify",
+        {
+          method: "POST",
+          body: JSON.stringify({ response: assertion }),
+        },
+      );
+      redirectAfterLogin(res.defaultPlanId);
+    } catch (err) {
+      if (err instanceof Error && err.name === "NotAllowedError") {
+        setError("Passkey sign-in was cancelled.");
+      } else {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Passkey sign-in failed",
+        );
+      }
+    } finally {
+      setPasskeyBusy(false);
     }
   };
 
@@ -98,7 +159,7 @@ export default function LoginPage() {
                   id="email"
                   type="email"
                   required
-                  autoComplete="email"
+                  autoComplete="email webauthn"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
@@ -158,7 +219,7 @@ export default function LoginPage() {
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || passkeyBusy}
             className="w-full rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-700 disabled:opacity-60"
           >
             {submitting
@@ -167,6 +228,28 @@ export default function LoginPage() {
                 ? "Verify & Sign In"
                 : "Sign In"}
           </button>
+
+          {!totpStep && supportsPasskey && (
+            <>
+              <div className="relative my-2 flex items-center justify-center">
+                <span className="h-px w-full bg-slate-200" />
+                <span className="bg-white px-2.5 text-[11px] font-medium uppercase text-slate-400">
+                  or
+                </span>
+                <span className="h-px w-full bg-slate-200" />
+              </div>
+
+              <button
+                type="button"
+                disabled={passkeyBusy || submitting}
+                onClick={handlePasskeyLogin}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-teal-600 hover:bg-teal-50/40 disabled:opacity-60"
+              >
+                <Fingerprint className="h-4 w-4 text-teal-600" />
+                {passkeyBusy ? "Waiting for Passkey..." : "Sign in with Passkey"}
+              </button>
+            </>
+          )}
 
           {totpStep && (
             <button
@@ -183,15 +266,29 @@ export default function LoginPage() {
           )}
         </form>
 
-        {!totpStep && (
+        {!totpStep && regStatus?.allowed && (
           <p className="mt-6 text-center text-sm text-slate-600">
-            Don&apos;t have an account?{" "}
-            <Link
-              href="/signup"
-              className="font-semibold text-teal-700 hover:underline"
-            >
-              Create one
-            </Link>
+            {regStatus.mode === "initial_setup" ? (
+              <>
+                First-time setup?{" "}
+                <Link
+                  href="/signup"
+                  className="font-semibold text-teal-700 hover:underline"
+                >
+                  Create Super Admin account
+                </Link>
+              </>
+            ) : (
+              <>
+                Don&apos;t have an account?{" "}
+                <Link
+                  href="/signup"
+                  className="font-semibold text-teal-700 hover:underline"
+                >
+                  Create one
+                </Link>
+              </>
+            )}
           </p>
         )}
       </div>

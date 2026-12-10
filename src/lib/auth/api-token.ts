@@ -37,6 +37,7 @@ export async function requireApiTokenUser(
       userId: users.id,
       email: users.email,
       displayName: users.displayName,
+      isAdmin: users.isAdmin,
     })
     .from(apiTokens)
     .innerJoin(users, eq(apiTokens.userId, users.id))
@@ -66,6 +67,7 @@ export async function requireApiTokenUser(
       id: row.userId,
       email: row.email,
       displayName: row.displayName,
+      isAdmin: row.isAdmin,
     },
   };
 }
