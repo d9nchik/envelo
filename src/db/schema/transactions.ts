@@ -2,6 +2,7 @@ import {
   bigint,
   boolean,
   index,
+  integer,
   pgEnum,
   pgTable,
   text,
@@ -161,5 +162,27 @@ export const scheduledTransactions = pgTable(
       table.planId,
       table.nextOccurrenceDate,
     ),
+  ],
+);
+
+export const transactionAttachments = pgTable(
+  "transaction_attachments",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    planId: uuid("plan_id")
+      .notNull()
+      .references(() => plans.id, { onDelete: "cascade" }),
+    transactionId: uuid("transaction_id")
+      .notNull()
+      .references(() => transactions.id, { onDelete: "cascade" }),
+    fileName: text("file_name").notNull(),
+    mimeType: text("mime_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    storagePath: text("storage_path").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("transaction_attachments_tx_idx").on(table.transactionId),
+    index("transaction_attachments_plan_idx").on(table.planId),
   ],
 );

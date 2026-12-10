@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  KeyRound,
   Keyboard,
   Landmark,
   LayoutGrid,
@@ -23,6 +24,7 @@ import {
   Settings,
   Sparkles,
   Star,
+  UserPlus,
   Users,
   Wallet,
 } from "lucide-react";
@@ -31,7 +33,13 @@ import { currentMonthKey, formatMoney } from "@/domain/formatting";
 import type { SidebarAccountDTO } from "@/lib/types";
 import { apiFetch } from "@/lib/client-api";
 
-export function AppSidebar() {
+export function AppSidebar({
+  inDrawer = false,
+  onNavigate,
+}: {
+  inDrawer?: boolean;
+  onNavigate?: () => void;
+} = {}) {
   const {
     user,
     plan,
@@ -46,6 +54,8 @@ export function AppSidebar() {
     openDisplayOptions,
     openFreshStart,
     openShortcuts,
+    openSharePlan,
+    openApiTokens,
   } = usePlan();
   const pathname = usePathname();
   const router = useRouter();
@@ -126,9 +136,9 @@ export function AppSidebar() {
   const isReflectActive = pathname.includes("/reflect");
   const isAllAccountsActive = pathname === `/plans/${plan.id}/accounts`;
 
-  if (collapsed) {
+  if (collapsed && !inDrawer) {
     return (
-      <aside className="flex h-screen w-14 shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900 py-3 text-slate-200">
+      <aside className="hidden h-screen w-14 shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900 py-3 text-slate-200 md:flex">
         <div className="flex flex-col items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-600 text-white">
             <Wallet className="h-5 w-5" />
@@ -175,7 +185,13 @@ export function AppSidebar() {
   }
 
   return (
-    <aside className="flex h-screen w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-900 text-slate-100">
+    <aside
+      className={
+        inDrawer
+          ? "flex h-full w-full flex-col border-r border-slate-800 bg-slate-900 text-slate-100"
+          : "hidden h-screen w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-900 text-slate-100 md:flex"
+      }
+    >
       {/* Top Plan Switcher + Full Settings Menu */}
       <div className="flex items-center justify-between gap-1 border-b border-slate-800 px-3 py-3">
         <DropdownMenu.Root>
@@ -265,11 +281,34 @@ export function AppSidebar() {
               </div>
 
               <DropdownMenu.Item
-                onSelect={openPlanSettings}
+                onSelect={() => {
+                  onNavigate?.();
+                  openPlanSettings();
+                }}
                 className="mt-1 flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none hover:bg-slate-100"
               >
                 <Settings className="h-3.5 w-3.5 text-slate-500" />
                 Plan Settings
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => {
+                  onNavigate?.();
+                  openSharePlan();
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none hover:bg-slate-100"
+              >
+                <UserPlus className="h-3.5 w-3.5 text-teal-600" />
+                Share Plan
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => {
+                  onNavigate?.();
+                  openApiTokens();
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none hover:bg-slate-100"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-slate-500" />
+                API Tokens &amp; REST API
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 onSelect={openManagePayees}

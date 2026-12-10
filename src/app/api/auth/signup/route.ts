@@ -6,6 +6,7 @@ import { hashPassword } from "@/lib/auth/password";
 import { createSession } from "@/lib/auth/session";
 import { assertSameOrigin, handleRouteError, HttpError, jsonOk } from "@/lib/http";
 import { createPlan } from "@/server/services/plan.service";
+import { acceptPendingInvitationsForUser } from "@/server/services/member.service";
 
 const signupSchema = z.object({
   email: z.string().email("Please enter a valid email address"),
@@ -46,6 +47,7 @@ export async function POST(request: Request) {
     if (!user) throw new HttpError(500, "Could not create account");
 
     await createSession(user.id);
+    await acceptPendingInvitationsForUser(user.id, email);
 
     // Create default starter plan so new users land immediately in a usable workspace
     const starterPlan = await createPlan(user.id, {

@@ -6,6 +6,7 @@ import { verifyPassword } from "@/lib/auth/password";
 import { createSession } from "@/lib/auth/session";
 import { assertSameOrigin, handleRouteError, HttpError, jsonOk } from "@/lib/http";
 import { listUserPlans } from "@/server/services/plan.service";
+import { acceptPendingInvitationsForUser } from "@/server/services/member.service";
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -34,6 +35,7 @@ export async function POST(request: Request) {
     }
 
     await createSession(user.id);
+    await acceptPendingInvitationsForUser(user.id, email);
     const userPlans = await listUserPlans(user.id);
 
     return jsonOk({

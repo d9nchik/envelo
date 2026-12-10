@@ -28,6 +28,9 @@ import { EditFlagsModal } from "./EditFlagsModal";
 import { ManagePayeesModal } from "./ManagePayeesModal";
 import { FreshStartModal } from "./FreshStartModal";
 import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
+import { SharePlanModal } from "./SharePlanModal";
+import { ApiTokensModal } from "./ApiTokensModal";
+import { QuickAddTransactionModal } from "./QuickAddTransactionModal";
 
 export interface UndoCommand {
   label: string;
@@ -69,6 +72,11 @@ interface PlanContextValue {
   openDisplayOptions: () => void;
   openFreshStart: () => void;
   openShortcuts: () => void;
+  openSharePlan: () => void;
+  openApiTokens: () => void;
+  openQuickAdd: () => void;
+  mobileDrawerOpen: boolean;
+  setMobileDrawerOpen: (v: boolean) => void;
 }
 
 const PlanContext = createContext<PlanContextValue | null>(null);
@@ -121,6 +129,10 @@ export function PlanProvider({
   const [displayOptionsOpen, setDisplayOptionsOpen] = useState(false);
   const [freshStartOpen, setFreshStartOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [sharePlanOpen, setSharePlanOpen] = useState(false);
+  const [apiTokensOpen, setApiTokensOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   // Undo / Redo Stacks (FR-015, NFR-007)
   const undoStackRef = useRef<UndoCommand[]>([]);
@@ -310,19 +322,24 @@ export function PlanProvider({
         openDisplayOptions: () => setDisplayOptionsOpen(true),
         openFreshStart: () => setFreshStartOpen(true),
         openShortcuts: () => setShortcutsOpen(true),
+        openSharePlan: () => setSharePlanOpen(true),
+        openApiTokens: () => setApiTokensOpen(true),
+        openQuickAdd: () => setQuickAddOpen(true),
+        mobileDrawerOpen,
+        setMobileDrawerOpen,
       }}
     >
       <div className={hideAmounts ? "envelo-hide-amounts contents" : "contents"}>
         {children}
       </div>
 
-      {/* Floating Help Button (?) per docs/03 §1.1 */}
+      {/* Floating Help Button (?) per docs/03 §1.1 (desktop only so it never blocks mobile bottom nav) */}
       <button
         type="button"
         onClick={() => setShortcutsOpen(true)}
         title="Keyboard Shortcuts (?)"
         aria-label="Keyboard Shortcuts"
-        className="fixed right-4 bottom-4 z-40 flex h-9 w-9 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-600 shadow-lg transition hover:border-teal-600 hover:text-teal-700"
+        className="fixed right-4 bottom-4 z-40 hidden h-9 w-9 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-600 shadow-lg transition hover:border-teal-600 hover:text-teal-700 md:flex"
       >
         <HelpCircle className="h-4 w-4" />
       </button>
@@ -402,6 +419,29 @@ export function PlanProvider({
       <KeyboardShortcutsModal
         open={shortcutsOpen}
         onOpenChange={setShortcutsOpen}
+      />
+
+      <SharePlanModal
+        open={sharePlanOpen}
+        onOpenChange={setSharePlanOpen}
+        plan={plan}
+      />
+
+      <ApiTokensModal
+        open={apiTokensOpen}
+        onOpenChange={setApiTokensOpen}
+        plan={plan}
+      />
+
+      <QuickAddTransactionModal
+        open={quickAddOpen}
+        onOpenChange={setQuickAddOpen}
+        plan={plan}
+        accounts={accounts}
+        onCreated={async () => {
+          await refreshAccounts();
+          bumpDataVersion();
+        }}
       />
     </PlanContext.Provider>
   );

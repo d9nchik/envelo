@@ -1535,9 +1535,10 @@ export function BudgetScreen({
       {/* Main Split: Budget Grid + Right Inspector */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
-          className="flex-1 overflow-y-auto bg-white"
+          className="flex-1 overflow-auto bg-white"
           onClick={() => setSelectedIds([])}
         >
+          <div className="min-w-[610px]">
           {/* Table Header */}
           <div className="sticky top-0 z-10 grid grid-cols-[minmax(220px,1fr)_130px_120px_140px] items-center border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             <div className="flex items-center gap-2">
@@ -1828,6 +1829,7 @@ export function BudgetScreen({
                 ))}
             </div>
           )}
+          </div>
         </div>
 
         {/* Right Inspector Panel */}

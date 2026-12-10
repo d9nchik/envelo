@@ -57,6 +57,11 @@ export async function listAccountsWithBalances(
       accountType: a.accountType,
       onBudget: isOnBudgetAccount(a.accountGroup),
       paymentCategoryId: a.paymentCategoryId,
+      interestRateBps: a.interestRateBps ?? null,
+      minimumPaymentMilliunits:
+        a.minimumPaymentMilliunits !== null && a.minimumPaymentMilliunits !== undefined
+          ? a.minimumPaymentMilliunits.toString()
+          : null,
       lastReconciledAt: a.lastReconciledAt ? a.lastReconciledAt.toISOString() : null,
       clearedBalance: (b?.clearedBalance ?? 0n).toString(),
       unclearedBalance: (b?.unclearedBalance ?? 0n).toString(),
@@ -230,6 +235,12 @@ export async function createAccount(
       accountType: created.accountType,
       onBudget: isOnBudgetAccount(created.accountGroup),
       paymentCategoryId,
+      interestRateBps: created.interestRateBps ?? null,
+      minimumPaymentMilliunits:
+        created.minimumPaymentMilliunits !== null &&
+        created.minimumPaymentMilliunits !== undefined
+          ? created.minimumPaymentMilliunits.toString()
+          : null,
       lastReconciledAt: null,
       clearedBalance: input.startingBalanceMilliunits.toString(),
       unclearedBalance: "0",
@@ -244,6 +255,8 @@ export interface UpdateAccountInput {
   starred?: boolean;
   closed?: boolean;
   workingBalanceMilliunits?: bigint;
+  interestRateBps?: number | null;
+  minimumPaymentMilliunits?: bigint | null;
 }
 
 export async function updateAccount(
@@ -271,6 +284,12 @@ export async function updateAccount(
         ...(input.note !== undefined ? { note: input.note } : {}),
         ...(input.starred !== undefined ? { starred: input.starred } : {}),
         ...(input.closed !== undefined ? { closed: input.closed } : {}),
+        ...(input.interestRateBps !== undefined
+          ? { interestRateBps: input.interestRateBps }
+          : {}),
+        ...(input.minimumPaymentMilliunits !== undefined
+          ? { minimumPaymentMilliunits: input.minimumPaymentMilliunits }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(accounts.id, accountId));

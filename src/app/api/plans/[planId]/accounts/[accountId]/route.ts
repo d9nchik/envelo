@@ -11,6 +11,8 @@ const updateAccountSchema = z.object({
   starred: z.boolean().optional(),
   closed: z.boolean().optional(),
   workingBalanceMilliunits: z.string().optional(),
+  interestRateBps: z.number().int().min(0).max(100000).nullable().optional(),
+  minimumPaymentMilliunits: z.string().nullable().optional(),
 });
 
 export async function PATCH(
@@ -21,7 +23,7 @@ export async function PATCH(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, accountId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = updateAccountSchema.parse(await request.json());
 
     const account = await updateAccount(planId, accountId, {
@@ -33,6 +35,13 @@ export async function PATCH(
         body.workingBalanceMilliunits !== undefined
           ? parseMilliunits(body.workingBalanceMilliunits)
           : undefined,
+      interestRateBps: body.interestRateBps,
+      minimumPaymentMilliunits:
+        body.minimumPaymentMilliunits === undefined
+          ? undefined
+          : body.minimumPaymentMilliunits === null
+            ? null
+            : parseMilliunits(body.minimumPaymentMilliunits),
     });
     return jsonOk({ account });
   } catch (err) {

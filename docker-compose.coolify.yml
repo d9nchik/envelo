@@ -14,7 +14,10 @@ services:
       - NODE_ENV=production
       - PORT=3000
       - RUN_MIGRATIONS=true
+      - UPLOAD_DIR=/app/uploads
       - DATABASE_URL=postgresql://${POSTGRES_USER:-envelo}:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/${POSTGRES_DB:-envelo}
+    volumes:
+      - envelo-uploads:/app/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -48,3 +51,4 @@ services:
 
 volumes:
   envelo-postgres-data:
+  envelo-uploads:

@@ -5,10 +5,15 @@ import {
   categories,
   payees,
   subTransactions,
+  transactionAttachments,
   transactions,
 } from "@/db/schema";
 import { isOnBudgetAccount } from "@/domain/budget-engine";
-import type { PayeeOptionDTO, TransactionRowDTO } from "@/lib/types";
+import type {
+  PayeeOptionDTO,
+  TransactionAttachmentDTO,
+  TransactionRowDTO,
+} from "@/lib/types";
 import { HttpError } from "@/lib/http";
 
 export interface ListTransactionsFilter {
@@ -54,23 +59,32 @@ export async function listTransactions(
   unclearedBalance: string;
   workingBalance: string;
 }> {
-  const [accRows, catRows, payeeRows, txRows, subRows] = await Promise.all([
-    db.select().from(accounts).where(eq(accounts.planId, planId)),
-    db.select().from(categories).where(eq(categories.planId, planId)),
-    db.select().from(payees).where(eq(payees.planId, planId)),
-    filter.accountId
-      ? db
-          .select()
-          .from(transactions)
-          .where(
-            and(
-              eq(transactions.planId, planId),
-              eq(transactions.accountId, filter.accountId),
-            ),
-          )
-      : db.select().from(transactions).where(eq(transactions.planId, planId)),
-    db.select().from(subTransactions).where(eq(subTransactions.planId, planId)),
-  ]);
+  const [accRows, catRows, payeeRows, txRows, subRows, attachmentRows] =
+    await Promise.all([
+      db.select().from(accounts).where(eq(accounts.planId, planId)),
+      db.select().from(categories).where(eq(categories.planId, planId)),
+      db.select().from(payees).where(eq(payees.planId, planId)),
+      filter.accountId
+        ? db
+            .select()
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.planId, planId),
+                eq(transactions.accountId, filter.accountId),
+              ),
+            )
+        : db.select().from(transactions).where(eq(transactions.planId, planId)),
+      db
+        .select()
+        .from(subTransactions)
+        .where(eq(subTransactions.planId, planId)),
+      db
+        .select()
+        .from(transactionAttachments)
+        .where(eq(transactionAttachments.planId, planId))
+        .orderBy(asc(transactionAttachments.createdAt)),
+    ]);
 
   const accById = new Map(accRows.map((a) => [a.id, a]));
   const catById = new Map(catRows.map((c) => [c.id, c]));
@@ -80,6 +94,20 @@ export async function listTransactions(
     const arr = subsByTx.get(s.transactionId) ?? [];
     arr.push(s);
     subsByTx.set(s.transactionId, arr);
+  }
+  const attachmentsByTx = new Map<string, TransactionAttachmentDTO[]>();
+  for (const att of attachmentRows) {
+    const arr = attachmentsByTx.get(att.transactionId) ?? [];
+    arr.push({
+      id: att.id,
+      transactionId: att.transactionId,
+      fileName: att.fileName,
+      mimeType: att.mimeType,
+      sizeBytes: att.sizeBytes,
+      url: `/api/plans/${planId}/attachments/${att.id}`,
+      createdAt: att.createdAt.toISOString(),
+    });
+    attachmentsByTx.set(att.transactionId, arr);
   }
 
   // Compute aggregate account balances across open accounts (or the selected account)
@@ -164,6 +192,7 @@ export async function listTransactions(
         ? (runningBalanceById.get(t.id) ?? 0n).toString()
         : undefined,
       subTransactions: subs,
+      attachments: attachmentsByTx.get(t.id) ?? [],
     };
 
     if (searchLower) {

@@ -16,6 +16,7 @@ import {
   Flag,
   Link2,
   Lock,
+  Paperclip,
   Pencil,
   Play,
   Plus,
@@ -51,6 +52,8 @@ import {
 } from "./TransactionFormRow";
 import { ReconcileModal } from "./ReconcileModal";
 import { FileImportModal } from "./FileImportModal";
+import { LoanPayoffView } from "./LoanPayoffView";
+import { ReceiptAttachmentsModal } from "./ReceiptAttachmentsModal";
 import { FLAG_COLOR_STYLES } from "@/components/shell/EditFlagsModal";
 
 type DatePreset =
@@ -135,6 +138,9 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   const [showReconciled, setShowReconciled] = useState(true);
   const [showRunningBalance, setShowRunningBalance] = useState(true);
   const [showFlags, setShowFlags] = useState(true);
+  const [showImages, setShowImages] = useState(false);
+  const [loanTab, setLoanTab] = useState<"overview" | "activity">("overview");
+  const [attachmentTxId, setAttachmentTxId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortColumn>("date");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
@@ -425,10 +431,14 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       const tx = transactions[index];
       if (!tx) return 44;
       if (tx.id === editingTxId) return 220;
+      let h = 44;
       if (tx.isSplit && tx.subTransactions.length > 0) {
-        return 44 + tx.subTransactions.length * 26;
+        h += tx.subTransactions.length * 26;
       }
-      return 44;
+      if (showImages && tx.attachments && tx.attachments.length > 0) {
+        h += 68;
+      }
+      return h;
     },
     overscan: 12,
   });
@@ -627,10 +637,10 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
 
   const flagCol = showFlags ? "32px " : "";
   const gridTemplateColumns = isAllAccounts
-    ? `28px ${flagCol}115px 96px minmax(130px, 1fr) minmax(130px, 1fr) minmax(110px, 1fr) 100px 100px 76px`
+    ? `28px ${flagCol}115px 96px minmax(130px, 1fr) minmax(130px, 1fr) minmax(110px, 1fr) 100px 100px 104px`
     : showRunningBalance
-      ? `28px ${flagCol}96px minmax(140px, 1fr) minmax(140px, 1fr) minmax(110px, 1fr) 100px 100px 105px 76px`
-      : `28px ${flagCol}96px minmax(140px, 1fr) minmax(140px, 1fr) minmax(130px, 1fr) 105px 105px 76px`;
+      ? `28px ${flagCol}96px minmax(140px, 1fr) minmax(140px, 1fr) minmax(110px, 1fr) 100px 100px 105px 104px`
+      : `28px ${flagCol}96px minmax(140px, 1fr) minmax(140px, 1fr) minmax(130px, 1fr) 105px 105px 104px`;
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
@@ -739,10 +749,48 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
               {formatMoney(BigInt(workingBalance), plan)}
             </span>
           </div>
+
+          {currentAccount?.accountGroup === "loan" && (
+            <div className="ml-auto inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setLoanTab("overview")}
+                className={`rounded-md px-3 py-1 font-semibold transition ${
+                  loanTab === "overview"
+                    ? "bg-white text-teal-700 shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Overview &amp; Payoff Simulator
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoanTab("activity")}
+                className={`rounded-md px-3 py-1 font-semibold transition ${
+                  loanTab === "activity"
+                    ? "bg-white text-teal-700 shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Activity ({transactions.length})
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
-      {/* Register Toolbar */}
+      {currentAccount?.accountGroup === "loan" && loanTab === "overview" ? (
+        <LoanPayoffView
+          plan={plan}
+          account={currentAccount}
+          onAccountUpdated={async () => {
+            await Promise.all([refreshAccounts(), fetchData()]);
+            bumpDataVersion();
+          }}
+        />
+      ) : (
+        <>
+          {/* Register Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2">
         <div className="flex flex-wrap items-center gap-2">
           {accounts.length === 0 ? (
@@ -1157,6 +1205,14 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                       onChange={(e) => setShowFlags(e.target.checked)}
                     />
                     Show Flags
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={showImages}
+                      onChange={(e) => setShowImages(e.target.checked)}
+                    />
+                    Show Images (Receipt Previews)
                   </label>
                 </div>
               </Popover.Content>
@@ -1607,6 +1663,23 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                         >
                           <button
                             type="button"
+                            onClick={() => setAttachmentTxId(tx.id)}
+                            title={
+                              tx.attachments.length > 0
+                                ? `${tx.attachments.length} receipt(s)`
+                                : "Attach receipt"
+                            }
+                            className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-semibold transition ${
+                              tx.attachments.length > 0
+                                ? "bg-teal-50 text-teal-700 hover:bg-teal-100"
+                                : "text-slate-300 opacity-0 group-hover:opacity-100 hover:bg-slate-100 hover:text-slate-600"
+                            }`}
+                          >
+                            <Paperclip className="h-3.5 w-3.5" />
+                            {tx.attachments.length > 0 && tx.attachments.length}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleToggleCleared(tx)}
                             title={
                               tx.cleared === "reconciled"
@@ -1687,6 +1760,38 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                           })}
                         </div>
                       )}
+                      {showImages && tx.attachments.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 bg-slate-50/70 px-12 pb-2">
+                          {tx.attachments.map((att) =>
+                            att.mimeType.startsWith("image/") ? (
+                              <button
+                                key={att.id}
+                                type="button"
+                                onClick={() => setAttachmentTxId(tx.id)}
+                                title={att.fileName}
+                                className="h-12 w-16 overflow-hidden rounded-md border border-slate-200 bg-white shadow-2xs hover:border-teal-500"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={att.url}
+                                  alt={att.fileName}
+                                  className="h-full w-full object-cover"
+                                />
+                              </button>
+                            ) : (
+                              <button
+                                key={att.id}
+                                type="button"
+                                onClick={() => setAttachmentTxId(tx.id)}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-teal-500"
+                              >
+                                <Paperclip className="h-3 w-3" />
+                                {att.fileName}
+                              </button>
+                            ),
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1695,6 +1800,8 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Modals */}
       {currentAccount && (
@@ -1724,6 +1831,27 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           }}
         />
       )}
+
+      {attachmentTxId && (() => {
+        const attTx = transactions.find((t) => t.id === attachmentTxId);
+        if (!attTx) return null;
+        return (
+          <ReceiptAttachmentsModal
+            open={Boolean(attachmentTxId)}
+            onOpenChange={(open) => {
+              if (!open) setAttachmentTxId(null);
+            }}
+            planId={plan.id}
+            transactionId={attTx.id}
+            transactionLabel={`${attTx.payeeName ?? "Transaction"} • ${formatDate(attTx.date, plan.dateFormat)}`}
+            attachments={attTx.attachments}
+            onChanged={async () => {
+              await fetchData();
+              bumpDataVersion();
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

@@ -10,6 +10,11 @@ import {
 import { listAccountsWithBalances } from "@/server/services/account.service";
 import { PlanProvider } from "@/components/shell/PlanProvider";
 import { AppSidebar } from "@/components/shell/AppSidebar";
+import {
+  MobileBottomNav,
+  MobileDrawer,
+  MobileTopBar,
+} from "@/components/shell/MobileNavShell";
 
 export default async function PlanShellLayout({
   children,
@@ -45,11 +50,14 @@ export default async function PlanShellLayout({
       initialAccounts={accounts}
       initialFlagLabels={flagLabels}
     >
-      <div className="flex h-screen w-screen overflow-hidden bg-slate-50">
+      <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 md:flex-row">
+        <MobileTopBar />
         <AppSidebar />
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <MobileDrawer />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pb-14 md:pb-0">
           {children}
         </div>
+        <MobileBottomNav />
       </div>
     </PlanProvider>
   );

@@ -83,6 +83,8 @@ export interface SidebarAccountDTO {
   accountType: AccountType;
   onBudget: boolean;
   paymentCategoryId: string | null;
+  interestRateBps: number | null;
+  minimumPaymentMilliunits: string | null;
   lastReconciledAt: string | null;
   clearedBalance: string;
   unclearedBalance: string;
@@ -240,6 +242,16 @@ export interface SubTransactionDTO {
   transferTransactionId: string | null;
 }
 
+export interface TransactionAttachmentDTO {
+  id: string;
+  transactionId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  createdAt: string;
+}
+
 export interface TransactionRowDTO {
   id: string;
   accountId: string;
@@ -261,6 +273,35 @@ export interface TransactionRowDTO {
   matchedTransactionId: string | null;
   runningBalance?: string;
   subTransactions: SubTransactionDTO[];
+  attachments: TransactionAttachmentDTO[];
+}
+
+export type PlanRole = "owner" | "editor" | "viewer";
+
+export interface PlanMemberDTO {
+  userId: string;
+  email: string;
+  displayName: string;
+  role: PlanRole;
+  isPlanOwner: boolean;
+  joinedAt: string;
+}
+
+export interface PlanInvitationDTO {
+  id: string;
+  email: string;
+  role: PlanRole;
+  createdAt: string;
+}
+
+export interface ApiTokenDTO {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
 }
 
 export interface ScheduledTransactionDTO {

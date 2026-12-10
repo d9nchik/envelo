@@ -8,6 +8,13 @@
       "when": 1796851717198,
       "tag": "0000_mysterious_monster_badoon",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796882380081,
+      "tag": "0001_useful_giant_girl",
+      "breakpoints": true
     }
   ]
 }
