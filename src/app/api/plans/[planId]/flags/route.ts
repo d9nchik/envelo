@@ -38,7 +38,7 @@ export async function PUT(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = flagsSchema.parse(await request.json());
     const labels = await updateFlagLabels(planId, body.labels);
     return jsonOk({ labels });

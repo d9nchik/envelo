@@ -43,7 +43,7 @@ export async function POST(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = mergeSchema.parse(await request.json());
     await mergePayees(planId, body);
     const payees = await listPayeesDetailed(planId);

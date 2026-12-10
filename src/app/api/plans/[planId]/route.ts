@@ -61,7 +61,7 @@ export async function PATCH(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = updatePlanSchema.parse(await request.json());
 
     const updated = await updatePlanSettings(planId, {
@@ -85,7 +85,7 @@ export async function DELETE(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "owner" });
     await deletePlan(planId, user.id);
     return jsonOk({ ok: true });
   } catch (err) {

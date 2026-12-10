@@ -81,7 +81,7 @@ export async function PATCH(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, ym } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = budgetPatchSchema.parse(await request.json());
 
     let meta: Record<string, unknown> = {};

@@ -45,13 +45,13 @@ export async function GET(
   try {
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    const { role } = await requirePlanAccess(user.id, planId);
     const url = new URL(request.url);
     const accountId = url.searchParams.get("accountId") ?? undefined;
     const autoPost = url.searchParams.get("autoPost") === "true";
 
     let autoPostedCount = 0;
-    if (autoPost) {
+    if (autoPost && role !== "viewer") {
       autoPostedCount = await postDueScheduledTransactions(planId);
     }
 
@@ -70,7 +70,7 @@ export async function POST(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = createScheduledSchema.parse(await request.json());
 
     const created = await createScheduledTransaction(planId, {

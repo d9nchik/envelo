@@ -48,7 +48,7 @@ export async function POST(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, scheduledId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const res = await enterScheduledNow(planId, scheduledId);
     return jsonOk(res);
   } catch (err) {
@@ -64,7 +64,7 @@ export async function PATCH(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, scheduledId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = updateSchema.parse(await request.json());
 
     await updateScheduledTransaction(planId, scheduledId, {
@@ -88,7 +88,7 @@ export async function DELETE(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, scheduledId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     await deleteScheduledTransaction(planId, scheduledId);
     return jsonOk({ ok: true });
   } catch (err) {

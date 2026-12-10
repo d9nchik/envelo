@@ -16,7 +16,7 @@ export async function POST(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "owner" });
     const body = freshStartSchema.parse(await request.json());
     const plan = await makeFreshStart(planId, user.id, body);
     return jsonOk({ plan }, 201);

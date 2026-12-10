@@ -22,6 +22,7 @@ import {
   Palette,
   Plus,
   Settings,
+  ShieldCheck,
   Sparkles,
   Star,
   UserPlus,
@@ -56,6 +57,7 @@ export function AppSidebar({
     openShortcuts,
     openSharePlan,
     openApiTokens,
+    openTwoFactor,
   } = usePlan();
   const pathname = usePathname();
   const router = useRouter();
@@ -309,6 +311,16 @@ export function AppSidebar({
               >
                 <KeyRound className="h-3.5 w-3.5 text-slate-500" />
                 API Tokens &amp; REST API
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => {
+                  onNavigate?.();
+                  openTwoFactor();
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none hover:bg-slate-100"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-slate-500" />
+                Two-Factor Auth (2FA)
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 onSelect={openManagePayees}

@@ -29,7 +29,7 @@ export async function PUT(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, categoryId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = upsertTargetSchema.parse(await request.json());
 
     const target = await upsertTarget(planId, categoryId, {
@@ -74,7 +74,7 @@ export async function DELETE(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, categoryId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     await deleteTarget(planId, categoryId);
     return jsonOk({ ok: true });
   } catch (err) {

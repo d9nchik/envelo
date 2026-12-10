@@ -31,6 +31,7 @@ import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
 import { SharePlanModal } from "./SharePlanModal";
 import { ApiTokensModal } from "./ApiTokensModal";
 import { QuickAddTransactionModal } from "./QuickAddTransactionModal";
+import { TwoFactorModal } from "./TwoFactorModal";
 
 export interface UndoCommand {
   label: string;
@@ -74,6 +75,7 @@ interface PlanContextValue {
   openShortcuts: () => void;
   openSharePlan: () => void;
   openApiTokens: () => void;
+  openTwoFactor: () => void;
   openQuickAdd: () => void;
   mobileDrawerOpen: boolean;
   setMobileDrawerOpen: (v: boolean) => void;
@@ -131,6 +133,7 @@ export function PlanProvider({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [sharePlanOpen, setSharePlanOpen] = useState(false);
   const [apiTokensOpen, setApiTokensOpen] = useState(false);
+  const [twoFactorOpen, setTwoFactorOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -324,6 +327,7 @@ export function PlanProvider({
         openShortcuts: () => setShortcutsOpen(true),
         openSharePlan: () => setSharePlanOpen(true),
         openApiTokens: () => setApiTokensOpen(true),
+        openTwoFactor: () => setTwoFactorOpen(true),
         openQuickAdd: () => setQuickAddOpen(true),
         mobileDrawerOpen,
         setMobileDrawerOpen,
@@ -431,6 +435,11 @@ export function PlanProvider({
         open={apiTokensOpen}
         onOpenChange={setApiTokensOpen}
         plan={plan}
+      />
+
+      <TwoFactorModal
+        open={twoFactorOpen}
+        onOpenChange={setTwoFactorOpen}
       />
 
       <QuickAddTransactionModal

@@ -44,7 +44,7 @@ export async function POST(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = bulkSchema.parse(await request.json());
     const result = await bulkActionTransactions(planId, body);
     return jsonOk(result);

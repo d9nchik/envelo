@@ -18,7 +18,8 @@ const ALLOWED_MIME_EXT: Record<string, string> = {
 };
 
 function getUploadRoot(): string {
-  return path.resolve(process.env.UPLOAD_DIR || path.join(process.cwd(), "uploads"));
+  const dir = process.env.UPLOAD_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), "uploads");
+  return path.resolve(/*turbopackIgnore: true*/ dir);
 }
 
 function toAttachmentDTO(
@@ -90,12 +91,12 @@ export async function saveTransactionAttachment(
       .trim()
       .slice(0, 120) || `receipt${ext}`;
   const storedFileName = `${crypto.randomUUID()}${ext}`;
-  const relPath = path.join(planId, storedFileName);
-  const absDir = path.join(getUploadRoot(), planId);
-  const absPath = path.join(getUploadRoot(), relPath);
+  const relPath = `${planId}/${storedFileName}`;
+  const absDir = path.join(/*turbopackIgnore: true*/ getUploadRoot(), planId);
+  const absPath = path.join(/*turbopackIgnore: true*/ getUploadRoot(), relPath);
 
-  await fs.mkdir(absDir, { recursive: true });
-  await fs.writeFile(absPath, input.bytes);
+  await fs.mkdir(/*turbopackIgnore: true*/ absDir, { recursive: true });
+  await fs.writeFile(/*turbopackIgnore: true*/ absPath, input.bytes);
 
   try {
     const [created] = await db
@@ -139,13 +140,13 @@ export async function getAttachmentFile(
   if (!row) throw new HttpError(404, "Attachment not found");
 
   const root = getUploadRoot();
-  const absPath = path.resolve(root, row.storagePath);
+  const absPath = path.resolve(/*turbopackIgnore: true*/ root, row.storagePath);
   if (!absPath.startsWith(root + path.sep)) {
     throw new HttpError(400, "Invalid storage path");
   }
 
   try {
-    const bytes = await fs.readFile(absPath);
+    const bytes = await fs.readFile(/*turbopackIgnore: true*/ absPath);
     return {
       fileName: row.fileName,
       mimeType: row.mimeType,
@@ -173,8 +174,8 @@ export async function deleteTransactionAttachment(
   if (!deleted) throw new HttpError(404, "Attachment not found");
 
   const root = getUploadRoot();
-  const absPath = path.resolve(root, deleted.storagePath);
+  const absPath = path.resolve(/*turbopackIgnore: true*/ root, deleted.storagePath);
   if (absPath.startsWith(root + path.sep)) {
-    await fs.unlink(absPath).catch(() => {});
+    await fs.unlink(/*turbopackIgnore: true*/ absPath).catch(() => {});
   }
 }

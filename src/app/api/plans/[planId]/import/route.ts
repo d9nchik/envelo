@@ -53,7 +53,7 @@ export async function POST(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = importSchema.parse(await request.json());
 
     if (body.action === "preview") {

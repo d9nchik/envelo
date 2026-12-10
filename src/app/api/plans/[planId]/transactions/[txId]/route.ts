@@ -43,7 +43,7 @@ export async function PATCH(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, txId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = updateTxSchema.parse(await request.json());
 
     const res = await updateTransaction(planId, txId, {
@@ -68,7 +68,7 @@ export async function DELETE(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, txId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const url = new URL(request.url);
     const confirm = url.searchParams.get("confirmReconciledEdit") === "true";
     await deleteTransaction(planId, txId, confirm);

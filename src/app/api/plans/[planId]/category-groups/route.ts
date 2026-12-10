@@ -34,7 +34,7 @@ export async function POST(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = createGroupSchema.parse(await request.json());
     const group = await createCategoryGroup(planId, body.name);
     return jsonOk({ group }, 201);
@@ -51,7 +51,7 @@ export async function PATCH(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = patchGroupsSchema.parse(await request.json());
 
     if (body.collapseAll !== undefined) {

@@ -20,7 +20,7 @@ export async function PATCH(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, groupId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = updateGroupSchema.parse(await request.json());
     const group = await updateCategoryGroup(planId, groupId, body);
     return jsonOk({ group });
@@ -37,7 +37,7 @@ export async function DELETE(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, groupId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const url = new URL(request.url);
     const reassignCategoryId = url.searchParams.get("reassignCategoryId");
     await deleteCategoryGroup(planId, groupId, reassignCategoryId);

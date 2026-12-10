@@ -22,7 +22,7 @@ export async function PATCH(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, viewId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = updateViewSchema.parse(await request.json());
     const view = await updateFocusedView(planId, viewId, body);
     return jsonOk({ view });
@@ -39,7 +39,7 @@ export async function DELETE(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, viewId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     await deleteFocusedView(planId, viewId);
     return jsonOk({ ok: true });
   } catch (err) {

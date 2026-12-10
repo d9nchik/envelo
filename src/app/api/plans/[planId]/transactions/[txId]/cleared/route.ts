@@ -16,7 +16,7 @@ export async function POST(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, txId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     let parsed: { confirmReconciledEdit?: boolean } | undefined;
     try {
       parsed = bodySchema.parse(await request.json());

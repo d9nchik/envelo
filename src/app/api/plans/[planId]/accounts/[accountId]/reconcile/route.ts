@@ -18,7 +18,7 @@ export async function POST(
     assertSameOrigin(request);
     const user = await requireUser();
     const { planId, accountId } = await context.params;
-    await requirePlanAccess(user.id, planId);
+    await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const body = reconcileSchema.parse(await request.json());
 
     const result = await reconcileAccount(planId, accountId, {
