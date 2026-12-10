@@ -253,8 +253,23 @@ export function TransactionFormRow({
     }
   };
 
-  const submit = async (addAnother: boolean) => {
-    if (!canSave) return;
+  const submit = async (
+    addAnother: boolean,
+    overrideAmountMilliunits?: bigint,
+  ) => {
+    const effectiveAmount = overrideAmountMilliunits ?? parentAmount;
+    const effectiveSplitRemaining = isSplit
+      ? effectiveAmount -
+        splits.reduce(
+          (acc, s) => acc + (s.inflow > 0n ? s.inflow : -s.outflow),
+          0n,
+        )
+      : 0n;
+    const effectiveCanSave =
+      Boolean(accountId) &&
+      !saving &&
+      (!isSplit || (splits.length >= 2 && effectiveSplitRemaining === 0n));
+    if (!effectiveCanSave) return;
     setError(null);
     setSaving(true);
     try {
@@ -267,7 +282,7 @@ export function TransactionFormRow({
         categoryId:
           categoryNotNeeded || isSplit || !categoryValue ? null : categoryValue,
         memo,
-        amountMilliunits: parentAmount.toString(),
+        amountMilliunits: effectiveAmount.toString(),
         cleared,
         flagColor,
         isSplit,
@@ -304,8 +319,39 @@ export function TransactionFormRow({
     }
   };
 
+  const canAddAnother = !initialTx && !initialScheduled;
+
+  const handleContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onCancel();
+      return;
+    }
+    if (e.key === "Enter") {
+      if (e.metaKey || e.ctrlKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        void submit(canAddAnother);
+        return;
+      }
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "SELECT")
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        void submit(false);
+      }
+    }
+  };
+
   return (
-    <div className="border-b-2 border-teal-500 bg-teal-50/40 px-4 py-3 text-xs">
+    <div
+      onKeyDown={handleContainerKeyDown}
+      className="border-b-2 border-teal-500 bg-teal-50/40 px-4 py-3 text-xs"
+    >
       {error && (
         <div className="mb-2 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-red-700">
           {error}
@@ -419,6 +465,11 @@ export function TransactionFormRow({
                 setOutflow(abs);
                 if (abs > 0n) setInflow(0n);
               }}
+              onEnterSubmit={(v, metaOrCtrl) => {
+                const abs = absBigInt(v);
+                const nextAmt = abs > 0n ? -abs : inflow;
+                void submit(metaOrCtrl && canAddAnother, nextAmt);
+              }}
               className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
             />
           </div>
@@ -439,6 +490,11 @@ export function TransactionFormRow({
                 const abs = absBigInt(v);
                 setInflow(abs);
                 if (abs > 0n) setOutflow(0n);
+              }}
+              onEnterSubmit={(v, metaOrCtrl) => {
+                const abs = absBigInt(v);
+                const nextAmt = abs > 0n ? abs : -outflow;
+                void submit(metaOrCtrl && canAddAnother, nextAmt);
               }}
               className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
             />

@@ -114,8 +114,12 @@ export function PayeeCombobox({
                 );
               } else if (e.key === "Enter" && open && flat[highlightIdx]) {
                 e.preventDefault();
+                e.stopPropagation();
                 chooseItem(flat[highlightIdx]!);
+              } else if (e.key === "Tab") {
+                setOpen(false);
               } else if (e.key === "Escape") {
+                e.stopPropagation();
                 setOpen(false);
               }
             }}

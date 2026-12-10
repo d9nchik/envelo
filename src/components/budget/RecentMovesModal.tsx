@@ -13,6 +13,9 @@ const STRATEGY_LABELS: Record<string, string> = {
   spent_last_month: "Auto-Assign: Spent Last Month",
   average_assigned: "Auto-Assign: Average Assigned",
   average_spent: "Auto-Assign: Average Spent",
+  paid_last_month: "Auto-Assign: Paid Last Month",
+  average_paid: "Auto-Assign: Average Paid",
+  reduce_overfunding: "Auto-Assign: Reduce Overfunding",
   reset_available: "Auto-Assign: Reset Available Amounts",
   reset_assigned: "Auto-Assign: Reset Assigned Amounts",
 };

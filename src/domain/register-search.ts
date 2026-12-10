@@ -1,4 +1,5 @@
 import { FLAG_COLORS, type FlagColor, type TransactionRowDTO } from "@/lib/types";
+import type { AccountGroup } from "./budget-engine";
 import { absBigInt, evaluateMoneyExpression } from "./milliunits";
 
 export type RegisterSearchToken =
@@ -278,11 +279,32 @@ export function parseRegisterSearchQuery(query: string): RegisterSearchToken[] {
   return parsed;
 }
 
+const CREDIT_SYSTEM_BALANCE_PAYEES = new Set([
+  "Starting Balance",
+  "Manual Balance Adjustment",
+  "Reconciliation Balance Adjustment",
+]);
+
+/**
+ * Credit Card / Line of Credit accounts intentionally store Starting Balance
+ * and Manual Balance Adjustment rows with `categoryId = null` (FR-137).
+ */
+export function isSystemCreditBalanceRow(
+  accountGroup: AccountGroup | undefined,
+  payeeName: string | null | undefined,
+): boolean {
+  return (
+    accountGroup === "credit" &&
+    Boolean(payeeName && CREDIT_SYSTEM_BALANCE_PAYEES.has(payeeName))
+  );
+}
+
 export function isTransactionUncategorized(
   row: TransactionRowDTO,
   accountOnBudgetById?: Map<string, boolean>,
 ): boolean {
   if (!row.accountOnBudget) return false;
+  if (isSystemCreditBalanceRow(row.accountGroup, row.payeeName)) return false;
   if (row.isTransfer && row.transferAccountId) {
     const targetOnBudget = accountOnBudgetById?.get(row.transferAccountId);
     if (targetOnBudget) return false;

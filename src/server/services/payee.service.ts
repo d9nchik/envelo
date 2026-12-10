@@ -4,6 +4,7 @@ import {
   categories,
   payeeRenamingRules,
   payees,
+  scheduledSubTransactions,
   scheduledTransactions,
   subTransactions,
   transactions,
@@ -213,8 +214,48 @@ export async function updatePayee(
     .where(eq(payees.id, payeeId));
 }
 
+export interface PayeeRecordSnapshot {
+  id: string;
+  name: string;
+  autoCategoryId: string | null;
+  autoCategorizeMode: PayeeAutoCategorizeMode;
+  includeInList: boolean;
+}
+
+export interface PayeeRuleSnapshot {
+  id: string;
+  matchType: "equals" | "contains" | "starts_with" | "ends_with";
+  matchValue: string;
+}
+
+export interface DeletedPayeeSnapshot {
+  payee: PayeeRecordSnapshot;
+  rules: PayeeRuleSnapshot[];
+  transactionIds: string[];
+  subTransactionIds: string[];
+  scheduledTransactionIds: string[];
+  scheduledSubTransactionIds: string[];
+}
+
+export interface MergedSourcePayeeSnapshot {
+  payee: PayeeRecordSnapshot;
+  ruleIds: string[];
+  transactionIds: string[];
+  subTransactionIds: string[];
+  scheduledTransactionIds: string[];
+  scheduledSubTransactionIds: string[];
+}
+
+export interface MergedPayeesSnapshot {
+  targetPayeeId: string;
+  previousTargetName: string;
+  newTargetName: string;
+  sources: MergedSourcePayeeSnapshot[];
+}
+
 /**
- * Merges/combines multiple source payees into one target payee atomically (FR-075).
+ * Merges/combines multiple source payees into one target payee atomically (FR-075, FR-142).
+ * Returns a snapshot enabling exact Undo (`unmergePayees`).
  */
 export async function mergePayees(
   planId: string,
@@ -223,7 +264,7 @@ export async function mergePayees(
     sourcePayeeIds: string[];
     newName?: string;
   },
-): Promise<void> {
+): Promise<MergedPayeesSnapshot> {
   const sourceIds = params.sourcePayeeIds.filter(
     (id) => id !== params.targetPayeeId,
   );
@@ -231,7 +272,7 @@ export async function mergePayees(
     throw new HttpError(400, "Select at least two payees to combine");
   }
 
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const [target] = await tx
       .select()
       .from(payees)
@@ -252,10 +293,69 @@ export async function mergePayees(
       throw new HttpError(400, "Cannot combine transfer payees");
     }
 
-    if (params.newName?.trim()) {
+    const [
+      affectedTxs,
+      affectedSubs,
+      affectedScheds,
+      affectedSchedSubs,
+      affectedRules,
+    ] = await Promise.all([
+      tx
+        .select({ id: transactions.id, payeeId: transactions.payeeId })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.planId, planId),
+            inArray(transactions.payeeId, sourceIds),
+          ),
+        ),
+      tx
+        .select({ id: subTransactions.id, payeeId: subTransactions.payeeId })
+        .from(subTransactions)
+        .where(
+          and(
+            eq(subTransactions.planId, planId),
+            inArray(subTransactions.payeeId, sourceIds),
+          ),
+        ),
+      tx
+        .select({
+          id: scheduledTransactions.id,
+          payeeId: scheduledTransactions.payeeId,
+        })
+        .from(scheduledTransactions)
+        .where(
+          and(
+            eq(scheduledTransactions.planId, planId),
+            inArray(scheduledTransactions.payeeId, sourceIds),
+          ),
+        ),
+      tx
+        .select({
+          id: scheduledSubTransactions.id,
+          payeeId: scheduledSubTransactions.payeeId,
+        })
+        .from(scheduledSubTransactions)
+        .where(
+          and(
+            eq(scheduledSubTransactions.planId, planId),
+            inArray(scheduledSubTransactions.payeeId, sourceIds),
+          ),
+        ),
+      tx
+        .select({
+          id: payeeRenamingRules.id,
+          payeeId: payeeRenamingRules.payeeId,
+        })
+        .from(payeeRenamingRules)
+        .where(inArray(payeeRenamingRules.payeeId, sourceIds)),
+    ]);
+
+    const trimmedNewName = params.newName?.trim();
+    if (trimmedNewName) {
       await tx
         .update(payees)
-        .set({ name: params.newName.trim() })
+        .set({ name: trimmedNewName })
         .where(eq(payees.id, target.id));
     }
 
@@ -287,6 +387,15 @@ export async function mergePayees(
         ),
       );
     await tx
+      .update(scheduledSubTransactions)
+      .set({ payeeId: target.id })
+      .where(
+        and(
+          eq(scheduledSubTransactions.planId, planId),
+          inArray(scheduledSubTransactions.payeeId, sourceIds),
+        ),
+      );
+    await tx
       .update(payeeRenamingRules)
       .set({ payeeId: target.id })
       .where(inArray(payeeRenamingRules.payeeId, sourceIds));
@@ -294,19 +403,143 @@ export async function mergePayees(
     await tx
       .delete(payees)
       .where(and(eq(payees.planId, planId), inArray(payees.id, sourceIds)));
+
+    const snapshot: MergedPayeesSnapshot = {
+      targetPayeeId: target.id,
+      previousTargetName: target.name,
+      newTargetName: trimmedNewName || target.name,
+      sources: sources.map((s) => ({
+        payee: {
+          id: s.id,
+          name: s.name,
+          autoCategoryId: s.autoCategoryId,
+          autoCategorizeMode: s.autoCategorizeMode ?? "history",
+          includeInList: s.includeInList,
+        },
+        ruleIds: affectedRules
+          .filter((r) => r.payeeId === s.id)
+          .map((r) => r.id),
+        transactionIds: affectedTxs
+          .filter((r) => r.payeeId === s.id)
+          .map((r) => r.id),
+        subTransactionIds: affectedSubs
+          .filter((r) => r.payeeId === s.id)
+          .map((r) => r.id),
+        scheduledTransactionIds: affectedScheds
+          .filter((r) => r.payeeId === s.id)
+          .map((r) => r.id),
+        scheduledSubTransactionIds: affectedSchedSubs
+          .filter((r) => r.payeeId === s.id)
+          .map((r) => r.id),
+      })),
+    };
+
+    return snapshot;
   });
 }
 
 /**
- * Deletes a non-transfer payee even if referenced by existing transactions (FR-106):
- * clears `payeeId` to `null` on transactions, sub-transactions, and scheduled transactions
- * inside a DB transaction so transaction amounts, categories, and memos are preserved.
+ * Reverses `mergePayees` using its returned snapshot (FR-142).
+ */
+export async function unmergePayees(
+  planId: string,
+  snapshot: MergedPayeesSnapshot,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [target] = await tx
+      .select({ id: payees.id })
+      .from(payees)
+      .where(and(eq(payees.id, snapshot.targetPayeeId), eq(payees.planId, planId)))
+      .limit(1);
+    if (target && snapshot.previousTargetName !== snapshot.newTargetName) {
+      await tx
+        .update(payees)
+        .set({ name: snapshot.previousTargetName })
+        .where(eq(payees.id, target.id));
+    }
+
+    for (const src of snapshot.sources) {
+      await tx
+        .insert(payees)
+        .values({
+          id: src.payee.id,
+          planId,
+          name: src.payee.name,
+          isTransferPayee: false,
+          transferAccountId: null,
+          autoCategoryId: src.payee.autoCategoryId,
+          autoCategorizeMode: src.payee.autoCategorizeMode,
+          includeInList: src.payee.includeInList,
+        })
+        .onConflictDoNothing();
+
+      if (src.transactionIds.length > 0) {
+        await tx
+          .update(transactions)
+          .set({ payeeId: src.payee.id })
+          .where(
+            and(
+              eq(transactions.planId, planId),
+              inArray(transactions.id, src.transactionIds),
+            ),
+          );
+      }
+      if (src.subTransactionIds.length > 0) {
+        await tx
+          .update(subTransactions)
+          .set({ payeeId: src.payee.id })
+          .where(
+            and(
+              eq(subTransactions.planId, planId),
+              inArray(subTransactions.id, src.subTransactionIds),
+            ),
+          );
+      }
+      if (src.scheduledTransactionIds.length > 0) {
+        await tx
+          .update(scheduledTransactions)
+          .set({ payeeId: src.payee.id })
+          .where(
+            and(
+              eq(scheduledTransactions.planId, planId),
+              inArray(scheduledTransactions.id, src.scheduledTransactionIds),
+            ),
+          );
+      }
+      if (src.scheduledSubTransactionIds.length > 0) {
+        await tx
+          .update(scheduledSubTransactions)
+          .set({ payeeId: src.payee.id })
+          .where(
+            and(
+              eq(scheduledSubTransactions.planId, planId),
+              inArray(
+                scheduledSubTransactions.id,
+                src.scheduledSubTransactionIds,
+              ),
+            ),
+          );
+      }
+      if (src.ruleIds.length > 0) {
+        await tx
+          .update(payeeRenamingRules)
+          .set({ payeeId: src.payee.id })
+          .where(inArray(payeeRenamingRules.id, src.ruleIds));
+      }
+    }
+  });
+}
+
+/**
+ * Deletes a non-transfer payee even if referenced by existing transactions (FR-106, FR-142):
+ * clears `payeeId` to `null` across transactions, sub-transactions, scheduled transactions,
+ * and scheduled sub-transactions, returning a snapshot for Undo (`restorePayee`).
  */
 export async function deletePayee(
   planId: string,
   payeeId: string,
-): Promise<void> {
-  await db.transaction(async (tx) => {
+): Promise<DeletedPayeeSnapshot> {
+  return db.transaction(async (tx) => {
     const [existing] = await tx
       .select()
       .from(payees)
@@ -316,6 +549,56 @@ export async function deletePayee(
     if (existing.isTransferPayee) {
       throw new HttpError(400, "Cannot delete a transfer payee");
     }
+
+    const [
+      affectedTxs,
+      affectedSubs,
+      affectedScheds,
+      affectedSchedSubs,
+      existingRules,
+    ] = await Promise.all([
+      tx
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(
+          and(eq(transactions.planId, planId), eq(transactions.payeeId, payeeId)),
+        ),
+      tx
+        .select({ id: subTransactions.id })
+        .from(subTransactions)
+        .where(
+          and(
+            eq(subTransactions.planId, planId),
+            eq(subTransactions.payeeId, payeeId),
+          ),
+        ),
+      tx
+        .select({ id: scheduledTransactions.id })
+        .from(scheduledTransactions)
+        .where(
+          and(
+            eq(scheduledTransactions.planId, planId),
+            eq(scheduledTransactions.payeeId, payeeId),
+          ),
+        ),
+      tx
+        .select({ id: scheduledSubTransactions.id })
+        .from(scheduledSubTransactions)
+        .where(
+          and(
+            eq(scheduledSubTransactions.planId, planId),
+            eq(scheduledSubTransactions.payeeId, payeeId),
+          ),
+        ),
+      tx
+        .select({
+          id: payeeRenamingRules.id,
+          matchType: payeeRenamingRules.matchType,
+          matchValue: payeeRenamingRules.matchValue,
+        })
+        .from(payeeRenamingRules)
+        .where(eq(payeeRenamingRules.payeeId, payeeId)),
+    ]);
 
     await tx
       .update(transactions)
@@ -342,9 +625,117 @@ export async function deletePayee(
         ),
       );
     await tx
+      .update(scheduledSubTransactions)
+      .set({ payeeId: null })
+      .where(
+        and(
+          eq(scheduledSubTransactions.planId, planId),
+          eq(scheduledSubTransactions.payeeId, payeeId),
+        ),
+      );
+    await tx
       .delete(payeeRenamingRules)
       .where(eq(payeeRenamingRules.payeeId, payeeId));
     await tx.delete(payees).where(eq(payees.id, payeeId));
+
+    return {
+      payee: {
+        id: existing.id,
+        name: existing.name,
+        autoCategoryId: existing.autoCategoryId,
+        autoCategorizeMode: existing.autoCategorizeMode ?? "history",
+        includeInList: existing.includeInList,
+      },
+      rules: existingRules,
+      transactionIds: affectedTxs.map((r) => r.id),
+      subTransactionIds: affectedSubs.map((r) => r.id),
+      scheduledTransactionIds: affectedScheds.map((r) => r.id),
+      scheduledSubTransactionIds: affectedSchedSubs.map((r) => r.id),
+    };
+  });
+}
+
+/**
+ * Restores a deleted payee, its renaming rules, and all its references (FR-142).
+ */
+export async function restorePayee(
+  planId: string,
+  snapshot: DeletedPayeeSnapshot,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(payees)
+      .values({
+        id: snapshot.payee.id,
+        planId,
+        name: snapshot.payee.name,
+        isTransferPayee: false,
+        transferAccountId: null,
+        autoCategoryId: snapshot.payee.autoCategoryId,
+        autoCategorizeMode: snapshot.payee.autoCategorizeMode,
+        includeInList: snapshot.payee.includeInList,
+      })
+      .onConflictDoNothing();
+
+    for (const rule of snapshot.rules) {
+      await tx
+        .insert(payeeRenamingRules)
+        .values({
+          id: rule.id,
+          payeeId: snapshot.payee.id,
+          matchType: rule.matchType,
+          matchValue: rule.matchValue,
+        })
+        .onConflictDoNothing();
+    }
+
+    if (snapshot.transactionIds.length > 0) {
+      await tx
+        .update(transactions)
+        .set({ payeeId: snapshot.payee.id })
+        .where(
+          and(
+            eq(transactions.planId, planId),
+            inArray(transactions.id, snapshot.transactionIds),
+          ),
+        );
+    }
+    if (snapshot.subTransactionIds.length > 0) {
+      await tx
+        .update(subTransactions)
+        .set({ payeeId: snapshot.payee.id })
+        .where(
+          and(
+            eq(subTransactions.planId, planId),
+            inArray(subTransactions.id, snapshot.subTransactionIds),
+          ),
+        );
+    }
+    if (snapshot.scheduledTransactionIds.length > 0) {
+      await tx
+        .update(scheduledTransactions)
+        .set({ payeeId: snapshot.payee.id })
+        .where(
+          and(
+            eq(scheduledTransactions.planId, planId),
+            inArray(scheduledTransactions.id, snapshot.scheduledTransactionIds),
+          ),
+        );
+    }
+    if (snapshot.scheduledSubTransactionIds.length > 0) {
+      await tx
+        .update(scheduledSubTransactions)
+        .set({ payeeId: snapshot.payee.id })
+        .where(
+          and(
+            eq(scheduledSubTransactions.planId, planId),
+            inArray(
+              scheduledSubTransactions.id,
+              snapshot.scheduledSubTransactionIds,
+            ),
+          ),
+        );
+    }
   });
 }
 

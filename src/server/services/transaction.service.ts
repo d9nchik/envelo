@@ -87,6 +87,7 @@ export async function listTransactions(
   unclearedBalance: string;
   workingBalance: string;
   triageCount: number;
+  totalCount: number;
 }> {
   const [accRows, catRows, payeeRows, txRows, subRows, attachmentRows, flagRows] =
     await Promise.all([
@@ -183,11 +184,13 @@ export async function listTransactions(
     : [];
 
   let triageCount = 0;
+  let totalCount = 0;
   let dtos: TransactionRowDTO[] = [];
   for (const t of txRows) {
     const acc = accById.get(t.accountId);
     if (!acc) continue;
     if (!filter.accountId && acc.closed) continue;
+    totalCount++;
 
     const payee = t.payeeId ? payeeById.get(t.payeeId) : undefined;
     const cat = t.categoryId ? catById.get(t.categoryId) : undefined;
@@ -210,6 +213,7 @@ export async function listTransactions(
       id: t.id,
       accountId: t.accountId,
       accountName: acc.name,
+      accountGroup: acc.accountGroup,
       accountOnBudget: isOnBudgetAccount(acc.accountGroup),
       date: t.date,
       payeeId: t.payeeId,
@@ -303,6 +307,7 @@ export async function listTransactions(
     unclearedBalance: unclearedBalance.toString(),
     workingBalance: workingBalance.toString(),
     triageCount,
+    totalCount,
   };
 }
 
@@ -312,6 +317,7 @@ export interface SubTransactionInput {
   payeeName?: string | null;
   memo?: string;
   amountMilliunits: bigint;
+  peerCleared?: "uncleared" | "cleared" | "reconciled";
 }
 
 export interface SaveTransactionInput {
@@ -323,11 +329,17 @@ export interface SaveTransactionInput {
   memo?: string;
   amountMilliunits: bigint;
   cleared?: "uncleared" | "cleared" | "reconciled";
+  peerCleared?: "uncleared" | "cleared" | "reconciled";
   approved?: boolean;
   flagColor?: "red" | "orange" | "yellow" | "green" | "blue" | "purple" | null;
   isSplit?: boolean;
   subTransactions?: SubTransactionInput[];
   confirmReconciledEdit?: boolean;
+}
+
+export interface DeletedPeerClearedInfo {
+  peerCleared?: "uncleared" | "cleared" | "reconciled";
+  subPeerCleared?: Record<string, "uncleared" | "cleared" | "reconciled">;
 }
 
 type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -474,7 +486,7 @@ export async function createTransaction(
           categoryId: dstCategoryId,
           memo: input.memo ?? "",
           amountMilliunits: -input.amountMilliunits,
-          cleared: "uncleared",
+          cleared: input.peerCleared ?? "uncleared",
           approved: true,
           flagColor: input.flagColor ?? null,
           isSplit: false,
@@ -566,7 +578,7 @@ export async function createTransaction(
                 categoryId: !srcOnBudget && dstOnBudget ? (sub.categoryId ?? null) : null,
                 memo: sub.memo || input.memo || "",
                 amountMilliunits: -sub.amountMilliunits,
-                cleared: "uncleared",
+                cleared: sub.peerCleared ?? "uncleared",
                 approved: true,
                 isSplit: false,
                 transferTransactionId: created!.id,
@@ -603,7 +615,9 @@ async function cleanupPairedTransfers(
   tx: DbTx,
   planId: string,
   txRow: typeof transactions.$inferSelect,
-) {
+): Promise<DeletedPeerClearedInfo> {
+  const info: DeletedPeerClearedInfo = {};
+
   if (txRow.transferTransactionId) {
     // If peer was a split parent's subtransaction, unlink; otherwise delete paired transfer tx
     if (txRow.transferSubTransactionId) {
@@ -612,6 +626,19 @@ async function cleanupPairedTransfers(
         .set({ transferTransactionId: null })
         .where(eq(subTransactions.id, txRow.transferSubTransactionId));
     } else {
+      const [peerRow] = await tx
+        .select({ cleared: transactions.cleared })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.id, txRow.transferTransactionId),
+            eq(transactions.planId, planId),
+          ),
+        )
+        .limit(1);
+      if (peerRow) {
+        info.peerCleared = peerRow.cleared;
+      }
       await tx
         .delete(transactions)
         .where(
@@ -632,10 +659,27 @@ async function cleanupPairedTransfers(
     .map((s) => s.transferTransactionId)
     .filter((id): id is string => Boolean(id));
   if (peerIds.length > 0) {
+    const peerRows = await tx
+      .select({ id: transactions.id, cleared: transactions.cleared })
+      .from(transactions)
+      .where(and(eq(transactions.planId, planId), inArray(transactions.id, peerIds)));
+    const peerClearedById = new Map(peerRows.map((p) => [p.id, p.cleared]));
+    const subPeerCleared: Record<string, "uncleared" | "cleared" | "reconciled"> = {};
+    for (const s of subs) {
+      if (s.transferTransactionId) {
+        const c = peerClearedById.get(s.transferTransactionId);
+        if (c) subPeerCleared[s.id] = c;
+      }
+    }
+    if (Object.keys(subPeerCleared).length > 0) {
+      info.subPeerCleared = subPeerCleared;
+    }
     await tx
       .delete(transactions)
       .where(and(eq(transactions.planId, planId), inArray(transactions.id, peerIds)));
   }
+
+  return info;
 }
 
 export async function updateTransaction(
@@ -660,6 +704,32 @@ export async function updateTransaction(
         "This transaction is reconciled. Confirm before editing.",
         "RECONCILED_CONFIRM_REQUIRED",
       );
+    }
+
+    // Preserve existing peer transfer metadata before cleanup (FR-140, FR-139)
+    let existingPeer: {
+      accountId: string;
+      categoryId: string | null;
+      cleared: "uncleared" | "cleared" | "reconciled";
+      approved: boolean;
+    } | null = null;
+    if (existing.transferTransactionId && !existing.transferSubTransactionId) {
+      const [peer] = await tx
+        .select({
+          accountId: transactions.accountId,
+          categoryId: transactions.categoryId,
+          cleared: transactions.cleared,
+          approved: transactions.approved,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.id, existing.transferTransactionId),
+            eq(transactions.planId, planId),
+          ),
+        )
+        .limit(1);
+      if (peer) existingPeer = peer;
     }
 
     // Remove old paired transfers and old sub-transactions cleanly, then rebuild in place
@@ -715,8 +785,16 @@ export async function updateTransaction(
 
       const dstOnBudget = isOnBudgetAccount(dstAcc.accountGroup);
       const needsCategory = srcOnBudget !== dstOnBudget;
+      const samePeerAccount = existingPeer?.accountId === dstAcc.id;
       const srcCategoryId = needsCategory && srcOnBudget ? (input.categoryId ?? null) : null;
-      const dstCategoryId = needsCategory && dstOnBudget ? (input.categoryId ?? null) : null;
+      const dstCategoryId =
+        needsCategory && dstOnBudget
+          ? input.categoryId !== undefined
+            ? input.categoryId
+            : samePeerAccount
+              ? (existingPeer?.categoryId ?? null)
+              : null
+          : null;
       const reversePayeeId = await getTransferPayeeForAccount(tx, planId, srcAcc.id);
 
       const [dstTx] = await tx
@@ -729,8 +807,10 @@ export async function updateTransaction(
           categoryId: dstCategoryId,
           memo: input.memo ?? "",
           amountMilliunits: -input.amountMilliunits,
-          cleared: "uncleared",
-          approved: true,
+          cleared:
+            input.peerCleared ??
+            (samePeerAccount ? existingPeer!.cleared : "uncleared"),
+          approved: samePeerAccount ? existingPeer!.approved : true,
           flagColor: input.flagColor ?? null,
           isSplit: false,
           transferTransactionId: existing.id,
@@ -826,7 +906,7 @@ export async function updateTransaction(
                 categoryId: !srcOnBudget && dstOnBudget ? (sub.categoryId ?? null) : null,
                 memo: sub.memo || input.memo || "",
                 amountMilliunits: -sub.amountMilliunits,
-                cleared: "uncleared",
+                cleared: sub.peerCleared ?? "uncleared",
                 approved: true,
                 isSplit: false,
                 transferTransactionId: existing.id,
@@ -893,8 +973,8 @@ export async function deleteTransaction(
   planId: string,
   transactionId: string,
   confirmReconciledEdit?: boolean,
-): Promise<void> {
-  await db.transaction(async (tx) => {
+): Promise<{ deletedPeer: DeletedPeerClearedInfo }> {
+  return db.transaction(async (tx) => {
     const [existing] = await tx
       .select()
       .from(transactions)
@@ -913,8 +993,9 @@ export async function deleteTransaction(
       );
     }
 
-    await cleanupPairedTransfers(tx, planId, existing);
+    const deletedPeer = await cleanupPairedTransfers(tx, planId, existing);
     await tx.delete(transactions).where(eq(transactions.id, existing.id));
+    return { deletedPeer };
   });
 }
 
@@ -951,6 +1032,7 @@ export type BulkTransactionAction =
         approved?: boolean;
         flagColor?: "red" | "orange" | "yellow" | "green" | "blue" | "purple" | null;
         memo?: string;
+        matchedTransactionId?: string | null;
       }>;
     };
 
@@ -960,7 +1042,12 @@ export type BulkTransactionAction =
 export async function bulkActionTransactions(
   planId: string,
   input: BulkTransactionAction,
-): Promise<{ affectedCount: number; affectedIds?: string[]; createdIds?: string[] }> {
+): Promise<{
+  affectedCount: number;
+  affectedIds?: string[];
+  createdIds?: string[];
+  deletedPeers?: Record<string, DeletedPeerClearedInfo>;
+}> {
   if (input.action === "restore") {
     const createdIds: string[] = [];
     for (const item of input.items) {
@@ -984,6 +1071,9 @@ export async function bulkActionTransactions(
         if (item.approved !== undefined) patch.approved = item.approved;
         if (item.flagColor !== undefined) patch.flagColor = item.flagColor;
         if (item.memo !== undefined) patch.memo = item.memo;
+        if (item.matchedTransactionId !== undefined) {
+          patch.matchedTransactionId = item.matchedTransactionId;
+        }
         const updated = await tx
           .update(transactions)
           .set(patch)
@@ -1041,13 +1131,21 @@ export async function bulkActionTransactions(
       }
       case "reject": {
         const rejectedIds: string[] = [];
+        const deletedPeers: Record<string, DeletedPeerClearedInfo> = {};
         for (const row of selected) {
           if (row.approved) continue;
-          await cleanupPairedTransfers(tx, planId, row);
+          const peerInfo = await cleanupPairedTransfers(tx, planId, row);
+          if (peerInfo.peerCleared || peerInfo.subPeerCleared) {
+            deletedPeers[row.id] = peerInfo;
+          }
           await tx.delete(transactions).where(eq(transactions.id, row.id));
           rejectedIds.push(row.id);
         }
-        return { affectedCount: rejectedIds.length, affectedIds: rejectedIds };
+        return {
+          affectedCount: rejectedIds.length,
+          affectedIds: rejectedIds,
+          deletedPeers,
+        };
       }
       case "categorize": {
         await tx
@@ -1230,13 +1328,18 @@ export async function bulkActionTransactions(
             "RECONCILED_CONFIRM_REQUIRED",
           );
         }
+        const deletedPeers: Record<string, DeletedPeerClearedInfo> = {};
         for (const row of selected) {
-          await cleanupPairedTransfers(tx, planId, row);
+          const peerInfo = await cleanupPairedTransfers(tx, planId, row);
+          if (peerInfo.peerCleared || peerInfo.subPeerCleared) {
+            deletedPeers[row.id] = peerInfo;
+          }
           await tx.delete(transactions).where(eq(transactions.id, row.id));
         }
         return {
           affectedCount: selected.length,
           affectedIds: selected.map((r) => r.id),
+          deletedPeers,
         };
       }
     }

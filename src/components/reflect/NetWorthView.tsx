@@ -230,13 +230,31 @@ export function NetWorthView({
               <XAxis dataKey="label" tick={{ fontSize: 12 }} />
               <YAxis tick={{ fontSize: 12 }} />
               <Tooltip
-                formatter={(value, name) => [
-                  formatMoney(
-                    BigInt(Math.round(Number(value) * 1000)),
-                    plan,
-                  ),
-                  String(name),
-                ]}
+                formatter={(value, name, item) => {
+                  const raw = (
+                    item as {
+                      payload?: {
+                        raw?: { assets: string; debts: string; netWorth: string };
+                      };
+                    }
+                  )?.payload?.raw;
+                  const label = String(name);
+                  let milli: bigint;
+                  if (raw && label === "Debts") {
+                    milli = BigInt(raw.debts);
+                  } else if (raw && label === "Assets") {
+                    milli = BigInt(raw.assets);
+                  } else if (raw && label === "Net Worth") {
+                    milli = BigInt(raw.netWorth);
+                  } else {
+                    const num =
+                      label === "Debts"
+                        ? Math.abs(Number(value))
+                        : Number(value);
+                    milli = BigInt(Math.round(num * 1000));
+                  }
+                  return [formatMoney(milli, plan), label];
+                }}
               />
               <Bar
                 dataKey="Assets"

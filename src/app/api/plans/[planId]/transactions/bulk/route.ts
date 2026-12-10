@@ -16,6 +16,7 @@ const restoreItemSchema = z.object({
   memo: z.string().max(500).optional(),
   amountMilliunits: z.string(),
   cleared: z.enum(["uncleared", "cleared", "reconciled"]).optional(),
+  peerCleared: z.enum(["uncleared", "cleared", "reconciled"]).optional(),
   approved: z.boolean().optional(),
   flagColor: flagEnum.nullable().optional(),
   isSplit: z.boolean().optional(),
@@ -27,6 +28,7 @@ const restoreItemSchema = z.object({
         payeeName: z.string().max(150).nullable().optional(),
         memo: z.string().max(500).optional(),
         amountMilliunits: z.string(),
+        peerCleared: z.enum(["uncleared", "cleared", "reconciled"]).optional(),
       }),
     )
     .optional(),
@@ -81,6 +83,7 @@ const bulkSchema = z.discriminatedUnion("action", [
         approved: z.boolean().optional(),
         flagColor: flagEnum.nullable().optional(),
         memo: z.string().max(500).optional(),
+        matchedTransactionId: z.string().uuid().nullable().optional(),
       }),
     ),
   }),

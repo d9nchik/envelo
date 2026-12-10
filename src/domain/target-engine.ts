@@ -1,5 +1,5 @@
 import type { CategoryMonthComputed } from "./budget-engine";
-import { dateToMonthKey, parseMonthKey } from "./formatting";
+import { addMonths, dateToMonthKey, parseMonthKey } from "./formatting";
 import { absBigInt, maxBigInt, minBigInt } from "./milliunits";
 import {
   countWeekdaysInMonth,
@@ -105,6 +105,37 @@ export function resolveActiveDueMonth(
   }
 
   return baseDueMonth;
+}
+
+/**
+ * Resolves the inclusive start month (`YYYY-MM`) of the active target cycle
+ * for a Yearly or repeating Custom target relative to `viewedMonth`.
+ * Returns `null` for non-repeating Custom targets (all months before `viewedMonth`)
+ * or when no due date applies.
+ */
+export function resolveTargetCycleStartMonth(
+  target: EngineTarget,
+  viewedMonth: string,
+): string | null {
+  if (target.cadence !== "yearly" && target.cadence !== "custom") return null;
+  const activeDueMonth = resolveActiveDueMonth(target, viewedMonth);
+  if (!activeDueMonth) return null;
+
+  if (target.cadence === "yearly") {
+    return addMonths(activeDueMonth, -11);
+  }
+
+  if (target.cadence === "custom" && target.repeatEveryN && target.repeatUnit) {
+    const stepMonths =
+      target.repeatUnit === "year"
+        ? target.repeatEveryN * 12
+        : target.repeatEveryN;
+    if (stepMonths <= 0) return null;
+    return addMonths(activeDueMonth, -(stepMonths - 1));
+  }
+
+  // Non-repeating custom target with a due date: all prior assignments count
+  return null;
 }
 
 /**

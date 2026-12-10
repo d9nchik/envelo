@@ -117,6 +117,7 @@ export type AutoAssignStrategy =
   | "average_spent"
   | "paid_last_month"
   | "average_paid"
+  | "reduce_overfunding"
   | "reset_available"
   | "reset_assigned";
 
@@ -128,6 +129,7 @@ export interface CategoryAutoAssignMetricsDTO {
   averageSpent: string;
   paidLastMonth?: string;
   averagePaid?: string;
+  reduceOverfundingDelta: string;
   resetAvailableDelta: string;
   resetAssignedDelta: string;
 }
@@ -222,6 +224,16 @@ export interface FocusedViewDTO {
   categoryIds: string[];
 }
 
+export interface UncategorizedMonthDTO {
+  count: number;
+  cashActivity: string;
+  creditActivity: string;
+  activity: string;
+  available: string;
+  cashOverspent: string;
+  creditOverspent: string;
+}
+
 export interface BudgetMonthViewDTO {
   planId: string;
   monthKey: string;
@@ -247,6 +259,7 @@ export interface BudgetMonthViewDTO {
     targetsNextMonth: string;
     expectedMonthlyIncome: string;
   };
+  uncategorized: UncategorizedMonthDTO;
   groups: CategoryGroupBudgetDTO[];
   hiddenCategories: {
     assigned: string;
@@ -297,6 +310,7 @@ export interface TransactionRowDTO {
   id: string;
   accountId: string;
   accountName: string;
+  accountGroup?: AccountGroup;
   accountOnBudget: boolean;
   date: string;
   payeeId: string | null;

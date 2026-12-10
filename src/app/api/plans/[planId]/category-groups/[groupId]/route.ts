@@ -10,6 +10,7 @@ import {
 const updateGroupSchema = z.object({
   name: z.string().min(1).max(80).optional(),
   collapsed: z.boolean().optional(),
+  hideCategories: z.boolean().optional(),
 });
 
 export async function PATCH(

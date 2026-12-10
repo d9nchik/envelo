@@ -44,6 +44,7 @@ const budgetPatchSchema = z.discriminatedUnion("action", [
       "average_spent",
       "paid_last_month",
       "average_paid",
+      "reduce_overfunding",
       "reset_available",
       "reset_assigned",
     ]),

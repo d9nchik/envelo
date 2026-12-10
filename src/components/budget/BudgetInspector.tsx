@@ -34,7 +34,12 @@ import {
 } from "@/domain/formatting";
 import { absBigInt } from "@/domain/milliunits";
 import { MoneyInput } from "@/components/ui/MoneyInput";
-import { RecordPaymentModal } from "@/components/register/RecordPaymentModal";
+import { MoveMoneyPopover } from "@/components/budget/MoveMoneyPopover";
+import {
+  RecordPaymentModal,
+  type RecordPaymentPayload,
+} from "@/components/register/RecordPaymentModal";
+import { usePlan } from "@/components/shell/PlanProvider";
 import { apiFetch } from "@/lib/client-api";
 
 const WEEKDAYS = [
@@ -92,15 +97,23 @@ function ProgressRing({ pct, status }: { pct: number; status: string }) {
   );
 }
 
+const RECLAIM_STRATEGIES = new Set<AutoAssignStrategy>([
+  "reduce_overfunding",
+  "reset_available",
+  "reset_assigned",
+]);
+
 function AutoAssignPanel({
   plan,
   scopeCategories,
+  readyToAssign,
   isCreditCard = false,
   onRun,
   busy,
 }: {
   plan: PlanDTO;
   scopeCategories: CategoryBudgetRowDTO[];
+  readyToAssign: bigint;
   isCreditCard?: boolean;
   onRun: (strategy: AutoAssignStrategy) => Promise<void>;
   busy: boolean;
@@ -108,9 +121,13 @@ function AutoAssignPanel({
   const sum = (fn: (c: CategoryBudgetRowDTO) => bigint) =>
     scopeCategories.reduce((acc, c) => acc + fn(c), 0n);
 
-  // FR-091: Net delta returned to Ready to Assign (negating reset*Delta = +available / +assigned)
+  // FR-091 / FR-133: Net delta returned to Ready to Assign (negating delta = +reclaimed)
+  const reduceOverfundingNet = sum(
+    (c) => -BigInt(c.autoAssign.reduceOverfundingDelta ?? "0"),
+  );
   const resetAvailableNet = sum((c) => -BigInt(c.autoAssign.resetAvailableDelta));
   const resetAssignedNet = sum((c) => -BigInt(c.autoAssign.resetAssignedDelta));
+  const isRtaNegative = readyToAssign < 0n;
 
   const previews: Array<{
     id: AutoAssignStrategy;
@@ -138,6 +155,12 @@ function AutoAssignPanel({
           id: "assigned_last_month",
           label: "Assigned Last Month",
           amount: sum((c) => BigInt(c.autoAssign.assignedLastMonth)),
+        },
+        {
+          id: "reduce_overfunding",
+          label: "Reduce Overfunding",
+          amount: reduceOverfundingNet,
+          isReset: true,
         },
         {
           id: "reset_available",
@@ -179,6 +202,12 @@ function AutoAssignPanel({
           amount: sum((c) => BigInt(c.autoAssign.averageSpent)),
         },
         {
+          id: "reduce_overfunding",
+          label: "Reduce Overfunding",
+          amount: reduceOverfundingNet,
+          isReset: true,
+        },
+        {
           id: "reset_available",
           label: "Reset Available Amounts",
           amount: resetAvailableNet,
@@ -198,31 +227,46 @@ function AutoAssignPanel({
         <Zap className="h-3.5 w-3.5 text-teal-600" />
         Auto-Assign
       </h3>
+      {isRtaNegative && (
+        <p className="mb-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+          Ready to Assign is negative. Use Reduce Overfunding or Reset strategies
+          to reclaim funds first.
+        </p>
+      )}
       <div className="space-y-1.5">
-        {previews.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            disabled={busy}
-            onClick={() => onRun(p.id)}
-            className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-800 transition hover:border-teal-500 hover:bg-teal-50/60 disabled:opacity-50"
-          >
-            <span>{p.label}</span>
-            <span
-              data-money="true"
-              className={`font-semibold tabular-nums ${
-                p.isReset && p.amount > 0n
-                  ? "text-emerald-700"
-                  : p.isReset && p.amount < 0n
-                    ? "text-rose-700"
-                    : "text-teal-700"
-              }`}
+        {previews.map((p) => {
+          const blockedByNegativeRta =
+            isRtaNegative && !RECLAIM_STRATEGIES.has(p.id);
+          return (
+            <button
+              key={p.id}
+              type="button"
+              disabled={busy || blockedByNegativeRta}
+              title={
+                blockedByNegativeRta
+                  ? "Fix negative Ready to Assign before assigning more money."
+                  : undefined
+              }
+              onClick={() => onRun(p.id)}
+              className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-800 transition hover:border-teal-500 hover:bg-teal-50/60 disabled:cursor-not-allowed disabled:opacity-45"
             >
-              {p.isReset && p.amount > 0n ? "+" : ""}
-              {formatMoney(p.amount, plan)}
-            </span>
-          </button>
-        ))}
+              <span>{p.label}</span>
+              <span
+                data-money="true"
+                className={`font-semibold tabular-nums ${
+                  p.isReset && p.amount > 0n
+                    ? "text-emerald-700"
+                    : p.isReset && p.amount < 0n
+                      ? "text-rose-700"
+                      : "text-teal-700"
+                }`}
+              >
+                {p.isReset && p.amount > 0n ? "+" : ""}
+                {formatMoney(p.amount, plan)}
+              </span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -234,9 +278,11 @@ export function BudgetInspector({
   budget,
   selectedCategories,
   allVisibleCategories,
+  uncategorizedSelected = false,
   mode = "docked",
   onClose,
   onReload,
+  onMoveMoney,
   onRunAutoAssign,
   onToggleSnooze,
   onPlanUpdated,
@@ -246,9 +292,15 @@ export function BudgetInspector({
   budget: BudgetMonthViewDTO;
   selectedCategories: CategoryBudgetRowDTO[];
   allVisibleCategories: CategoryBudgetRowDTO[];
+  uncategorizedSelected?: boolean;
   mode?: "docked" | "drawer";
   onClose?: () => void;
   onReload: () => Promise<void>;
+  onMoveMoney: (params: {
+    sourceCategoryId: string | null;
+    targetCategoryId: string | null;
+    amountMilliunits: bigint;
+  }) => Promise<void>;
   onRunAutoAssign: (
     strategy: AutoAssignStrategy,
     categoryIds?: string[],
@@ -256,8 +308,17 @@ export function BudgetInspector({
   onToggleSnooze: (categoryId: string, snoozed: boolean) => Promise<void>;
   onPlanUpdated: () => Promise<void>;
 }) {
+  const { refreshAccounts, pushCommand, bumpDataVersion } = usePlan();
   const singleCategory =
     selectedCategories.length === 1 ? selectedCategories[0]! : null;
+  const isDebtTargetCategory = Boolean(
+    singleCategory &&
+      (singleCategory.isCreditCardPayment ||
+        singleCategory.pairedLoan ||
+        singleCategory.target?.behavior === "debt_pay_monthly" ||
+        singleCategory.target?.behavior === "debt_payoff_by_date"),
+  );
+  const readyToAssign = BigInt(budget.readyToAssign);
 
   const [noteDraft, setNoteDraft] = useState(singleCategory?.note ?? "");
   const [savingNote, setSavingNote] = useState(false);
@@ -320,6 +381,15 @@ export function BudgetInspector({
       setTargetAmount(0n);
       setHasDueDate(true);
       setDueDate(todayIsoDate());
+    } else if (singleCategory?.pairedLoan) {
+      setCadence("monthly");
+      setBehavior("debt_pay_monthly");
+      setTargetAmount(
+        BigInt(singleCategory.pairedLoan.minimumPaymentMilliunits ?? "0") +
+          BigInt(singleCategory.pairedLoan.escrowMilliunits ?? "0"),
+      );
+      setHasDueDate(true);
+      setDueDate(todayIsoDate());
     } else {
       setCadence("monthly");
       setBehavior("set_aside");
@@ -338,6 +408,7 @@ export function BudgetInspector({
     singleCategory?.note,
     singleCategory?.target,
     singleCategory?.isCreditCardPayment,
+    singleCategory?.pairedLoan,
   ]);
 
   const handleSaveIncome = async () => {
@@ -375,7 +446,7 @@ export function BudgetInspector({
     if (!isPayoffByDate && targetAmount <= 0n) return;
     setSavingTarget(true);
     try {
-      const effBehavior: TargetBehavior = singleCategory.isCreditCardPayment
+      const effBehavior: TargetBehavior = isDebtTargetCategory
         ? behavior === "debt_pay_monthly"
           ? "debt_pay_monthly"
           : "debt_payoff_by_date"
@@ -388,7 +459,7 @@ export function BudgetInspector({
         {
           method: "PUT",
           body: JSON.stringify({
-            cadence: singleCategory.isCreditCardPayment ? "monthly" : cadence,
+            cadence: isDebtTargetCategory ? "monthly" : cadence,
             behavior: effBehavior,
             targetAmountMilliunits: isPayoffByDate ? "0" : targetAmount.toString(),
             dayOfWeek: cadence === "weekly" ? dayOfWeek : null,
@@ -472,8 +543,37 @@ export function BudgetInspector({
             targetAccount={recordPayAccount}
             suggestedAmountMilliunits={recordPaySuggested}
             categoryIdForLoan={recordPayLoanCatId}
-            onRecorded={async () => {
-              await onReload();
+            onRecorded={async (
+              createdTxId: string,
+              payload: RecordPaymentPayload,
+            ) => {
+              const acctName = recordPayAccount.name;
+              let currentId = createdTxId;
+              pushCommand({
+                label: `Record Payment to ${acctName}`,
+                undo: async () => {
+                  await apiFetch(
+                    `/api/plans/${plan.id}/transactions/${currentId}?confirmReconciledEdit=true`,
+                    { method: "DELETE" },
+                  );
+                  await Promise.all([onReload(), refreshAccounts()]);
+                  bumpDataVersion();
+                },
+                redo: async () => {
+                  const recreated = await apiFetch<{ id: string }>(
+                    `/api/plans/${plan.id}/transactions`,
+                    {
+                      method: "POST",
+                      body: JSON.stringify(payload),
+                    },
+                  );
+                  currentId = recreated.id;
+                  await Promise.all([onReload(), refreshAccounts()]);
+                  bumpDataVersion();
+                },
+              });
+              await Promise.all([onReload(), refreshAccounts()]);
+              bumpDataVersion();
             }}
           />
         )}
@@ -507,6 +607,82 @@ export function BudgetInspector({
       </aside>
     );
   };
+
+  // FR-132: Virtual Uncategorized Transactions Row Selected
+  if (uncategorizedSelected && budget.uncategorized.count > 0) {
+    const uncat = budget.uncategorized;
+    const uncatCashOver = BigInt(uncat.cashOverspent);
+    const uncatCreditOver = BigInt(uncat.creditOverspent);
+    const uncatAvail = BigInt(uncat.available);
+    return wrapShell(
+      "Uncategorized Transactions",
+      <div className="space-y-4">
+        <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 shadow-xs">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-rose-800">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              Needs Categorization ({uncat.count})
+            </span>
+            <span
+              data-money="true"
+              className="rounded-full bg-rose-100 px-2.5 py-0.5 text-sm font-bold tabular-nums text-rose-700"
+            >
+              {formatMoney(uncatAvail, plan)}
+            </span>
+          </div>
+          <p className="text-xs leading-relaxed text-rose-900">
+            Uncategorized transactions on on-budget accounts still affect your
+            plan. Until you assign a category, uncategorized cash spending (
+            <strong data-money="true" className="tabular-nums">
+              {formatMoney(absBigInt(uncatCashOver), plan)}
+            </strong>
+            ) will be deducted from next month&apos;s{" "}
+            <strong>Ready to Assign</strong>
+            {uncatCreditOver < 0n ? (
+              <>
+                {" "}
+                and uncategorized credit spending (
+                <strong data-money="true" className="tabular-nums">
+                  {formatMoney(absBigInt(uncatCreditOver), plan)}
+                </strong>
+                ) creates credit card debt
+              </>
+            ) : null}
+            .
+          </p>
+          <Link
+            href={`/plans/${plan.id}/accounts/all?search=is%3Auncategorized`}
+            className="mt-3 inline-flex w-full items-center justify-center rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-rose-700"
+          >
+            Categorize in Register
+          </Link>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+          <dl className="space-y-2 text-xs">
+            <div className="flex justify-between">
+              <dt className="text-slate-600">Cash Activity</dt>
+              <dd data-money="true" className="font-medium tabular-nums">
+                {formatMoney(BigInt(uncat.cashActivity), plan)}
+              </dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-slate-600">Credit Activity</dt>
+              <dd data-money="true" className="font-medium tabular-nums">
+                {formatMoney(BigInt(uncat.creditActivity), plan)}
+              </dd>
+            </div>
+            <div className="flex justify-between border-t border-slate-100 pt-2 font-semibold">
+              <dt className="text-slate-800">Total Activity</dt>
+              <dd data-money="true" className="tabular-nums text-rose-700">
+                {formatMoney(BigInt(uncat.activity), plan)}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </div>,
+    );
+  }
 
   // STATE C: Multiple Categories Selected (FR-031)
   if (selectedCategories.length > 1) {
@@ -554,6 +730,7 @@ export function BudgetInspector({
         <AutoAssignPanel
           plan={plan}
           scopeCategories={selectedCategories}
+          readyToAssign={readyToAssign}
           busy={autoBusy}
           onRun={(s) =>
             runScopedAuto(
@@ -717,6 +894,7 @@ export function BudgetInspector({
           scopeCategories={allVisibleCategories.filter(
             (c) => !c.isCreditCardPayment,
           )}
+          readyToAssign={readyToAssign}
           busy={autoBusy}
           onRun={(s) => runScopedAuto(s)}
         />
@@ -1067,6 +1245,79 @@ export function BudgetInspector({
               </div>
             )}
           </dl>
+
+          {/* FR-134: Overspending Explanation & One-Click Cover Overspending CTA */}
+          {(BigInt(singleCategory.cashOverspent) < 0n ||
+            BigInt(singleCategory.creditOverspent) < 0n) && (
+            <div
+              className={`mt-3 rounded-lg border p-3 text-xs ${
+                BigInt(singleCategory.cashOverspent) < 0n
+                  ? "border-rose-200 bg-rose-50/80 text-rose-900"
+                  : "border-amber-200 bg-amber-50/80 text-amber-900"
+              }`}
+            >
+              <div className="mb-1 flex items-center gap-1.5 font-semibold">
+                {BigInt(singleCategory.cashOverspent) < 0n ? (
+                  <>
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                    <span>Cash Overspending</span>
+                  </>
+                ) : (
+                  <>
+                    <CreditCard className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>Credit Overspending</span>
+                  </>
+                )}
+              </div>
+              <p className="leading-relaxed opacity-90">
+                {BigInt(singleCategory.cashOverspent) < 0n ? (
+                  <>
+                    You overspent this category by{" "}
+                    <strong data-money="true" className="tabular-nums">
+                      {formatMoney(
+                        absBigInt(BigInt(singleCategory.cashOverspent)),
+                        plan,
+                      )}
+                    </strong>{" "}
+                    in cash. Cover it from another category or it will be
+                    deducted from next month&apos;s Ready to Assign.
+                  </>
+                ) : (
+                  <>
+                    You overspent this category by{" "}
+                    <strong data-money="true" className="tabular-nums">
+                      {formatMoney(
+                        absBigInt(BigInt(singleCategory.creditOverspent)),
+                        plan,
+                      )}
+                    </strong>{" "}
+                    on credit. Cover it now or the unpaid portion will become
+                    new credit card debt.
+                  </>
+                )}
+              </p>
+              <div className="mt-2.5">
+                <MoveMoneyPopover
+                  category={singleCategory}
+                  groups={budget.groups}
+                  readyToAssign={readyToAssign}
+                  plan={plan}
+                  onMove={onMoveMoney}
+                >
+                  <button
+                    type="button"
+                    className={`w-full rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition ${
+                      BigInt(singleCategory.cashOverspent) < 0n
+                        ? "bg-rose-600 hover:bg-rose-700"
+                        : "bg-amber-600 hover:bg-amber-700"
+                    }`}
+                  >
+                    Cover Overspending
+                  </button>
+                </MoveMoneyPopover>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1141,7 +1392,7 @@ export function BudgetInspector({
         <div className="mb-3 flex items-center justify-between">
           <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
             <TargetIcon className="h-3.5 w-3.5 text-teal-600" />
-            {singleCategory.isCreditCardPayment ? "Payment Target" : "Target"}
+            {isDebtTargetCategory ? "Payment Target" : "Target"}
           </span>
           {singleCategory.target && !editingTarget && (
             <button
@@ -1157,8 +1408,8 @@ export function BudgetInspector({
         {!singleCategory.target && !editingTarget ? (
           <div className="text-center">
             <p className="mb-3 text-xs text-slate-500">
-              {singleCategory.isCreditCardPayment
-                ? "Set a debt paydown target to pay off your card balance by a date or pay a fixed amount each month."
+              {isDebtTargetCategory
+                ? "Set a debt paydown target to pay off your balance by a date or pay a fixed amount each month."
                 : "Set a Weekly, Monthly, Yearly, or Custom Target to keep true expenses on track."}
             </p>
             <button
@@ -1171,7 +1422,7 @@ export function BudgetInspector({
           </div>
         ) : editingTarget ? (
           <form onSubmit={handleSaveTarget} className="space-y-3 text-xs">
-            {singleCategory.isCreditCardPayment ? (
+            {isDebtTargetCategory ? (
               <>
                 <div className="space-y-1.5">
                   <span className="block font-medium text-slate-700">
@@ -1528,6 +1779,7 @@ export function BudgetInspector({
       <AutoAssignPanel
         plan={plan}
         scopeCategories={[singleCategory]}
+        readyToAssign={readyToAssign}
         isCreditCard={singleCategory.isCreditCardPayment}
         busy={autoBusy}
         onRun={(s) => runScopedAuto(s, [singleCategory.id])}

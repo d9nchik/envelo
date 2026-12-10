@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { CheckCircle2, FileUp, Link2, SkipForward, Upload, X } from "lucide-react";
 import type { PlanDTO, SidebarAccountDTO } from "@/lib/types";
@@ -32,6 +32,20 @@ export function FileImportModal({
   const [loading, setLoading] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // FR-140: Sync defaultAccountId and reset dirty import state on close
+  useEffect(() => {
+    setAccountId(defaultAccountId);
+    if (!open) {
+      setFileName("");
+      setFileContent("");
+      setPreview(null);
+      setMapping(undefined);
+      setError(null);
+      setLoading(false);
+      setCommitting(false);
+    }
+  }, [open, defaultAccountId]);
 
   const amountMode: "single" | "dual" =
     mapping &&
@@ -74,6 +88,7 @@ export function FileImportModal({
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     const text = await file.text();
     setFileName(file.name);

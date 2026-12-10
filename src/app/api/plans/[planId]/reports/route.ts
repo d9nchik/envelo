@@ -33,12 +33,14 @@ export async function GET(
     const allDates = url.searchParams.get("allDates") === "true";
     const accountIdsParam = url.searchParams.get("accountIds");
     const categoryIdsParam = url.searchParams.get("categoryIds");
-    const accountIds = accountIdsParam
-      ? accountIdsParam.split(",").filter(Boolean)
-      : undefined;
-    const categoryIds = categoryIdsParam
-      ? categoryIdsParam.split(",").filter(Boolean)
-      : undefined;
+    const accountIds =
+      accountIdsParam !== null
+        ? accountIdsParam.split(",").filter(Boolean)
+        : undefined;
+    const categoryIds =
+      categoryIdsParam !== null
+        ? categoryIdsParam.split(",").filter(Boolean)
+        : undefined;
 
     const curMonth = currentMonthKey();
     const fmtOpts = {
@@ -91,7 +93,7 @@ export async function GET(
         return new NextResponse(csv, {
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
-            "Content-Disposition": `attachment; filename="spending-breakdown-${startDate}-to-${endDate}.csv"`,
+            "Content-Disposition": `attachment; filename="spending-breakdown-${report.resolvedStartDate}-to-${report.resolvedEndDate}.csv"`,
           },
         });
       }
@@ -123,7 +125,7 @@ export async function GET(
         return new NextResponse(csv, {
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
-            "Content-Disposition": `attachment; filename="spending-trends-${startMonth}-to-${endMonth}.csv"`,
+            "Content-Disposition": `attachment; filename="spending-trends-${report.resolvedStartMonth}-to-${report.resolvedEndMonth}.csv"`,
           },
         });
       }
@@ -155,7 +157,7 @@ export async function GET(
         return new NextResponse(csv, {
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
-            "Content-Disposition": `attachment; filename="net-worth-${startMonth}-to-${endMonth}.csv"`,
+            "Content-Disposition": `attachment; filename="net-worth-${report.resolvedStartMonth}-to-${report.resolvedEndMonth}.csv"`,
           },
         });
       }
@@ -224,7 +226,7 @@ export async function GET(
         return new NextResponse(csv, {
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
-            "Content-Disposition": `attachment; filename="income-vs-expense-${startMonth}-to-${endMonth}.csv"`,
+            "Content-Disposition": `attachment; filename="income-vs-expense-${report.resolvedStartMonth}-to-${report.resolvedEndMonth}.csv"`,
           },
         });
       }

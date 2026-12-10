@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import * as Popover from "@radix-ui/react-popover";
 import { ChevronLeft, ChevronRight, Download, Filter } from "lucide-react";
 import { usePlan } from "@/components/shell/PlanProvider";
@@ -174,17 +175,58 @@ function computeReportRange(
   };
 }
 
+const VALID_RANGE_PRESETS = new Set<RangePreset>([
+  "this_month",
+  "last_3_months",
+  "last_6_months",
+  "last_12_months",
+  "ytd",
+  "last_year",
+  "all_dates",
+  "custom",
+]);
+
+function parseUrlSelection(param: string | null): string[] | null {
+  if (param === null) return null; // All
+  if (param === "none" || param === "") return []; // Explicit None
+  return param.split(",").filter(Boolean);
+}
+
 export function ReflectScreen({ reportType }: { reportType: ReportType }) {
   const { plan, accounts, dataVersion } = usePlan();
-  const [rangePreset, setRangePreset] = useState<RangePreset>("last_6_months");
-  const [stepOffset, setStepOffset] = useState(0);
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+
+  // FR-141: Initialize filters from URL search params so they persist across Reflect tabs
+  const [rangePreset, setRangePreset] = useState<RangePreset>(() => {
+    const r = searchParams.get("range");
+    return r && VALID_RANGE_PRESETS.has(r as RangePreset)
+      ? (r as RangePreset)
+      : "last_6_months";
+  });
+  const [stepOffset, setStepOffset] = useState(() => {
+    const s = Number(searchParams.get("step") ?? "0");
+    return Number.isFinite(s) ? Math.trunc(s) : 0;
+  });
   const [customStart, setCustomStart] = useState(
-    () => `${addMonths(currentMonthKey(), -5)}-01`,
+    () =>
+      searchParams.get("from") || `${addMonths(currentMonthKey(), -5)}-01`,
   );
-  const [customEnd, setCustomEnd] = useState(() => todayIsoDate());
-  const [aomRangeMonths, setAomRangeMonths] = useState<6 | 12 | 24>(6);
-  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
-  const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
+  const [customEnd, setCustomEnd] = useState(
+    () => searchParams.get("to") || todayIsoDate(),
+  );
+  const [aomRangeMonths, setAomRangeMonths] = useState<6 | 12 | 24>(() => {
+    const v = Number(searchParams.get("aom") ?? "6");
+    return v === 24 ? 24 : v === 12 ? 12 : 6;
+  });
+  // null = All, [] = Select None, string[] = specific subset (FR-141)
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[] | null>(
+    () => parseUrlSelection(searchParams.get("accounts")),
+  );
+  const [selectedCategoryIds, setSelectedCategoryIds] = useState<
+    string[] | null
+  >(() => parseUrlSelection(searchParams.get("categories")));
   const [categories, setCategories] = useState<CategoryOptionDTO[]>([]);
 
   const [spendingData, setSpendingData] = useState<SpendingBreakdownDTO | null>(
@@ -251,6 +293,53 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     setStepOffset((prev) => prev + direction);
   };
 
+  // FR-141: Serialize active filters into URL search params for cross-tab persistence
+  const filterQueryString = useMemo(() => {
+    const params = new URLSearchParams();
+    if (rangePreset !== "last_6_months") params.set("range", rangePreset);
+    if (stepOffset !== 0) params.set("step", String(stepOffset));
+    if (rangePreset === "custom") {
+      if (customStart) params.set("from", customStart);
+      if (customEnd) params.set("to", customEnd);
+    }
+    if (selectedAccountIds !== null) {
+      params.set(
+        "accounts",
+        selectedAccountIds.length === 0 ? "none" : selectedAccountIds.join(","),
+      );
+    }
+    if (selectedCategoryIds !== null) {
+      params.set(
+        "categories",
+        selectedCategoryIds.length === 0
+          ? "none"
+          : selectedCategoryIds.join(","),
+      );
+    }
+    if (aomRangeMonths !== 6) params.set("aom", String(aomRangeMonths));
+    return params.toString();
+  }, [
+    rangePreset,
+    stepOffset,
+    customStart,
+    customEnd,
+    selectedAccountIds,
+    selectedCategoryIds,
+    aomRangeMonths,
+  ]);
+
+  useEffect(() => {
+    const currentQs = searchParams.toString();
+    if (filterQueryString !== currentQs) {
+      router.replace(
+        filterQueryString ? `${pathname}?${filterQueryString}` : pathname,
+        { scroll: false },
+      );
+    }
+  }, [filterQueryString, pathname, router, searchParams]);
+
+  const filterQuerySuffix = filterQueryString ? `?${filterQueryString}` : "";
+
   const buildQueryParams = useCallback(() => {
     const params = new URLSearchParams();
     params.set("type", reportType);
@@ -267,10 +356,10 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
       params.set("startMonth", activeRange.startMonth);
       params.set("endMonth", activeRange.endMonth);
     }
-    if (selectedAccountIds.length > 0) {
+    if (selectedAccountIds !== null) {
       params.set("accountIds", selectedAccountIds.join(","));
     }
-    if (selectedCategoryIds.length > 0 && reportType !== "net-worth") {
+    if (selectedCategoryIds !== null && reportType !== "net-worth") {
       params.set("categoryIds", selectedCategoryIds.join(","));
     }
     return params;
@@ -316,20 +405,21 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
 
   const toggleItem = (
     id: string,
-    list: string[],
-    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    current: string[] | null,
+    setter: React.Dispatch<React.SetStateAction<string[] | null>>,
     allIds: string[],
   ) => {
-    const next = list.includes(id)
-      ? list.filter((x) => x !== id)
-      : [...list, id];
-    setter(next.length === allIds.length ? [] : next);
+    const base = current === null ? allIds : current;
+    const next = base.includes(id)
+      ? base.filter((x) => x !== id)
+      : [...base, id];
+    setter(allIds.length > 0 && next.length === allIds.length ? null : next);
   };
 
   const toggleCategoryGroup = (groupItems: CategoryOptionDTO[]) => {
     const allIds = categories.map((c) => c.id);
     const currentSet = new Set(
-      selectedCategoryIds.length === 0 ? allIds : selectedCategoryIds,
+      selectedCategoryIds === null ? allIds : selectedCategoryIds,
     );
     const groupIds = groupItems.map((c) => c.id);
     const allGroupSelected = groupIds.every((id) => currentSet.has(id));
@@ -339,7 +429,9 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
       for (const id of groupIds) currentSet.add(id);
     }
     const next = Array.from(currentSet);
-    setSelectedCategoryIds(next.length === allIds.length ? [] : next);
+    setSelectedCategoryIds(
+      allIds.length > 0 && next.length === allIds.length ? null : next,
+    );
   };
 
   const openDrilldown = useCallback(
@@ -359,11 +451,10 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
         startDate: partial.startDate ?? activeRange.startDate,
         endDate: partial.endDate ?? activeRange.endDate,
         allDates: useAllDates,
-        accountIds:
-          selectedAccountIds.length > 0 ? selectedAccountIds : undefined,
+        accountIds: selectedAccountIds ?? undefined,
         categoryIds:
-          selectedCategoryIds.length > 0 && reportType !== "net-worth"
-            ? selectedCategoryIds
+          reportType !== "net-worth"
+            ? (selectedCategoryIds ?? undefined)
             : undefined,
       });
     },
@@ -422,7 +513,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
             return (
               <Link
                 key={tab.id}
-                href={`/plans/${plan.id}/reflect/${tab.id}`}
+                href={`/plans/${plan.id}/reflect/${tab.id}${filterQuerySuffix}`}
                 className={`border-b-2 pb-2.5 text-sm font-semibold transition ${
                   active
                     ? "border-teal-600 text-teal-700"
@@ -518,26 +609,38 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
               >
                 <Filter className="h-3.5 w-3.5 text-slate-400" />
-                {selectedAccountIds.length === 0
+                {selectedAccountIds === null
                   ? "All Accounts"
-                  : `${selectedAccountIds.length} Accounts`}
+                  : selectedAccountIds.length === 0
+                    ? "No Accounts"
+                    : `${selectedAccountIds.length} ${selectedAccountIds.length === 1 ? "Account" : "Accounts"}`}
               </button>
             </Popover.Trigger>
             <Popover.Portal>
               <Popover.Content
                 sideOffset={6}
                 align="start"
-                className="z-50 max-h-72 w-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-xl"
+                className="z-50 max-h-72 w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-xl"
               >
-                <div className="mb-2 flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-2">
                   <span className="font-semibold text-slate-700">Accounts</span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedAccountIds([])}
-                    className="text-teal-700 hover:underline"
-                  >
-                    All
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAccountIds(null)}
+                      className="font-medium text-teal-700 hover:underline"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-slate-300">|</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAccountIds([])}
+                      className="font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                    >
+                      Select None
+                    </button>
+                  </div>
                 </div>
                 <div className="space-y-1.5">
                   {accounts.map((a) => (
@@ -548,15 +651,13 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
                       <input
                         type="checkbox"
                         checked={
-                          selectedAccountIds.length === 0 ||
+                          selectedAccountIds === null ||
                           selectedAccountIds.includes(a.id)
                         }
                         onChange={() =>
                           toggleItem(
                             a.id,
-                            selectedAccountIds.length === 0
-                              ? accounts.map((x) => x.id)
-                              : selectedAccountIds,
+                            selectedAccountIds,
                             setSelectedAccountIds,
                             accounts.map((x) => x.id),
                           )
@@ -578,9 +679,11 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
                 >
                   <Filter className="h-3.5 w-3.5 text-slate-400" />
-                  {selectedCategoryIds.length === 0
+                  {selectedCategoryIds === null
                     ? "All Categories"
-                    : `${selectedCategoryIds.length} Categories`}
+                    : selectedCategoryIds.length === 0
+                      ? "No Categories"
+                      : `${selectedCategoryIds.length} ${selectedCategoryIds.length === 1 ? "Category" : "Categories"}`}
                 </button>
               </Popover.Trigger>
               <Popover.Portal>
@@ -596,22 +699,31 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setSelectedCategoryIds([])}
+                        onClick={() => setSelectedCategoryIds(null)}
                         className="font-medium text-teal-700 hover:underline"
                       >
                         Select All
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategoryIds([])}
+                        className="font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                      >
+                        Select None
                       </button>
                     </div>
                   </div>
                   <div className="space-y-3">
                     {groupedCategories.map((grp) => {
                       const allChecked =
-                        selectedCategoryIds.length === 0 ||
+                        selectedCategoryIds === null ||
                         grp.items.every((c) =>
                           selectedCategoryIds.includes(c.id),
                         );
                       const someChecked =
                         !allChecked &&
+                        selectedCategoryIds !== null &&
                         grp.items.some((c) =>
                           selectedCategoryIds.includes(c.id),
                         );
@@ -637,15 +749,13 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
                                 <input
                                   type="checkbox"
                                   checked={
-                                    selectedCategoryIds.length === 0 ||
+                                    selectedCategoryIds === null ||
                                     selectedCategoryIds.includes(c.id)
                                   }
                                   onChange={() =>
                                     toggleItem(
                                       c.id,
-                                      selectedCategoryIds.length === 0
-                                        ? categories.map((x) => x.id)
-                                        : selectedCategoryIds,
+                                      selectedCategoryIds,
                                       setSelectedCategoryIds,
                                       categories.map((x) => x.id),
                                     )

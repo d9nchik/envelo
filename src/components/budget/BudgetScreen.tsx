@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import * as Popover from "@radix-ui/react-popover";
 import {
@@ -22,15 +23,17 @@ import {
   AlertTriangle,
   CalendarClock,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CreditCard,
   EyeOff,
+  FolderInput,
   GripVertical,
   History,
   Info,
   PanelRight,
-  Pencil,
   Plus,
   Redo2,
   Search,
@@ -46,25 +49,27 @@ import type {
   BudgetMonthViewDTO,
   CategoryBudgetRowDTO,
   CategoryGroupBudgetDTO,
+  CategoryOptionDTO,
   PlanDTO,
 } from "@/lib/types";
 import { usePlan } from "@/components/shell/PlanProvider";
 import {
   useConfirm,
-  usePrompt,
   useToast,
 } from "@/components/ui/UiFeedbackProvider";
 import {
   addMonths,
+  currentMonthKey,
   formatMoney,
   formatMonthLong,
   formatMonthShort,
   parseMonthKey,
   toMonthKey,
 } from "@/domain/formatting";
-import { maxBigInt } from "@/domain/milliunits";
+import { absBigInt, maxBigInt, minBigInt } from "@/domain/milliunits";
 import { apiFetch, ApiError } from "@/lib/client-api";
 import { MoneyInput } from "@/components/ui/MoneyInput";
+import { CategoryCombobox } from "@/components/register/CategoryCombobox";
 import { BudgetInspector } from "./BudgetInspector";
 import { MoveMoneyPopover } from "./MoveMoneyPopover";
 import { ActivityModal } from "./ActivityModal";
@@ -120,38 +125,303 @@ function SortableGroupWrapper({
   );
 }
 
+function GroupEditPopover({
+  group,
+  onRename,
+  onHideGroup,
+  onDelete,
+  children,
+}: {
+  group: CategoryGroupBudgetDTO;
+  onRename: (group: CategoryGroupBudgetDTO, newName: string) => Promise<void>;
+  onHideGroup: (group: CategoryGroupBudgetDTO) => Promise<void>;
+  onDelete: (group: CategoryGroupBudgetDTO) => void;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState(group.name);
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) setName(group.name);
+      }}
+    >
+      <Popover.Trigger asChild>{children}</Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          sideOffset={6}
+          align="start"
+          onClick={(e) => e.stopPropagation()}
+          className="z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-xl"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const trimmed = name.trim();
+              if (!trimmed || trimmed === group.name) {
+                setOpen(false);
+                return;
+              }
+              setBusy(true);
+              try {
+                await onRename(group, trimmed);
+                setOpen(false);
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="space-y-2.5"
+          >
+            <div>
+              <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                Group Name
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await onHideGroup(group);
+                      setOpen(false);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 font-medium text-slate-600 hover:bg-slate-100"
+                >
+                  <EyeOff className="h-3 w-3" />
+                  Hide
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setOpen(false);
+                    onDelete(group);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2 py-1 font-medium text-rose-600 hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Delete
+                </button>
+              </div>
+              <button
+                type="submit"
+                disabled={busy || !name.trim()}
+                className="rounded-md bg-teal-600 px-3 py-1 font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+              >
+                OK
+              </button>
+            </div>
+          </form>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function CategoryEditPopover({
+  cat,
+  userGroups,
+  onRename,
+  onMoveToGroup,
+  onHide,
+  onDelete,
+  children,
+}: {
+  cat: CategoryBudgetRowDTO;
+  userGroups: CategoryGroupBudgetDTO[];
+  onRename: (cat: CategoryBudgetRowDTO, newName: string) => Promise<void>;
+  onMoveToGroup: (cat: CategoryBudgetRowDTO, targetGroupId: string) => Promise<void>;
+  onHide: (cat: CategoryBudgetRowDTO) => void;
+  onDelete: (cat: CategoryBudgetRowDTO) => void;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState(cat.name);
+  const [groupId, setGroupId] = useState(cat.groupId);
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          setName(cat.name);
+          setGroupId(cat.groupId);
+        }
+      }}
+    >
+      <Popover.Trigger asChild>{children}</Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          sideOffset={6}
+          align="start"
+          onClick={(e) => e.stopPropagation()}
+          className="z-50 w-68 rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-xl"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const trimmed = name.trim();
+              if (!trimmed) return;
+              setBusy(true);
+              try {
+                if (trimmed !== cat.name) {
+                  await onRename(cat, trimmed);
+                }
+                if (groupId && groupId !== cat.groupId) {
+                  await onMoveToGroup(cat, groupId);
+                }
+                setOpen(false);
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="space-y-2.5"
+          >
+            <div>
+              <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                Category Name
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+              />
+            </div>
+
+            {userGroups.length > 1 && (
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <FolderInput className="h-3 w-3" />
+                  Move to Group
+                </label>
+                <select
+                  value={groupId}
+                  onChange={(e) => setGroupId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                >
+                  {userGroups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setOpen(false);
+                    onHide(cat);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 font-medium text-slate-600 hover:bg-slate-100"
+                >
+                  <EyeOff className="h-3 w-3" />
+                  Hide
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setOpen(false);
+                    onDelete(cat);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2 py-1 font-medium text-rose-600 hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Delete
+                </button>
+              </div>
+              <button
+                type="submit"
+                disabled={busy || !name.trim()}
+                className="rounded-md bg-teal-600 px-3 py-1 font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+              >
+                OK
+              </button>
+            </div>
+          </form>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
 function SortableCategoryRow({
   cat,
   plan,
   budget,
+  userGroups,
   checked,
+  editingAssignedInitialText,
+  isEditingAssigned,
   progressBarsOn,
   differentiateWithoutColor,
   onRowClick,
   onToggleCheck,
+  onStartEditAssigned,
+  onCancelEditAssigned,
   onAssign,
+  onAssignAndNavigate,
   onMoveMoney,
   onOpenActivity,
-  onRename,
+  onRenameDirect,
+  onMoveToGroup,
   onHide,
   onDelete,
 }: {
   cat: CategoryBudgetRowDTO;
   plan: PlanDTO;
   budget: BudgetMonthViewDTO;
+  userGroups: CategoryGroupBudgetDTO[];
   checked: boolean;
+  isEditingAssigned: boolean;
+  editingAssignedInitialText?: string;
   progressBarsOn: boolean;
   differentiateWithoutColor: boolean;
   onRowClick: (e: React.MouseEvent) => void;
   onToggleCheck: () => void;
+  onStartEditAssigned: () => void;
+  onCancelEditAssigned: () => void;
   onAssign: (categoryId: string, prevVal: bigint, nextVal: bigint) => Promise<void>;
+  onAssignAndNavigate: (
+    categoryId: string,
+    prevVal: bigint,
+    nextVal: bigint,
+    nav: "enter" | "tab" | "shift-tab",
+  ) => Promise<void>;
   onMoveMoney: (params: {
     sourceCategoryId: string | null;
     targetCategoryId: string | null;
     amountMilliunits: bigint;
   }) => Promise<void>;
   onOpenActivity: () => void;
-  onRename: (cat: CategoryBudgetRowDTO) => void;
+  onRenameDirect: (cat: CategoryBudgetRowDTO, newName: string) => Promise<void>;
+  onMoveToGroup: (cat: CategoryBudgetRowDTO, targetGroupId: string) => Promise<void>;
   onHide: (cat: CategoryBudgetRowDTO) => void;
   onDelete: (cat: CategoryBudgetRowDTO) => void;
 }) {
@@ -168,8 +438,6 @@ function SortableCategoryRow({
     opacity: isDragging ? 0.5 : 1,
   };
 
-  const [editingAssigned, setEditingAssigned] = useState(false);
-
   const assigned = BigInt(cat.assigned);
   const activity = BigInt(cat.activity);
   const available = BigInt(cat.available);
@@ -179,13 +447,20 @@ function SortableCategoryRow({
 
   let pillClass = "bg-slate-100 text-slate-600 hover:bg-slate-200";
   let a11yIcon: React.ReactNode = null;
+  let alwaysShowIcon: React.ReactNode = null;
 
   if (cashOver < 0n) {
     pillClass = differentiateWithoutColor
       ? "border-2 border-red-900 bg-red-600 text-white hover:bg-red-700"
       : "bg-red-600 text-white hover:bg-red-700";
     a11yIcon = <XCircle className="h-3 w-3 shrink-0" />;
-  } else if (creditOver < 0n || tEval.status === "underfunded") {
+  } else if (creditOver < 0n) {
+    // FR-134: Credit Overspending always shows amber pill + CreditCard icon
+    pillClass = differentiateWithoutColor
+      ? "border-2 border-dashed border-amber-700 bg-amber-200 text-amber-950 hover:bg-amber-300"
+      : "bg-amber-200 text-amber-950 hover:bg-amber-300";
+    alwaysShowIcon = <CreditCard className="h-3 w-3 shrink-0" />;
+  } else if (tEval.status === "underfunded") {
     pillClass = differentiateWithoutColor
       ? "border-2 border-dashed border-amber-700 bg-amber-200 text-amber-950 hover:bg-amber-300"
       : "bg-amber-200 text-amber-950 hover:bg-amber-300";
@@ -197,7 +472,7 @@ function SortableCategoryRow({
     a11yIcon = <Check className="h-3 w-3 shrink-0" />;
   }
 
-  let progressBarColor = "bg-teal-500";
+  let progressBarColor = "bg-emerald-400/75";
   let statusSubtitle = "";
   if (cashOver < 0n) {
     progressBarColor = "bg-red-500";
@@ -271,9 +546,29 @@ function SortableCategoryRow({
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate font-medium text-slate-900">
-              {cat.name}
-            </span>
+            {!cat.isCreditCardPayment ? (
+              <CategoryEditPopover
+                cat={cat}
+                userGroups={userGroups}
+                onRename={onRenameDirect}
+                onMoveToGroup={onMoveToGroup}
+                onHide={onHide}
+                onDelete={onDelete}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => e.stopPropagation()}
+                  title="Edit category"
+                  className="truncate text-left font-medium text-slate-900 underline-offset-2 hover:text-teal-700 hover:underline"
+                >
+                  {cat.name}
+                </button>
+              </CategoryEditPopover>
+            ) : (
+              <span className="truncate font-medium text-slate-900">
+                {cat.name}
+              </span>
+            )}
             {cat.note && (
               <span title={cat.note} className="text-slate-400">
                 <StickyNote className="h-3.5 w-3.5" />
@@ -295,52 +590,17 @@ function SortableCategoryRow({
                 {cat.scheduledCount} upcoming
               </span>
             )}
-            {!cat.isCreditCardPayment && (
-              <span className="ml-auto flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRename(cat);
-                  }}
-                  title="Rename category"
-                  className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                >
-                  <Pencil className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onHide(cat);
-                  }}
-                  title="Hide category"
-                  className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                >
-                  <EyeOff className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDelete(cat);
-                  }}
-                  title="Delete category"
-                  className="rounded p-1 text-slate-400 hover:bg-red-100 hover:text-red-600"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </span>
-            )}
           </div>
 
           {progressBarsOn &&
             (tEval.hasTarget ||
               BigInt(cat.scheduledOutflows) > 0n ||
               cashOver < 0n ||
-              creditOver < 0n) &&
+              creditOver < 0n ||
+              available > 0n ||
+              BigInt(tEval.spentMilliunits) > 0n) &&
             (() => {
-              // FR-094: YNAB-style dual-segment bar (hatched spent + solid remaining)
+              // FR-094 / FR-136: YNAB-style dual-segment bar (hatched spent + solid remaining)
               const spent = BigInt(tEval.spentMilliunits);
               const totalGoal = maxBigInt(
                 BigInt(tEval.totalToAssign),
@@ -366,9 +626,11 @@ function SortableCategoryRow({
               const stripedClass =
                 cashOver < 0n
                   ? "progress-striped-rose"
-                  : creditOver < 0n || tEval.status === "underfunded"
-                    ? "progress-striped-amber"
-                    : "progress-striped-emerald";
+                  : cat.targetSnoozed
+                    ? "progress-striped-slate"
+                    : creditOver < 0n || tEval.status === "underfunded"
+                      ? "progress-striped-amber"
+                      : "progress-striped-emerald";
 
               return (
                 <div className="mt-1">
@@ -397,33 +659,38 @@ function SortableCategoryRow({
         </div>
       </div>
 
-      {/* ASSIGNED cell */}
+      {/* ASSIGNED cell (FR-135 spreadsheet flow) */}
       <div
         className="flex justify-end"
         onClick={(e) => {
           e.stopPropagation();
-          setEditingAssigned(true);
+          onStartEditAssigned();
         }}
       >
-        {editingAssigned ? (
+        {isEditingAssigned ? (
           <MoneyInput
             valueMilliunits={assigned}
+            initialText={editingAssignedInitialText}
             formatSettings={plan}
             autoFocus
             ariaLabel={`Assigned for ${cat.name}`}
             onCommit={async (nextVal) => {
-              setEditingAssigned(false);
+              onCancelEditAssigned();
               if (nextVal !== assigned) {
                 await onAssign(cat.id, assigned, nextVal);
               }
             }}
-            onCancel={() => setEditingAssigned(false)}
+            onCommitAndNavigate={async (nextVal, nav) => {
+              await onAssignAndNavigate(cat.id, assigned, nextVal, nav);
+            }}
+            onCancel={onCancelEditAssigned}
             className="w-28 rounded-md border border-teal-500 bg-white px-2 py-1 text-sm font-medium text-slate-900 ring-2 ring-teal-500/20"
           />
         ) : (
           <button
             type="button"
             data-money="true"
+            onFocus={onStartEditAssigned}
             className="w-28 rounded-md px-2 py-1 text-right font-medium tabular-nums text-slate-800 transition hover:bg-slate-100"
           >
             {formatMoney(assigned, plan)}
@@ -455,24 +722,34 @@ function SortableCategoryRow({
         )}
       </div>
 
-      {/* AVAILABLE pill */}
+      {/* AVAILABLE pill (FR-134, FR-135: $0.00 pill is non-clickable) */}
       <div className="flex justify-end" onClick={(e) => e.stopPropagation()}>
-        <MoveMoneyPopover
-          category={cat}
-          groups={budget.groups}
-          readyToAssign={BigInt(budget.readyToAssign)}
-          plan={plan}
-          onMove={onMoveMoney}
-        >
-          <button
-            type="button"
+        {available === 0n ? (
+          <span
             data-money="true"
-            className={`inline-flex min-w-[92px] items-center justify-end gap-1 rounded-full px-2.5 py-0.5 text-right text-xs font-bold tabular-nums transition ${pillClass}`}
+            className={`inline-flex min-w-[92px] items-center justify-end gap-1 rounded-full px-2.5 py-0.5 text-right text-xs font-bold tabular-nums ${pillClass.replace(/hover:bg-\S+/g, "")}`}
           >
-            {differentiateWithoutColor && a11yIcon}
-            {formatMoney(available, plan)}
-          </button>
-        </MoveMoneyPopover>
+            {alwaysShowIcon ?? (differentiateWithoutColor ? a11yIcon : null)}
+            {formatMoney(0n, plan)}
+          </span>
+        ) : (
+          <MoveMoneyPopover
+            category={cat}
+            groups={budget.groups}
+            readyToAssign={BigInt(budget.readyToAssign)}
+            plan={plan}
+            onMove={onMoveMoney}
+          >
+            <button
+              type="button"
+              data-money="true"
+              className={`inline-flex min-w-[92px] items-center justify-end gap-1 rounded-full px-2.5 py-0.5 text-right text-xs font-bold tabular-nums transition ${pillClass}`}
+            >
+              {alwaysShowIcon ?? (differentiateWithoutColor ? a11yIcon : null)}
+              {formatMoney(available, plan)}
+            </button>
+          </MoveMoneyPopover>
+        )}
       </div>
     </div>
   );
@@ -502,7 +779,6 @@ export function BudgetScreen({
   const router = useRouter();
   const searchParams = useSearchParams();
   const { confirm, confirmChoice } = useConfirm();
-  const prompt = usePrompt();
   const { toast } = useToast();
 
   const [budget, setBudget] = useState<BudgetMonthViewDTO>(initialBudget);
@@ -519,6 +795,17 @@ export function BudgetScreen({
   const [inspectorDrawerOpen, setInspectorDrawerOpen] = useState(false);
   const [deletingCategory, setDeletingCategory] =
     useState<CategoryBudgetRowDTO | null>(null);
+  const [deletingGroup, setDeletingGroup] =
+    useState<CategoryGroupBudgetDTO | null>(null);
+
+  // FR-132: Uncategorized virtual row selection
+  const [uncategorizedSelected, setUncategorizedSelected] = useState(false);
+
+  // FR-135: Lifted spreadsheet Assigned editor state
+  const [editingAssigned, setEditingAssigned] = useState<{
+    categoryId: string;
+    initialText?: string;
+  } | null>(null);
 
   // Month note inline editor (FR-019)
   const [editingMonthNote, setEditingMonthNote] = useState(false);
@@ -530,11 +817,14 @@ export function BudgetScreen({
     () => parseMonthKey(initialBudget.monthKey).year,
   );
 
-  // Quick Assign popover (FR-022)
+  // Quick Assign & Fix This popovers (FR-022, FR-133)
   const [quickAssignOpen, setQuickAssignOpen] = useState(false);
   const [quickAssignTab, setQuickAssignTab] = useState<"auto" | "manual">("auto");
   const [manualTargetCat, setManualTargetCat] = useState("");
   const [manualAmount, setManualAmount] = useState<bigint>(0n);
+  const [fixThisOpen, setFixThisOpen] = useState(false);
+  const [fixSourceCatId, setFixSourceCatId] = useState("");
+  const [fixAmount, setFixAmount] = useState<bigint>(0n);
 
   // Modals
   const [recentMovesOpen, setRecentMovesOpen] = useState(false);
@@ -543,6 +833,7 @@ export function BudgetScreen({
     title: string;
     categoryId?: string;
     groupId?: string;
+    uncategorized?: boolean;
   } | null>(null);
 
   // Inline create group/category
@@ -577,19 +868,57 @@ export function BudgetScreen({
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
   );
 
-  // Filter groups/categories by active Focused View + inline search (FR-032, FR-033, FR-093)
-  const overspentCount = useMemo(
-    () =>
-      budget.groups
-        .flatMap((g) => g.categories)
-        .filter(
-          (c) =>
-            BigInt(c.cashOverspent) < 0n ||
-            BigInt(c.creditOverspent) < 0n ||
-            BigInt(c.available) < 0n,
-        ).length,
+  // Filter groups/categories by active Focused View + inline search (FR-032, FR-033, FR-093, FR-130, FR-132)
+  const allBudgetCategories = useMemo(
+    () => budget.groups.flatMap((g) => g.categories),
     [budget.groups],
   );
+  const userGroups = useMemo(
+    () => budget.groups.filter((g) => !g.isSystem),
+    [budget.groups],
+  );
+  const hasUncategorized = (budget.uncategorized?.count ?? 0) > 0;
+
+  const {
+    overspentCount,
+    underfundedCount,
+    overfundedCount,
+    moneyAvailableCount,
+    snoozedCount,
+  } = useMemo(() => {
+    let overspent = hasUncategorized ? 1 : 0;
+    let underfunded = 0;
+    let overfunded = 0;
+    let moneyAvailable = 0;
+    let snoozed = 0;
+    for (const c of allBudgetCategories) {
+      if (
+        BigInt(c.cashOverspent) < 0n ||
+        BigInt(c.creditOverspent) < 0n ||
+        BigInt(c.available) < 0n
+      ) {
+        overspent++;
+      }
+      if (BigInt(c.autoAssign.underfunded) > 0n) underfunded++;
+      if (BigInt(c.autoAssign.reduceOverfundingDelta ?? "0") < 0n) overfunded++;
+      if (BigInt(c.available) > 0n) moneyAvailable++;
+      if (c.targetSnoozed) snoozed++;
+    }
+    return {
+      overspentCount: overspent,
+      underfundedCount: underfunded,
+      overfundedCount: overfunded,
+      moneyAvailableCount: moneyAvailable,
+      snoozedCount: snoozed,
+    };
+  }, [allBudgetCategories, hasUncategorized]);
+
+  const showUncategorizedRow = useMemo(() => {
+    if (!hasUncategorized) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (q && !"uncategorized transactions".includes(q)) return false;
+    return activeView === "all" || activeView === "overspent";
+  }, [hasUncategorized, searchQuery, activeView]);
 
   const visibleGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -615,11 +944,7 @@ export function BudgetScreen({
       if (activeView === "underfunded")
         return BigInt(c.autoAssign.underfunded) > 0n;
       if (activeView === "overfunded") {
-        if (!c.target) return false;
-        return (
-          BigInt(c.assigned) > BigInt(c.targetEval.totalToAssign) &&
-          BigInt(c.available) > 0n
-        );
+        return BigInt(c.autoAssign.reduceOverfundingDelta ?? "0") < 0n;
       }
       if (activeView === "money_available") return BigInt(c.available) > 0n;
       if (activeView.startsWith("custom:")) {
@@ -643,6 +968,39 @@ export function BudgetScreen({
   const allVisibleCategories = useMemo(
     () => visibleGroups.flatMap((g) => g.categories),
     [visibleGroups],
+  );
+
+  const visibleExpandedCategories = useMemo(
+    () =>
+      visibleGroups.flatMap((g) => (g.collapsed ? [] : g.categories)),
+    [visibleGroups],
+  );
+
+  const budgetComboboxCategories = useMemo<CategoryOptionDTO[]>(
+    () =>
+      budget.groups.flatMap((g) =>
+        g.categories.map((c) => ({
+          id: c.id,
+          groupId: g.id,
+          groupName: g.name,
+          name: c.name,
+          isRta: false,
+          isCreditCardPayment: c.isCreditCardPayment,
+          hidden: c.hidden,
+          availableMilliunits: c.available,
+          cashOverspentMilliunits: c.cashOverspent,
+          creditOverspentMilliunits: c.creditOverspent,
+        })),
+      ),
+    [budget.groups],
+  );
+
+  const fundedComboboxCategories = useMemo(
+    () =>
+      budgetComboboxCategories.filter(
+        (c) => BigInt(c.availableMilliunits ?? "0") > 0n,
+      ),
+    [budgetComboboxCategories],
   );
 
   const selectedCategories = useMemo(
@@ -704,6 +1062,8 @@ export function BudgetScreen({
       }
       if (e.key === "Escape") {
         setSelectedIds([]);
+        setUncategorizedSelected(false);
+        setEditingAssigned(null);
         return;
       }
       if ((e.metaKey || e.ctrlKey) && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
@@ -727,9 +1087,29 @@ export function BudgetScreen({
         }
         return;
       }
+      // FR-135: Enter or digit on a single selected row opens its Assigned editor
+      if (
+        selectedCategories.length === 1 &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        const cat = selectedCategories[0]!;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          setEditingAssigned({ categoryId: cat.id });
+          return;
+        }
+        if (/^[0-9.\-=]$/.test(e.key)) {
+          e.preventDefault();
+          setEditingAssigned({ categoryId: cat.id, initialText: e.key });
+          return;
+        }
+      }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         if (allVisibleCategories.length === 0) return;
         e.preventDefault();
+        setUncategorizedSelected(false);
         const lastId = selectedIds[selectedIds.length - 1];
         const curIdx = lastId
           ? allVisibleCategories.findIndex((c) => c.id === lastId)
@@ -803,6 +1183,33 @@ export function BudgetScreen({
     });
   };
 
+  // FR-135: Spreadsheet Assigned keyboard navigation (Enter / Tab / Shift+Tab)
+  const handleAssignAndNavigate = async (
+    categoryId: string,
+    prevVal: bigint,
+    nextVal: bigint,
+    nav: "enter" | "tab" | "shift-tab",
+  ) => {
+    const idx = visibleExpandedCategories.findIndex((c) => c.id === categoryId);
+    const nextIdx = nav === "shift-tab" ? idx - 1 : idx + 1;
+    const nextCat =
+      nextIdx >= 0 && nextIdx < visibleExpandedCategories.length
+        ? visibleExpandedCategories[nextIdx]!
+        : null;
+
+    if (nextCat) {
+      setSelectedIds([nextCat.id]);
+      setUncategorizedSelected(false);
+      setEditingAssigned({ categoryId: nextCat.id });
+    } else {
+      setEditingAssigned(null);
+    }
+
+    if (nextVal !== prevVal) {
+      await handleAssign(categoryId, prevVal, nextVal);
+    }
+  };
+
   const handleMoveMoney = async (params: {
     sourceCategoryId: string | null;
     targetCategoryId: string | null;
@@ -856,6 +1263,18 @@ export function BudgetScreen({
     categoryIds?: string[],
   ) => {
     const ym = budget.monthKey;
+    const reclaimStrategies = new Set<AutoAssignStrategy>([
+      "reduce_overfunding",
+      "reset_available",
+      "reset_assigned",
+    ]);
+    if (BigInt(budget.readyToAssign) < 0n && !reclaimStrategies.has(strategy)) {
+      toast({
+        title: "Ready to Assign is negative — fix over-assignment first",
+        tone: "error",
+      });
+      return;
+    }
     let capToRta = false;
 
     // FR-091: When Ready to Assign is positive but smaller than total Underfunded,
@@ -998,14 +1417,11 @@ export function BudgetScreen({
     await reloadBudget();
   };
 
-  const handleRenameGroup = async (grp: CategoryGroupBudgetDTO) => {
-    if (grp.isSystem) return;
-    const nextName = await prompt({
-      title: "Rename Category Group",
-      defaultValue: grp.name,
-      confirmLabel: "Rename",
-    });
-    if (!nextName || !nextName.trim() || nextName.trim() === grp.name) return;
+  const handleRenameGroupDirect = async (
+    grp: CategoryGroupBudgetDTO,
+    nextName: string,
+  ) => {
+    if (grp.isSystem || !nextName.trim() || nextName.trim() === grp.name) return;
     await apiFetch(`/api/plans/${plan.id}/category-groups/${grp.id}`, {
       method: "PATCH",
       body: JSON.stringify({ name: nextName.trim() }),
@@ -1013,20 +1429,54 @@ export function BudgetScreen({
     await reloadBudget();
   };
 
+  const handleHideGroup = async (grp: CategoryGroupBudgetDTO) => {
+    if (grp.isSystem) return;
+    await apiFetch(`/api/plans/${plan.id}/category-groups/${grp.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ hideCategories: true }),
+    });
+    const childSet = new Set(grp.categories.map((c) => c.id));
+    setSelectedIds((prev) => prev.filter((id) => !childSet.has(id)));
+    toast({ title: `Hid categories in "${grp.name}"`, tone: "info" });
+    await reloadBudget();
+  };
+
   const handleDeleteGroup = async (grp: CategoryGroupBudgetDTO) => {
     if (grp.isSystem) return;
+    const hasLocalActivity = grp.categories.some(
+      (c) =>
+        BigInt(c.available) !== 0n ||
+        BigInt(c.assigned) !== 0n ||
+        BigInt(c.activity) !== 0n ||
+        (c.scheduledCount ?? 0) > 0,
+    );
+    if (hasLocalActivity) {
+      setDeletingGroup(grp);
+      return;
+    }
+
     const ok = await confirm({
       title: `Delete "${grp.name}"?`,
-      description: `Delete category group "${grp.name}" and its categories?`,
+      description: `Delete category group "${grp.name}" and its ${grp.categories.length} ${grp.categories.length === 1 ? "category" : "categories"}?`,
       confirmLabel: "Delete Group",
       tone: "danger",
     });
     if (!ok) return;
-    await apiFetch(`/api/plans/${plan.id}/category-groups/${grp.id}`, {
-      method: "DELETE",
-    });
-    toast({ title: `Deleted group "${grp.name}"`, tone: "info" });
-    await reloadBudget();
+    try {
+      await apiFetch(`/api/plans/${plan.id}/category-groups/${grp.id}`, {
+        method: "DELETE",
+      });
+      toast({ title: `Deleted group "${grp.name}"`, tone: "info" });
+      await reloadBudget();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "REASSIGN_REQUIRED") {
+        setDeletingGroup(grp);
+      } else {
+        setErrorBanner(
+          err instanceof ApiError ? err.message : "Failed to delete group",
+        );
+      }
+    }
   };
 
   const handleCreateCategory = async (e: React.FormEvent, groupId: string) => {
@@ -1041,16 +1491,26 @@ export function BudgetScreen({
     await reloadBudget();
   };
 
-  const handleRenameCategory = async (cat: CategoryBudgetRowDTO) => {
-    const nextName = await prompt({
-      title: "Rename Category",
-      defaultValue: cat.name,
-      confirmLabel: "Rename",
-    });
-    if (!nextName || !nextName.trim() || nextName.trim() === cat.name) return;
+  const handleRenameCategoryDirect = async (
+    cat: CategoryBudgetRowDTO,
+    nextName: string,
+  ) => {
+    if (!nextName.trim() || nextName.trim() === cat.name) return;
     await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
       method: "PATCH",
       body: JSON.stringify({ name: nextName.trim() }),
+    });
+    await reloadBudget();
+  };
+
+  const handleMoveCategoryToGroup = async (
+    cat: CategoryBudgetRowDTO,
+    targetGroupId: string,
+  ) => {
+    if (!targetGroupId || targetGroupId === cat.groupId) return;
+    await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ groupId: targetGroupId }),
     });
     await reloadBudget();
   };
@@ -1103,6 +1563,22 @@ export function BudgetScreen({
   };
 
   const handleConfirmReassignDelete = async (reassignCategoryId: string) => {
+    if (deletingGroup) {
+      await apiFetch(
+        `/api/plans/${plan.id}/category-groups/${deletingGroup.id}?reassignCategoryId=${encodeURIComponent(reassignCategoryId)}`,
+        { method: "DELETE" },
+      );
+      const childSet = new Set(deletingGroup.categories.map((c) => c.id));
+      setSelectedIds((prev) => prev.filter((id) => !childSet.has(id)));
+      toast({
+        title: `Deleted group "${deletingGroup.name}" and reassigned history`,
+        tone: "success",
+      });
+      setDeletingGroup(null);
+      await reloadBudget();
+      bumpDataVersion();
+      return;
+    }
     if (!deletingCategory) return;
     await apiFetch(
       `/api/plans/${plan.id}/categories/${deletingCategory.id}?reassignCategoryId=${encodeURIComponent(reassignCategoryId)}`,
@@ -1235,6 +1711,9 @@ export function BudgetScreen({
         ? "You assigned more than you have"
         : "All Money Assigned";
 
+  const todayMonth = currentMonthKey();
+  const todayYear = parseMonthKey(todayMonth).year;
+  const isCurrentMonth = budget.monthKey === todayMonth;
   const prevMonth = addMonths(budget.monthKey, -1);
   const nextMonth = addMonths(budget.monthKey, 1);
   const canGoNext = nextMonth <= budget.maxAccessibleMonth;
@@ -1247,7 +1726,7 @@ export function BudgetScreen({
     g.categories.map((c) => `cat:${c.id}`),
   );
 
-  // FR-091: Live preview totals for Header Assign -> Auto popover
+  // FR-091 / FR-133: Live preview totals for Header Assign -> Auto popover
   const nonCcCategories = useMemo(
     () =>
       budget.groups
@@ -1255,46 +1734,95 @@ export function BudgetScreen({
         .filter((c) => !c.isCreditCardPayment),
     [budget.groups],
   );
+  const totalReclaimableOverfunding = useMemo(
+    () =>
+      allBudgetCategories.reduce(
+        (acc, c) => acc + -BigInt(c.autoAssign.reduceOverfundingDelta ?? "0"),
+        0n,
+      ),
+    [allBudgetCategories],
+  );
   const autoAssignHeaderPreviews = useMemo(() => {
     const sum = (fn: (c: CategoryBudgetRowDTO) => bigint) =>
       nonCcCategories.reduce((acc, c) => acc + fn(c), 0n);
-    return [
+    const list: Array<{
+      id: AutoAssignStrategy;
+      label: string;
+      amount: bigint;
+      isReclaim?: boolean;
+    }> = [
       {
-        id: "underfunded" as AutoAssignStrategy,
+        id: "underfunded",
         label: "Underfunded",
         amount: sum((c) => BigInt(c.autoAssign.underfunded)),
       },
       {
-        id: "assigned_last_month" as AutoAssignStrategy,
+        id: "assigned_last_month",
         label: "Assigned Last Month",
         amount: sum((c) => BigInt(c.autoAssign.assignedLastMonth)),
       },
       {
-        id: "spent_last_month" as AutoAssignStrategy,
+        id: "spent_last_month",
         label: "Spent Last Month",
         amount: sum((c) => BigInt(c.autoAssign.spentLastMonth)),
       },
       {
-        id: "average_assigned" as AutoAssignStrategy,
+        id: "average_assigned",
         label: "Average Assigned",
         amount: sum((c) => BigInt(c.autoAssign.averageAssigned)),
       },
       {
-        id: "average_spent" as AutoAssignStrategy,
+        id: "average_spent",
         label: "Average Spent",
         amount: sum((c) => BigInt(c.autoAssign.averageSpent)),
       },
+      {
+        id: "reduce_overfunding",
+        label: "Reduce Overfunding",
+        amount: totalReclaimableOverfunding,
+        isReclaim: true,
+      },
     ];
-  }, [nonCcCategories]);
+    return list;
+  }, [nonCcCategories, totalReclaimableOverfunding]);
 
-  const builtInViews: Array<{ id: ActiveViewFilter; label: string; count?: number }> = [
-    { id: "all", label: "All" },
-    { id: "overspent", label: "Overspent", count: overspentCount },
-    { id: "snoozed", label: "Snoozed" },
-    { id: "underfunded", label: "Underfunded" },
-    { id: "overfunded", label: "Overfunded" },
-    { id: "money_available", label: "Money Available" },
-  ];
+  // FR-130: Conditional Overspent pill (hidden when 0) & live counts on all built-in filter pills
+  const builtInViews = useMemo(() => {
+    const views: Array<{
+      id: ActiveViewFilter;
+      label: string;
+      count?: number;
+      alert?: boolean;
+    }> = [{ id: "all", label: "All" }];
+    if (overspentCount > 0) {
+      views.push({
+        id: "overspent",
+        label: "Overspent",
+        count: overspentCount,
+        alert: true,
+      });
+    }
+    views.push(
+      { id: "underfunded", label: "Underfunded", count: underfundedCount },
+      { id: "overfunded", label: "Overfunded", count: overfundedCount },
+      {
+        id: "money_available",
+        label: "Money Available",
+        count: moneyAvailableCount,
+      },
+    );
+    if (snoozedCount > 0 || activeView === "snoozed") {
+      views.push({ id: "snoozed", label: "Snoozed", count: snoozedCount });
+    }
+    return views;
+  }, [
+    overspentCount,
+    underfundedCount,
+    overfundedCount,
+    moneyAvailableCount,
+    snoozedCount,
+    activeView,
+  ]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -1357,6 +1885,7 @@ export function BudgetScreen({
                       const mk = toMonthKey(pickerYear, idx + 1);
                       const disabled = mk > budget.maxAccessibleMonth;
                       const active = mk === budget.monthKey;
+                      const isToday = mk === todayMonth;
                       return (
                         <button
                           key={mk}
@@ -1366,34 +1895,80 @@ export function BudgetScreen({
                             setMonthPickerOpen(false);
                             router.push(`/plans/${plan.id}/budget/${mk}`);
                           }}
-                          className={`rounded-lg py-1.5 text-xs font-medium transition ${
+                          className={`relative rounded-lg py-1.5 text-xs font-medium transition ${
                             active
                               ? "bg-teal-600 text-white"
                               : disabled
                                 ? "cursor-not-allowed text-slate-300"
-                                : "text-slate-700 hover:bg-slate-100"
+                                : isToday
+                                  ? "bg-teal-50 font-semibold text-teal-800 ring-1 ring-teal-400 hover:bg-teal-100"
+                                  : "text-slate-700 hover:bg-slate-100"
                           }`}
                         >
                           {formatMonthShort(mk).split(" ")[0]}
+                          {isToday && (
+                            <span
+                              aria-hidden="true"
+                              className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${
+                                active ? "bg-white" : "bg-teal-600"
+                              }`}
+                            />
+                          )}
                         </button>
                       );
                     })}
                   </div>
+                  {(pickerYear !== todayYear || !isCurrentMonth) && (
+                    <div className="mt-2.5 border-t border-slate-100 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPickerYear(todayYear);
+                          setMonthPickerOpen(false);
+                          router.push(`/plans/${plan.id}/budget/${todayMonth}`);
+                        }}
+                        className="w-full rounded-lg bg-slate-100 py-1.5 text-xs font-semibold text-teal-700 transition hover:bg-teal-50"
+                      >
+                        Today ({formatMonthShort(todayMonth)})
+                      </button>
+                    </div>
+                  )}
                 </Popover.Content>
               </Popover.Portal>
             </Popover.Root>
 
-            <button
-              type="button"
-              disabled={!canGoNext}
-              onClick={() =>
-                router.push(`/plans/${plan.id}/budget/${nextMonth}`)
+            <span
+              title={
+                !canGoNext
+                  ? "Before you can move to next month, you need to assign money this month."
+                  : undefined
               }
-              aria-label="Next Month"
-              className="rounded-lg border border-slate-200 p-1.5 text-slate-600 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex"
             >
-              <ChevronRight className="h-4 w-4" />
-            </button>
+              <button
+                type="button"
+                disabled={!canGoNext}
+                onClick={() =>
+                  router.push(`/plans/${plan.id}/budget/${nextMonth}`)
+                }
+                aria-label="Next Month"
+                className="rounded-lg border border-slate-200 p-1.5 text-slate-600 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </span>
+
+            {!isCurrentMonth && (
+              <button
+                type="button"
+                onClick={() =>
+                  router.push(`/plans/${plan.id}/budget/${todayMonth}`)
+                }
+                className="ml-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-700 transition hover:bg-teal-100"
+              >
+                Today
+              </button>
+            )}
           </div>
 
           {/* Monthly Budget Note (FR-019) */}
@@ -1537,138 +2112,297 @@ export function BudgetScreen({
             </Popover.Portal>
           </Popover.Root>
 
-          {/* Quick Assign Popover (FR-022) */}
-          <Popover.Root
-            open={quickAssignOpen}
-            onOpenChange={(next) => {
-              setQuickAssignOpen(next);
-              if (next) {
-                setManualAmount(rta > 0n ? rta : 0n);
-                const firstCat = budget.groups.flatMap((g) => g.categories)[0];
-                setManualTargetCat(firstCat?.id ?? "");
-              }
-            }}
-          >
-            <Popover.Trigger asChild>
-              <button
-                type="button"
-                className="rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-teal-700"
-              >
-                Assign
-              </button>
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Content
-                sideOffset={8}
-                align="end"
-                className="z-50 w-72 rounded-xl border border-slate-200 bg-white p-4 text-slate-900 shadow-xl"
-              >
-                <div className="mb-3 grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => setQuickAssignTab("auto")}
-                    className={`rounded-md py-1 ${
-                      quickAssignTab === "auto"
-                        ? "bg-white text-teal-700 shadow-2xs"
-                        : "text-slate-600"
-                    }`}
-                  >
-                    Auto
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuickAssignTab("manual")}
-                    className={`rounded-md py-1 ${
-                      quickAssignTab === "manual"
-                        ? "bg-white text-teal-700 shadow-2xs"
-                        : "text-slate-600"
-                    }`}
-                  >
-                    Manually
-                  </button>
-                </div>
-
-                {quickAssignTab === "auto" ? (
-                  <div className="space-y-1.5 text-xs">
-                    {autoAssignHeaderPreviews.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={async () => {
-                          setQuickAssignOpen(false);
-                          await handleRunAutoAssign(p.id);
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 font-medium hover:border-teal-500 hover:bg-teal-50"
-                      >
-                        <span>{p.label}</span>
-                        <span
-                          data-money="true"
-                          className="font-semibold tabular-nums text-teal-700"
-                        >
-                          {formatMoney(p.amount, plan)}
-                        </span>
-                      </button>
-                    ))}
+          {/* FR-133: Positive RTA -> Quick Assign; Negative RTA -> Red Fix This; Zero RTA -> neutral banner only */}
+          {rta < 0n ? (
+            <Popover.Root
+              open={fixThisOpen}
+              onOpenChange={(next) => {
+                setFixThisOpen(next);
+                if (next) {
+                  const deficit = absBigInt(rta);
+                  const bestFunded =
+                    fundedComboboxCategories.find(
+                      (c) => BigInt(c.availableMilliunits ?? "0") >= deficit,
+                    ) ?? fundedComboboxCategories[0];
+                  setFixSourceCatId(bestFunded?.id ?? "");
+                  const bestAvail = BigInt(
+                    bestFunded?.availableMilliunits ?? "0",
+                  );
+                  setFixAmount(
+                    bestAvail > 0n ? minBigInt(deficit, bestAvail) : deficit,
+                  );
+                }
+              }}
+            >
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-rose-700"
+                >
+                  Fix This
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  sideOffset={8}
+                  align="end"
+                  className="z-50 w-80 rounded-xl border border-rose-200 bg-white p-4 text-xs text-slate-900 shadow-xl"
+                >
+                  <div className="mb-2 flex items-center gap-1.5 text-sm font-bold text-rose-700">
+                    <AlertTriangle className="h-4 w-4" />
+                    You assigned {formatMoney(absBigInt(rta), plan)} more than
+                    you have
                   </div>
-                ) : (
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (!manualTargetCat || manualAmount <= 0n) return;
-                      await handleMoveMoney({
-                        sourceCategoryId: null,
-                        targetCategoryId: manualTargetCat,
-                        amountMilliunits: manualAmount,
-                      });
-                      setQuickAssignOpen(false);
-                    }}
-                    className="space-y-3 text-xs"
-                  >
-                    <div>
-                      <label className="mb-1 block font-medium text-slate-700">
-                        Amount
-                      </label>
-                      <MoneyInput
-                        valueMilliunits={manualAmount}
-                        formatSettings={plan}
-                        onCommit={setManualAmount}
-                        onLiveChange={setManualAmount}
-                        ariaLabel="Quick Assign Amount"
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block font-medium text-slate-700">
-                        To Category
-                      </label>
-                      <select
-                        value={manualTargetCat}
-                        onChange={(e) => setManualTargetCat(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
-                      >
-                        {budget.groups.map((g) => (
-                          <optgroup key={g.id} label={g.name}>
-                            {g.categories.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </optgroup>
-                        ))}
-                      </select>
-                    </div>
+                  <p className="mb-3 text-slate-600">
+                    Reclaim money from overfunded or funded categories to bring
+                    Ready to Assign back to{" "}
+                    <strong data-money="true">{formatMoney(0n, plan)}</strong>.
+                  </p>
+
+                  {totalReclaimableOverfunding > 0n && (
                     <button
-                      type="submit"
-                      disabled={manualAmount <= 0n || !manualTargetCat}
-                      className="w-full rounded-lg bg-teal-600 py-1.5 font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+                      type="button"
+                      onClick={async () => {
+                        setFixThisOpen(false);
+                        await handleRunAutoAssign("reduce_overfunding");
+                      }}
+                      className="mb-3 flex w-full items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 font-semibold text-emerald-800 transition hover:bg-emerald-100"
                     >
-                      Assign Money
+                      <span>Reduce Overfunding</span>
+                      <span data-money="true" className="tabular-nums">
+                        +{formatMoney(totalReclaimableOverfunding, plan)}
+                      </span>
                     </button>
-                  </form>
-                )}
-              </Popover.Content>
-            </Popover.Portal>
-          </Popover.Root>
+                  )}
+
+                  {fundedComboboxCategories.length > 0 && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!fixSourceCatId || fixAmount <= 0n) return;
+                        await handleMoveMoney({
+                          sourceCategoryId: fixSourceCatId,
+                          targetCategoryId: null,
+                          amountMilliunits: fixAmount,
+                        });
+                        setFixThisOpen(false);
+                      }}
+                      className="space-y-2.5 border-t border-slate-100 pt-2.5"
+                    >
+                      <div>
+                        <label className="mb-1 block font-medium text-slate-700">
+                          Move money back from
+                        </label>
+                        <CategoryCombobox
+                          plan={plan}
+                          categories={fundedComboboxCategories}
+                          value={fixSourceCatId}
+                          onChange={(cid) => {
+                            setFixSourceCatId(cid);
+                            const chosen = fundedComboboxCategories.find(
+                              (c) => c.id === cid,
+                            );
+                            if (chosen?.availableMilliunits) {
+                              setFixAmount(
+                                minBigInt(
+                                  absBigInt(rta),
+                                  BigInt(chosen.availableMilliunits),
+                                ),
+                              );
+                            }
+                          }}
+                          allowClear={false}
+                          includeCreditCardPayments={true}
+                          placeholder="Select funded category..."
+                          ariaLabel="Source category to fix negative Ready to Assign"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-medium text-slate-700">
+                          Amount to return to Ready to Assign
+                        </label>
+                        <MoneyInput
+                          valueMilliunits={fixAmount}
+                          formatSettings={plan}
+                          onCommit={setFixAmount}
+                          onLiveChange={setFixAmount}
+                          ariaLabel="Fix Amount"
+                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={!fixSourceCatId || fixAmount <= 0n}
+                        className="w-full rounded-lg bg-rose-600 py-1.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        Move to Ready to Assign
+                      </button>
+                    </form>
+                  )}
+
+                  {budget.futureAssignedByMonth.length > 0 && (
+                    <div className="mt-3 border-t border-slate-100 pt-2.5">
+                      <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Money Assigned in Future Months
+                      </div>
+                      <div className="space-y-1">
+                        {budget.futureAssignedByMonth.map((f) => (
+                          <Link
+                            key={f.monthKey}
+                            href={`/plans/${plan.id}/budget/${f.monthKey}`}
+                            onClick={() => setFixThisOpen(false)}
+                            className="flex items-center justify-between rounded-md px-2 py-1 text-teal-700 hover:bg-slate-50"
+                          >
+                            <span className="font-medium">
+                              {formatMonthLong(f.monthKey)}
+                            </span>
+                            <span
+                              data-money="true"
+                              className="font-semibold tabular-nums"
+                            >
+                              {formatMoney(BigInt(f.assigned), plan)}
+                            </span>
+                          </Link>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+          ) : rta > 0n ? (
+            <Popover.Root
+              open={quickAssignOpen}
+              onOpenChange={(next) => {
+                setQuickAssignOpen(next);
+                if (next) {
+                  setManualAmount(rta);
+                  const firstCat = budget.groups.flatMap((g) => g.categories)[0];
+                  setManualTargetCat(firstCat?.id ?? "");
+                }
+              }}
+            >
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  className="rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-teal-700"
+                >
+                  Assign
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  sideOffset={8}
+                  align="end"
+                  className="z-50 w-76 rounded-xl border border-slate-200 bg-white p-4 text-slate-900 shadow-xl"
+                >
+                  <div className="mb-3 grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setQuickAssignTab("auto")}
+                      className={`rounded-md py-1 ${
+                        quickAssignTab === "auto"
+                          ? "bg-white text-teal-700 shadow-2xs"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      Auto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickAssignTab("manual")}
+                      className={`rounded-md py-1 ${
+                        quickAssignTab === "manual"
+                          ? "bg-white text-teal-700 shadow-2xs"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      Manually
+                    </button>
+                  </div>
+
+                  {quickAssignTab === "auto" ? (
+                    <div className="space-y-1.5 text-xs">
+                      {autoAssignHeaderPreviews.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={async () => {
+                            setQuickAssignOpen(false);
+                            await handleRunAutoAssign(p.id);
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 font-medium hover:border-teal-500 hover:bg-teal-50"
+                        >
+                          <span>{p.label}</span>
+                          <span
+                            data-money="true"
+                            className={`font-semibold tabular-nums ${
+                              p.isReclaim && p.amount > 0n
+                                ? "text-emerald-700"
+                                : "text-teal-700"
+                            }`}
+                          >
+                            {p.isReclaim && p.amount > 0n ? "+" : ""}
+                            {formatMoney(p.amount, plan)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!manualTargetCat || manualAmount <= 0n) return;
+                        await handleMoveMoney({
+                          sourceCategoryId: null,
+                          targetCategoryId: manualTargetCat,
+                          amountMilliunits: manualAmount,
+                        });
+                        setQuickAssignOpen(false);
+                      }}
+                      className="space-y-3 text-xs"
+                    >
+                      <div>
+                        <label className="mb-1 block font-medium text-slate-700">
+                          Amount
+                        </label>
+                        <MoneyInput
+                          valueMilliunits={manualAmount}
+                          formatSettings={plan}
+                          onCommit={setManualAmount}
+                          onLiveChange={setManualAmount}
+                          ariaLabel="Quick Assign Amount"
+                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-medium text-slate-700">
+                          To Category
+                        </label>
+                        <CategoryCombobox
+                          plan={plan}
+                          categories={budgetComboboxCategories}
+                          value={manualTargetCat}
+                          onChange={setManualTargetCat}
+                          allowClear={false}
+                          includeCreditCardPayments={true}
+                          placeholder="Search categories..."
+                          ariaLabel="Quick Assign Category"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={manualAmount <= 0n || !manualTargetCat}
+                        className="w-full rounded-lg bg-teal-600 py-1.5 font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+                      >
+                        Assign Money
+                      </button>
+                    </form>
+                  )}
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+          ) : null}
         </div>
 
         {/* FR-085: Responsive Inspector Toggle Button (all viewports) */}
@@ -1699,21 +2433,32 @@ export function BudgetScreen({
               onClick={() => setActiveView(v.id)}
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
                 activeView === v.id
-                  ? v.id === "overspent"
+                  ? v.alert
                     ? "bg-rose-600 text-white shadow-2xs"
                     : "bg-teal-600 text-white shadow-2xs"
-                  : v.id === "overspent" && (v.count ?? 0) > 0
+                  : v.alert && (v.count ?? 0) > 0
                     ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               }`}
             >
-              <span>{v.label}</span>
-              {v.count !== undefined && v.count > 0 && (
+              {v.alert && v.count !== undefined && v.count > 0 && (
                 <span
                   className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
                     activeView === v.id
                       ? "bg-white/25 text-white"
                       : "bg-rose-600 text-white"
+                  }`}
+                >
+                  {v.count}
+                </span>
+              )}
+              <span>{v.label}</span>
+              {!v.alert && v.count !== undefined && v.count > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
+                    activeView === v.id
+                      ? "bg-white/25 text-white"
+                      : "bg-slate-200/80 text-slate-600"
                   }`}
                 >
                   {v.count}
@@ -1935,12 +2680,96 @@ export function BudgetScreen({
               items={[...allGroupSortableIds, ...allCategorySortableIds]}
               strategy={verticalListSortingStrategy}
             >
-              {visibleGroups.length === 0 ? (
-                <div className="py-16 text-center text-sm text-slate-400">
-                  {searchQuery.trim()
-                    ? `No categories match "${searchQuery.trim()}".`
-                    : "No categories match this Focused View."}
+              {/* FR-132: Pinned Virtual Uncategorized Transactions Top Row */}
+              {showUncategorizedRow && (
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedIds([]);
+                    setUncategorizedSelected(true);
+                    if (
+                      typeof window !== "undefined" &&
+                      window.innerWidth < 1024
+                    ) {
+                      setInspectorDrawerOpen(true);
+                    }
+                  }}
+                  className={`grid cursor-pointer grid-cols-[minmax(220px,1fr)_130px_120px_140px] items-center border-b border-rose-200 px-3 py-2.5 text-sm transition ${
+                    uncategorizedSelected
+                      ? "bg-rose-100/80"
+                      : "bg-rose-50/70 hover:bg-rose-100/60"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2 pr-3 pl-5">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+                    <span className="truncate font-semibold text-rose-900">
+                      Uncategorized Transactions
+                    </span>
+                    <span className="shrink-0 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      {budget.uncategorized.count}
+                    </span>
+                  </div>
+                  <div className="pr-2 text-right font-medium text-slate-400">
+                    —
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      data-money="true"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActivityTarget({
+                          title: "Uncategorized Transactions",
+                          uncategorized: true,
+                        });
+                      }}
+                      className="rounded-md px-2 py-1 text-right tabular-nums text-rose-800 underline decoration-rose-300 underline-offset-2 transition hover:bg-rose-100"
+                    >
+                      {formatMoney(BigInt(budget.uncategorized.activity), plan)}
+                    </button>
+                  </div>
+                  <div className="flex justify-end">
+                    <span
+                      data-money="true"
+                      className="inline-flex min-w-[92px] items-center justify-end gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-right text-xs font-bold tabular-nums text-white"
+                    >
+                      {differentiateWithoutColor && (
+                        <XCircle className="h-3 w-3 shrink-0" />
+                      )}
+                      {formatMoney(BigInt(budget.uncategorized.available), plan)}
+                    </span>
+                  </div>
                 </div>
+              )}
+
+              {visibleGroups.length === 0 && !showUncategorizedRow ? (
+                activeView === "overspent" && overspentCount === 0 ? (
+                  <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
+                    <CheckCircle2 className="h-10 w-10 text-emerald-500" />
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900">
+                        All overspending covered!
+                      </div>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        You have no overspent categories in{" "}
+                        {formatMonthLong(budget.monthKey)}.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView("all")}
+                      className="rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-teal-700"
+                    >
+                      View All Categories
+                    </button>
+                  </div>
+                ) : (
+                  <div className="py-16 text-center text-sm text-slate-400">
+                    {searchQuery.trim()
+                      ? `No categories match "${searchQuery.trim()}".`
+                      : "No categories match this Focused View."}
+                  </div>
+                )
               ) : (
                 visibleGroups.map((grp) => {
                   const grpActivity = BigInt(grp.activity);
@@ -2003,38 +2832,38 @@ export function BudgetScreen({
                               <ChevronDown className="h-3.5 w-3.5" />
                             )}
                           </button>
-                          <span className="truncate">{grp.name}</span>
+                          {!grp.isSystem ? (
+                            <GroupEditPopover
+                              group={grp}
+                              onRename={handleRenameGroupDirect}
+                              onHideGroup={handleHideGroup}
+                              onDelete={handleDeleteGroup}
+                            >
+                              <button
+                                type="button"
+                                title="Edit category group"
+                                className="truncate text-left underline-offset-2 hover:text-teal-700 hover:underline"
+                              >
+                                {grp.name}
+                              </button>
+                            </GroupEditPopover>
+                          ) : (
+                            <span className="truncate">{grp.name}</span>
+                          )}
 
                           {!grp.isSystem && (
-                            <span className="ml-1 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setAddingCatGroupId(grp.id);
-                                  setNewCatName("");
-                                }}
-                                title="Add Category"
-                                className="rounded p-1 text-teal-700 hover:bg-teal-100"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRenameGroup(grp)}
-                                title="Rename group"
-                                className="rounded p-1 text-slate-500 hover:bg-slate-200"
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteGroup(grp)}
-                                title="Delete group"
-                                className="rounded p-1 text-slate-500 hover:bg-red-100 hover:text-red-600"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAddingCatGroupId(grp.id);
+                                setNewCatName("");
+                              }}
+                              title="Add Category"
+                              aria-label={`Add category to ${grp.name}`}
+                              className="ml-1 rounded p-1 text-teal-700 opacity-70 transition hover:bg-teal-100 hover:opacity-100"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
                           )}
                         </div>
 
@@ -2115,12 +2944,22 @@ export function BudgetScreen({
                             cat={cat}
                             plan={plan}
                             budget={budget}
+                            userGroups={userGroups}
                             checked={selectedIds.includes(cat.id)}
+                            isEditingAssigned={
+                              editingAssigned?.categoryId === cat.id
+                            }
+                            editingAssignedInitialText={
+                              editingAssigned?.categoryId === cat.id
+                                ? editingAssigned.initialText
+                                : undefined
+                            }
                             progressBarsOn={progressBarsOn}
                             differentiateWithoutColor={
                               differentiateWithoutColor
                             }
                             onRowClick={(e) => {
+                              setUncategorizedSelected(false);
                               if (e.metaKey || e.ctrlKey) {
                                 setSelectedIds((prev) =>
                                   prev.includes(cat.id)
@@ -2138,14 +2977,26 @@ export function BudgetScreen({
                                 }
                               }
                             }}
-                            onToggleCheck={() =>
+                            onToggleCheck={() => {
+                              setUncategorizedSelected(false);
                               setSelectedIds((prev) =>
                                 prev.includes(cat.id)
                                   ? prev.filter((x) => x !== cat.id)
                                   : [...prev, cat.id],
+                              );
+                            }}
+                            onStartEditAssigned={() => {
+                              setUncategorizedSelected(false);
+                              setSelectedIds([cat.id]);
+                              setEditingAssigned({ categoryId: cat.id });
+                            }}
+                            onCancelEditAssigned={() =>
+                              setEditingAssigned((cur) =>
+                                cur?.categoryId === cat.id ? null : cur,
                               )
                             }
                             onAssign={handleAssign}
+                            onAssignAndNavigate={handleAssignAndNavigate}
                             onMoveMoney={handleMoveMoney}
                             onOpenActivity={() =>
                               setActivityTarget({
@@ -2153,7 +3004,8 @@ export function BudgetScreen({
                                 categoryId: cat.id,
                               })
                             }
-                            onRename={handleRenameCategory}
+                            onRenameDirect={handleRenameCategoryDirect}
+                            onMoveToGroup={handleMoveCategoryToGroup}
                             onHide={(c) => handleHideCategory(c, true)}
                             onDelete={handleDeleteCategory}
                           />
@@ -2167,8 +3019,10 @@ export function BudgetScreen({
             </SortableContext>
           </DndContext>
 
-          {/* Hidden Categories Drawer (FR-025) */}
-          {budget.hiddenCategories.categories.length > 0 && (
+          {/* Hidden Categories Drawer (FR-025, FR-136: hidden during active Focused View or search) */}
+          {activeView === "all" &&
+            !searchQuery.trim() &&
+            budget.hiddenCategories.categories.length > 0 && (
             <div onClick={(e) => e.stopPropagation()} className="mt-4">
               <div className="grid grid-cols-[minmax(220px,1fr)_130px_120px_140px] items-center border-y border-slate-200 bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600">
                 <button
@@ -2235,9 +3089,11 @@ export function BudgetScreen({
               budget={budget}
               selectedCategories={selectedCategories}
               allVisibleCategories={allVisibleCategories}
+              uncategorizedSelected={uncategorizedSelected}
               mode="docked"
               onClose={() => setInspectorDockedOpen(false)}
               onReload={reloadBudget}
+              onMoveMoney={handleMoveMoney}
               onRunAutoAssign={handleRunAutoAssign}
               onToggleSnooze={handleToggleSnooze}
               onPlanUpdated={refreshPlan}
@@ -2253,9 +3109,11 @@ export function BudgetScreen({
               budget={budget}
               selectedCategories={selectedCategories}
               allVisibleCategories={allVisibleCategories}
+              uncategorizedSelected={uncategorizedSelected}
               mode="drawer"
               onClose={() => setInspectorDrawerOpen(false)}
               onReload={reloadBudget}
+              onMoveMoney={handleMoveMoney}
               onRunAutoAssign={handleRunAutoAssign}
               onToggleSnooze={handleToggleSnooze}
               onPlanUpdated={refreshPlan}
@@ -2266,12 +3124,16 @@ export function BudgetScreen({
 
       {/* Modals */}
       <DeleteCategoryModal
-        open={Boolean(deletingCategory)}
+        open={Boolean(deletingCategory || deletingGroup)}
         onOpenChange={(open) => {
-          if (!open) setDeletingCategory(null);
+          if (!open) {
+            setDeletingCategory(null);
+            setDeletingGroup(null);
+          }
         }}
         plan={plan}
         category={deletingCategory}
+        group={deletingGroup}
         groups={budget.groups}
         onConfirm={handleConfirmReassignDelete}
       />
@@ -2287,6 +3149,7 @@ export function BudgetScreen({
           title={activityTarget.title}
           categoryId={activityTarget.categoryId}
           groupId={activityTarget.groupId}
+          uncategorized={activityTarget.uncategorized}
         />
       )}
 

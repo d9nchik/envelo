@@ -111,3 +111,12 @@ html.dark textarea {
     #fda4af 8px
   );
 }
+.progress-striped-slate {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #94a3b8,
+    #94a3b8 4px,
+    #cbd5e1 4px,
+    #cbd5e1 8px
+  );
+}

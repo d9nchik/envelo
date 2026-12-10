@@ -15,6 +15,7 @@ const subTxSchema = z.object({
   payeeName: z.string().max(120).nullable().optional(),
   memo: z.string().max(300).optional(),
   amountMilliunits: z.string(),
+  peerCleared: z.enum(["uncleared", "cleared", "reconciled"]).optional(),
 });
 
 const createTxSchema = z.object({
@@ -26,6 +27,7 @@ const createTxSchema = z.object({
   memo: z.string().max(500).optional(),
   amountMilliunits: z.string(),
   cleared: z.enum(["uncleared", "cleared", "reconciled"]).optional(),
+  peerCleared: z.enum(["uncleared", "cleared", "reconciled"]).optional(),
   approved: z.boolean().optional(),
   flagColor: z
     .enum(["red", "orange", "yellow", "green", "blue", "purple"])

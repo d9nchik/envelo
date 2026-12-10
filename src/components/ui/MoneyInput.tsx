@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   evaluateMoneyExpression,
   milliunitsToInputString,
@@ -20,6 +20,15 @@ interface MoneyInputProps {
   onCommit: (nextMilliunits: bigint) => void;
   onLiveChange?: (nextMilliunits: bigint) => void;
   onCancel?: () => void;
+  /** Optional initial text seed (e.g. when opened by typing a digit); skips select-all on focus */
+  initialText?: string;
+  /** Optional spreadsheet navigation callback for Enter / Tab / Shift+Tab (FR-135) */
+  onCommitAndNavigate?: (
+    nextMilliunits: bigint,
+    nav: "enter" | "tab" | "shift-tab",
+  ) => void;
+  /** Optional form submit callback on Enter or Cmd/Ctrl+Enter (FR-139) */
+  onEnterSubmit?: (nextMilliunits: bigint, metaOrCtrl: boolean) => void;
   placeholder?: string;
   className?: string;
   autoFocus?: boolean;
@@ -37,6 +46,9 @@ export function MoneyInput({
   onCommit,
   onLiveChange,
   onCancel,
+  initialText,
+  onCommitAndNavigate,
+  onEnterSubmit,
   placeholder = "0.00",
   className = "",
   autoFocus = false,
@@ -47,15 +59,19 @@ export function MoneyInput({
   const numSpec = getNumberFormatSpec(formatSettings.numberFormat);
 
   const [text, setText] = useState(() =>
-    valueMilliunits === 0n
-      ? ""
-      : milliunitsToInputString(valueMilliunits, currency.decimals),
+    initialText !== undefined
+      ? initialText
+      : valueMilliunits === 0n
+        ? ""
+        : milliunitsToInputString(valueMilliunits, currency.decimals),
   );
   const [focused, setFocused] = useState(false);
   const [error, setError] = useState(false);
+  const skipNextBlurCommitRef = useRef(false);
+  const hasInitialTextRef = useRef(initialText !== undefined);
 
   useEffect(() => {
-    if (focused) return;
+    if (focused || hasInitialTextRef.current) return;
     setText(
       valueMilliunits === 0n
         ? ""
@@ -64,14 +80,14 @@ export function MoneyInput({
     setError(false);
   }, [valueMilliunits, currency.decimals, focused]);
 
-  const commit = () => {
+  const evaluateText = (): { ok: true; value: bigint } | { ok: false } => {
     const trimmed = text.trim();
     if (!trimmed) {
       if (allowEmptyAsZero) {
         setError(false);
-        onCommit(0n);
+        return { ok: true, value: 0n };
       }
-      return;
+      return { ok: false };
     }
     try {
       const evaluated = evaluateMoneyExpression(trimmed, {
@@ -84,10 +100,19 @@ export function MoneyInput({
           ? ""
           : milliunitsToInputString(evaluated, currency.decimals),
       );
-      onCommit(evaluated);
+      return { ok: true, value: evaluated };
     } catch {
       setError(true);
+      return { ok: false };
     }
+  };
+
+  const commit = (): { ok: true; value: bigint } | { ok: false } => {
+    const res = evaluateText();
+    if (res.ok) {
+      onCommit(res.value);
+    }
+    return res;
   };
 
   return (
@@ -100,7 +125,13 @@ export function MoneyInput({
       placeholder={placeholder}
       onFocus={(e) => {
         setFocused(true);
-        e.currentTarget.select();
+        if (hasInitialTextRef.current) {
+          hasInitialTextRef.current = false;
+          const len = e.currentTarget.value.length;
+          e.currentTarget.setSelectionRange(len, len);
+        } else {
+          e.currentTarget.select();
+        }
       }}
       onChange={(e) => {
         const nextText = e.target.value;
@@ -126,14 +157,47 @@ export function MoneyInput({
       }}
       onBlur={() => {
         setFocused(false);
+        if (skipNextBlurCommitRef.current) {
+          skipNextBlurCommitRef.current = false;
+          return;
+        }
         commit();
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
           e.preventDefault();
+          const metaOrCtrl = e.metaKey || e.ctrlKey;
+          if (onEnterSubmit) {
+            const res = evaluateText();
+            if (res.ok) {
+              skipNextBlurCommitRef.current = true;
+              onCommit(res.value);
+              onEnterSubmit(res.value, metaOrCtrl);
+            }
+            e.stopPropagation();
+            return;
+          }
+          if (onCommitAndNavigate) {
+            const res = evaluateText();
+            if (res.ok) {
+              skipNextBlurCommitRef.current = true;
+              onCommitAndNavigate(res.value, "enter");
+            }
+            e.stopPropagation();
+            return;
+          }
           commit();
+        } else if (e.key === "Tab" && onCommitAndNavigate) {
+          e.preventDefault();
+          const res = evaluateText();
+          if (res.ok) {
+            skipNextBlurCommitRef.current = true;
+            onCommitAndNavigate(res.value, e.shiftKey ? "shift-tab" : "tab");
+          }
+          e.stopPropagation();
         } else if (e.key === "Escape") {
           e.preventDefault();
+          skipNextBlurCommitRef.current = true;
           setError(false);
           setText(
             valueMilliunits === 0n

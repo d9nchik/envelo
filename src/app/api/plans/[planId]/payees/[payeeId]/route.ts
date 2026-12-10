@@ -37,8 +37,8 @@ export async function DELETE(
     const user = await requireUser();
     const { planId, payeeId } = await context.params;
     await requirePlanAccess(user.id, planId, { minRole: "editor" });
-    await deletePayee(planId, payeeId);
-    return jsonOk({ ok: true });
+    const snapshot = await deletePayee(planId, payeeId);
+    return jsonOk({ ok: true, snapshot });
   } catch (err) {
     return handleRouteError(err);
   }

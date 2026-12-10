@@ -1,15 +1,17 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import type {
   CategoryBudgetRowDTO,
   CategoryGroupBudgetDTO,
+  CategoryOptionDTO,
   PlanDTO,
 } from "@/lib/types";
 import { formatMoney } from "@/domain/formatting";
 import { absBigInt } from "@/domain/milliunits";
 import { MoneyInput } from "@/components/ui/MoneyInput";
+import { CategoryCombobox } from "@/components/register/CategoryCombobox";
 
 export function MoveMoneyPopover({
   category,
@@ -32,18 +34,58 @@ export function MoveMoneyPopover({
 }) {
   const available = BigInt(category.available);
   const isCoverMode = available < 0n;
-  const defaultAmount = isCoverMode ? absBigInt(available) : available;
+  const deficit = isCoverMode ? absBigInt(available) : 0n;
+  const defaultAmount = isCoverMode ? deficit : available;
 
   const [open, setOpen] = useState(false);
   const [amount, setAmount] = useState<bigint>(defaultAmount);
   const [counterparty, setCounterparty] = useState<string>("__rta__");
   const [submitting, setSubmitting] = useState(false);
 
+  const comboboxCategories = useMemo<CategoryOptionDTO[]>(() => {
+    const out: CategoryOptionDTO[] = [];
+    for (const g of groups) {
+      for (const c of g.categories) {
+        if (c.id === category.id) continue;
+        if (isCoverMode && BigInt(c.available) <= 0n) continue;
+        out.push({
+          id: c.id,
+          groupId: g.id,
+          groupName: g.name,
+          name: c.name,
+          isRta: false,
+          isCreditCardPayment: c.isCreditCardPayment,
+          hidden: c.hidden,
+          availableMilliunits: c.available,
+          cashOverspentMilliunits: c.cashOverspent,
+          creditOverspentMilliunits: c.creditOverspent,
+        });
+      }
+    }
+    return out;
+  }, [groups, category.id, isCoverMode]);
+
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (next) {
       setAmount(isCoverMode ? absBigInt(available) : available);
-      setCounterparty("__rta__");
+      if (isCoverMode && readyToAssign <= 0n) {
+        // FR-135: Default Cover Overspending to a funded category when RTA <= 0
+        const funded = comboboxCategories.filter(
+          (c) => BigInt(c.availableMilliunits ?? "0") > 0n,
+        );
+        const canCoverFully = funded.find(
+          (c) => BigInt(c.availableMilliunits ?? "0") >= deficit,
+        );
+        const highestFunded = [...funded].sort((a, b) => {
+          const aa = BigInt(a.availableMilliunits ?? "0");
+          const ba = BigInt(b.availableMilliunits ?? "0");
+          return ba > aa ? 1 : ba < aa ? -1 : 0;
+        })[0];
+        setCounterparty(canCoverFully?.id ?? highestFunded?.id ?? "__rta__");
+      } else {
+        setCounterparty("__rta__");
+      }
     }
   };
 
@@ -112,32 +154,21 @@ export function MoveMoneyPopover({
               <label className="mb-1 block text-xs font-medium text-slate-700">
                 {isCoverMode ? "Cover with" : "To"}
               </label>
-              <select
+              <CategoryCombobox
+                plan={plan}
+                categories={comboboxCategories}
                 value={counterparty}
-                onChange={(e) => setCounterparty(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-teal-600 focus:outline-none"
-              >
-                <option value="__rta__">
-                  Ready to Assign ({formatMoney(readyToAssign, plan)})
-                </option>
-                {groups.map((g) => {
-                  const eligible = g.categories.filter(
-                    (c) =>
-                      c.id !== category.id &&
-                      (!isCoverMode || BigInt(c.available) > 0n),
-                  );
-                  if (eligible.length === 0) return null;
-                  return (
-                    <optgroup key={g.id} label={g.name}>
-                      {eligible.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({formatMoney(BigInt(c.available), plan)})
-                        </option>
-                      ))}
-                    </optgroup>
-                  );
-                })}
-              </select>
+                onChange={(val) => setCounterparty(val || "__rta__")}
+                allowClear={false}
+                includeCreditCardPayments={true}
+                rtaOption={{
+                  value: "__rta__",
+                  label: "Ready to Assign",
+                  availableMilliunits: readyToAssign.toString(),
+                }}
+                placeholder={isCoverMode ? "Choose source..." : "Choose destination..."}
+                ariaLabel={isCoverMode ? "Cover with" : "Move to"}
+              />
             </div>
 
             <div className="flex justify-end gap-2 pt-1">

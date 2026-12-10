@@ -121,11 +121,11 @@ export function IncomeVsExpenseView({
         )}
       </div>
 
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-xs">
+      <div className="max-h-[calc(100vh-16rem)] overflow-auto rounded-2xl border border-slate-200 bg-white shadow-xs">
         <table className="w-full border-collapse text-left text-xs">
-          <thead className="sticky top-0 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          <thead className="sticky top-0 z-20 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             <tr className="border-b border-slate-200">
-              <th className="sticky left-0 z-10 min-w-[200px] bg-slate-50 px-4 py-3">
+              <th className="sticky left-0 z-30 min-w-[200px] bg-slate-50 px-4 py-3">
                 Category / Payee
               </th>
               {data.months.map((m) => (
@@ -165,7 +165,7 @@ export function IncomeVsExpenseView({
                   key={row.id}
                   className="border-b border-slate-100 hover:bg-slate-50"
                 >
-                  <td className="sticky left-0 bg-white px-6 py-2 font-medium text-slate-800">
+                  <td className="sticky left-0 z-10 bg-white px-6 py-2 font-medium text-slate-800">
                     {row.name}
                   </td>
                   {data.months.map((m) => (
@@ -221,7 +221,7 @@ export function IncomeVsExpenseView({
               ))
             )}
             <tr className="border-b-2 border-slate-200 bg-slate-50/90 font-bold text-slate-900">
-              <td className="sticky left-0 bg-slate-50 px-4 py-2.5">
+              <td className="sticky left-0 z-10 bg-slate-50 px-4 py-2.5">
                 Total Income
               </td>
               {data.months.map((m) => (
@@ -279,7 +279,7 @@ export function IncomeVsExpenseView({
               return (
                 <React.Fragment key={grp.id}>
                   <tr className="border-b border-slate-200 bg-slate-100/70 font-semibold text-slate-900">
-                    <td className="sticky left-0 bg-slate-100/90 px-4 py-2">
+                    <td className="sticky left-0 z-10 bg-slate-100 px-4 py-2">
                       <button
                         type="button"
                         onClick={() =>
@@ -347,7 +347,7 @@ export function IncomeVsExpenseView({
                         key={cat.id}
                         className="border-b border-slate-100 hover:bg-slate-50"
                       >
-                        <td className="sticky left-0 bg-white px-8 py-2 text-slate-700">
+                        <td className="sticky left-0 z-10 bg-white px-8 py-2 text-slate-700">
                           {cat.name}
                         </td>
                         {data.months.map((m) => (
@@ -400,7 +400,7 @@ export function IncomeVsExpenseView({
             })}
 
             <tr className="border-b-2 border-slate-300 bg-slate-50 font-bold text-slate-900">
-              <td className="sticky left-0 bg-slate-50 px-4 py-2.5">
+              <td className="sticky left-0 z-10 bg-slate-50 px-4 py-2.5">
                 Total Expense
               </td>
               {data.months.map((m) => (
@@ -443,7 +443,7 @@ export function IncomeVsExpenseView({
 
             {/* Net Income Row */}
             <tr className="bg-slate-900 font-bold text-white">
-              <td className="sticky left-0 bg-slate-900 px-4 py-3">
+              <td className="sticky left-0 z-10 bg-slate-900 px-4 py-3">
                 Net Income
               </td>
               {data.months.map((m) => {

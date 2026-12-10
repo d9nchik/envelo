@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import * as Dialog from "@radix-ui/react-dialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Popover from "@radix-ui/react-popover";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -12,6 +13,7 @@ import {
   ArrowUp,
   CalendarClock,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   CreditCard,
@@ -54,11 +56,13 @@ import {
   todayIsoDate,
 } from "@/domain/formatting";
 import { absBigInt } from "@/domain/milliunits";
+import { isSystemCreditBalanceRow } from "@/domain/register-search";
 import {
   SCHEDULED_FREQUENCY_LABELS,
   type ScheduledFrequency,
 } from "@/domain/scheduled-dates";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { MoneyInput } from "@/components/ui/MoneyInput";
 import {
   TransactionFormRow,
   type TransactionDraftPayload,
@@ -71,7 +75,10 @@ import { RegisterSearchBar } from "./RegisterSearchBar";
 import { CategoryCombobox } from "./CategoryCombobox";
 import { BulkMemoModal } from "./BulkMemoModal";
 import { MakeRepeatingModal } from "./MakeRepeatingModal";
-import { RecordPaymentModal } from "./RecordPaymentModal";
+import {
+  RecordPaymentModal,
+  type RecordPaymentPayload,
+} from "./RecordPaymentModal";
 import { LoanActivityModal } from "./LoanActivityModal";
 import { FLAG_COLOR_STYLES } from "@/components/shell/EditFlagsModal";
 
@@ -118,7 +125,15 @@ function computePresetDates(preset: DatePreset): {
   }
 }
 
-function rowToRestoreSnapshot(tx: TransactionRowDTO) {
+interface DeletedPeerClearedInfo {
+  peerCleared?: "uncleared" | "cleared" | "reconciled";
+  subPeerCleared?: Record<string, "uncleared" | "cleared" | "reconciled">;
+}
+
+function rowToRestoreSnapshot(
+  tx: TransactionRowDTO,
+  peerInfo?: DeletedPeerClearedInfo,
+) {
   return {
     accountId: tx.accountId,
     date: tx.date,
@@ -128,6 +143,7 @@ function rowToRestoreSnapshot(tx: TransactionRowDTO) {
     memo: tx.memo,
     amountMilliunits: tx.amountMilliunits,
     cleared: tx.cleared,
+    ...(peerInfo?.peerCleared ? { peerCleared: peerInfo.peerCleared } : {}),
     approved: tx.approved,
     flagColor: tx.flagColor,
     isSplit: tx.isSplit,
@@ -138,8 +154,36 @@ function rowToRestoreSnapshot(tx: TransactionRowDTO) {
           payeeName: s.payeeName,
           memo: s.memo,
           amountMilliunits: s.amountMilliunits,
+          ...(peerInfo?.subPeerCleared?.[s.id]
+            ? { peerCleared: peerInfo.subPeerCleared[s.id] }
+            : {}),
         }))
       : [],
+  };
+}
+
+function scheduledToCreatePayload(s: ScheduledTransactionDTO) {
+  return {
+    accountId: s.accountId,
+    nextOccurrenceDate: s.nextOccurrenceDate,
+    frequency: s.frequency,
+    payeeId: s.payeeId,
+    payeeName: s.payeeName,
+    categoryId: s.isSplit ? null : s.categoryId,
+    memo: s.memo,
+    amountMilliunits: s.amountMilliunits,
+    flagColor: s.flagColor,
+    isSplit: Boolean(s.isSplit),
+    subTransactions:
+      s.isSplit && s.subTransactions
+        ? s.subTransactions.map((sub) => ({
+            categoryId: sub.categoryId,
+            payeeId: sub.payeeId,
+            payeeName: sub.payeeName,
+            memo: sub.memo,
+            amountMilliunits: sub.amountMilliunits,
+          }))
+        : [],
   };
 }
 
@@ -181,11 +225,14 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   const initialToParam = searchParams.get("to") ?? "";
 
   const [transactions, setTransactions] = useState<TransactionRowDTO[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [scheduled, setScheduled] = useState<ScheduledTransactionDTO[]>([]);
   const [scheduledOpen, setScheduledOpen] = useState(true);
   const [selectedScheduledId, setSelectedScheduledId] = useState<string | null>(
     null,
   );
+  const [selectedScheduledIds, setSelectedScheduledIds] = useState<string[]>([]);
+  const [expandedScheduledIds, setExpandedScheduledIds] = useState<string[]>([]);
   const [editingScheduledId, setEditingScheduledId] = useState<string | null>(
     null,
   );
@@ -197,6 +244,34 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   const [payees, setPayees] = useState<PayeeOptionDTO[]>([]);
   const [categories, setCategories] = useState<CategoryOptionDTO[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // FR-131: Non-blocking Live Reconciliation session state
+  const [reconcileTargetBalance, setReconcileTargetBalance] = useState<
+    bigint | null
+  >(null);
+  const [reconcileFinishing, setReconcileFinishing] = useState(false);
+
+  // FR-140: Loan Activity inline edit & focused Update Balance dialog
+  const [editingLoanTxId, setEditingLoanTxId] = useState<string | null>(null);
+  const [loanEditDate, setLoanEditDate] = useState("");
+  const [loanEditPayee, setLoanEditPayee] = useState("");
+  const [loanEditMemo, setLoanEditMemo] = useState("");
+  const [loanEditAmount, setLoanEditAmount] = useState<bigint>(0n);
+  const [loanEditSaving, setLoanEditSaving] = useState(false);
+  const [loanUpdateBalOpen, setLoanUpdateBalOpen] = useState(false);
+  const [loanPrincipalDraft, setLoanPrincipalDraft] = useState<bigint>(0n);
+  const [loanUpdatingBal, setLoanUpdatingBal] = useState(false);
+
+  const accountOnBudgetById = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.onBudget])),
+    [accounts],
+  );
+
+  useEffect(() => {
+    setReconcileTargetBalance(null);
+    setSelectedScheduledIds([]);
+    setEditingLoanTxId(null);
+  }, [accountId]);
 
   // Filters & View Options
   const [datePreset, setDatePreset] = useState<DatePreset>(
@@ -279,6 +354,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           unclearedBalance: string;
           workingBalance: string;
           triageCount?: number;
+          totalCount?: number;
         }>(`/api/plans/${plan.id}/transactions?${params.toString()}`),
         apiFetch<{ payees: PayeeOptionDTO[] }>(`/api/plans/${plan.id}/payees`),
         apiFetch<{ categories: CategoryOptionDTO[] }>(
@@ -288,6 +364,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
 
       setScheduled(schedRes.scheduled);
       setTransactions(txRes.transactions);
+      setTotalCount(txRes.totalCount ?? txRes.transactions.length);
       setClearedBalance(txRes.clearedBalance);
       setUnclearedBalance(txRes.unclearedBalance);
       setWorkingBalance(txRes.workingBalance);
@@ -368,6 +445,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           affectedCount: number;
           affectedIds?: string[];
           createdIds?: string[];
+          deletedPeers?: Record<string, DeletedPeerClearedInfo>;
         }>(`/api/plans/${plan.id}/transactions/bulk`, {
           method: "POST",
           body: JSON.stringify({
@@ -561,13 +639,93 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                 if (r.createdIds) dupIds = r.createdIds;
               },
             });
+          } else if (action === "match") {
+            const keepId = res.affectedIds?.[0];
+            const keepRow = affectedSnapshots.find((r) => r.id === keepId);
+            const dropRow = affectedSnapshots.find((r) => r.id !== keepId);
+            if (keepRow && dropRow) {
+              const dropSnapshot = rowToRestoreSnapshot(dropRow);
+              let currentDropId = dropRow.id;
+              pushCommand({
+                label: "Match transactions",
+                undo: async () => {
+                  await apiFetch(`/api/plans/${plan.id}/transactions/bulk`, {
+                    method: "POST",
+                    body: JSON.stringify({
+                      action: "restore_fields",
+                      items: [
+                        {
+                          id: keepRow.id,
+                          cleared: keepRow.cleared,
+                          memo: keepRow.memo,
+                          approved: keepRow.approved,
+                          matchedTransactionId: keepRow.matchedTransactionId,
+                        },
+                      ],
+                    }),
+                  });
+                  const r = await apiFetch<{ createdIds?: string[] }>(
+                    `/api/plans/${plan.id}/transactions/bulk`,
+                    {
+                      method: "POST",
+                      body: JSON.stringify({
+                        action: "restore",
+                        items: [dropSnapshot],
+                      }),
+                    },
+                  );
+                  if (r.createdIds?.[0]) currentDropId = r.createdIds[0];
+                },
+                redo: async () => {
+                  await apiFetch(`/api/plans/${plan.id}/transactions/bulk`, {
+                    method: "POST",
+                    body: JSON.stringify({
+                      action: "match",
+                      transactionIds: [keepRow.id, currentDropId],
+                    }),
+                  });
+                },
+              });
+            }
+          } else if (action === "unmatch") {
+            const prevItems = affectedSnapshots
+              .filter((r) => r.matchedTransactionId)
+              .map((r) => ({
+                id: r.id,
+                matchedTransactionId: r.matchedTransactionId,
+              }));
+            if (prevItems.length > 0) {
+              pushCommand({
+                label: `Unmatch ${prevItems.length} transaction(s)`,
+                undo: async () => {
+                  await apiFetch(`/api/plans/${plan.id}/transactions/bulk`, {
+                    method: "POST",
+                    body: JSON.stringify({
+                      action: "restore_fields",
+                      items: prevItems,
+                    }),
+                  });
+                },
+                redo: async () => {
+                  await apiFetch(`/api/plans/${plan.id}/transactions/bulk`, {
+                    method: "POST",
+                    body: JSON.stringify({
+                      action: "unmatch",
+                      transactionIds: prevItems.map((i) => i.id),
+                    }),
+                  });
+                },
+              });
+            }
           } else if (action === "delete" || action === "reject") {
             const removed =
               action === "reject"
                 ? affectedSnapshots.filter((r) => !r.approved)
                 : affectedSnapshots;
             if (removed.length > 0) {
-              const snapshots = removed.map(rowToRestoreSnapshot);
+              const snapshots = removed.map((r) =>
+                rowToRestoreSnapshot(r, res.deletedPeers?.[r.id]),
+              );
               let restoredIds: string[] = [];
               pushCommand({
                 label:
@@ -652,19 +810,80 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
 
   const handleEnterScheduledNow = useCallback(
     async (schedId: string) => {
-      await apiFetch(`/api/plans/${plan.id}/scheduled/${schedId}`, {
+      const prevSched = scheduled.find((s) => s.id === schedId);
+      const res = await apiFetch<{
+        transactionId: string;
+        nextDate: string | null;
+      }>(`/api/plans/${plan.id}/scheduled/${schedId}`, {
         method: "POST",
         body: JSON.stringify({ action: "enter" }),
       });
-      toast({ title: "Scheduled transaction entered", tone: "success" });
+      if (prevSched) {
+        let curSchedId = prevSched.id;
+        let postedTxId = res.transactionId;
+        let lastNextDate = res.nextDate;
+        const createPayload = scheduledToCreatePayload(prevSched);
+        pushCommand({
+          label: "Enter scheduled transaction",
+          undo: async () => {
+            await apiFetch(
+              `/api/plans/${plan.id}/transactions/${postedTxId}?confirmReconciledEdit=true`,
+              { method: "DELETE" },
+            );
+            if (lastNextDate !== null) {
+              await apiFetch(`/api/plans/${plan.id}/scheduled/${curSchedId}`, {
+                method: "PATCH",
+                body: JSON.stringify({
+                  nextOccurrenceDate: prevSched.nextOccurrenceDate,
+                }),
+              });
+            } else {
+              const recreated = await apiFetch<{ id: string }>(
+                `/api/plans/${plan.id}/scheduled`,
+                {
+                  method: "POST",
+                  body: JSON.stringify(createPayload),
+                },
+              );
+              curSchedId = recreated.id;
+            }
+          },
+          redo: async () => {
+            const r = await apiFetch<{
+              transactionId: string;
+              nextDate: string | null;
+            }>(`/api/plans/${plan.id}/scheduled/${curSchedId}`, {
+              method: "POST",
+              body: JSON.stringify({ action: "enter" }),
+            });
+            postedTxId = r.transactionId;
+            lastNextDate = r.nextDate;
+          },
+        });
+      }
+      toast({
+        title: "Scheduled transaction entered",
+        tone: "success",
+        onUndo: prevSched ? () => undo() : undefined,
+      });
       await Promise.all([fetchData(), refreshAccounts()]);
       bumpDataVersion();
     },
-    [plan.id, fetchData, refreshAccounts, bumpDataVersion, toast],
+    [
+      plan.id,
+      scheduled,
+      pushCommand,
+      undo,
+      fetchData,
+      refreshAccounts,
+      bumpDataVersion,
+      toast,
+    ],
   );
 
   const handleSkipScheduled = useCallback(
     async (schedId: string) => {
+      const prevSched = scheduled.find((s) => s.id === schedId);
       const res = await apiFetch<{ nextDate: string | null }>(
         `/api/plans/${plan.id}/scheduled/${schedId}`,
         {
@@ -672,34 +891,290 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           body: JSON.stringify({ action: "skip" }),
         },
       );
+      if (prevSched) {
+        let curSchedId = prevSched.id;
+        let lastNextDate = res.nextDate;
+        const createPayload = scheduledToCreatePayload(prevSched);
+        pushCommand({
+          label: "Skip scheduled transaction",
+          undo: async () => {
+            if (lastNextDate !== null) {
+              await apiFetch(`/api/plans/${plan.id}/scheduled/${curSchedId}`, {
+                method: "PATCH",
+                body: JSON.stringify({
+                  nextOccurrenceDate: prevSched.nextOccurrenceDate,
+                }),
+              });
+            } else {
+              const recreated = await apiFetch<{ id: string }>(
+                `/api/plans/${plan.id}/scheduled`,
+                {
+                  method: "POST",
+                  body: JSON.stringify(createPayload),
+                },
+              );
+              curSchedId = recreated.id;
+            }
+          },
+          redo: async () => {
+            const r = await apiFetch<{ nextDate: string | null }>(
+              `/api/plans/${plan.id}/scheduled/${curSchedId}`,
+              {
+                method: "POST",
+                body: JSON.stringify({ action: "skip" }),
+              },
+            );
+            lastNextDate = r.nextDate;
+          },
+        });
+      }
       toast({
         title: res.nextDate
           ? `Skipped occurrence — next due ${formatDate(res.nextDate, plan.dateFormat)}`
           : "Skipped final occurrence",
         tone: "info",
+        onUndo: prevSched ? () => undo() : undefined,
       });
       await fetchData();
       bumpDataVersion();
     },
-    [plan.id, plan.dateFormat, fetchData, bumpDataVersion, toast],
+    [
+      plan.id,
+      plan.dateFormat,
+      scheduled,
+      pushCommand,
+      undo,
+      fetchData,
+      bumpDataVersion,
+      toast,
+    ],
   );
 
   const handleMakeRepeatingConfirm = async (frequency: ScheduledFrequency) => {
-    const res = await apiFetch<{ createdCount: number }>(
+    const txIds = [...selectedIds];
+    const res = await apiFetch<{ createdCount: number; createdIds?: string[] }>(
       `/api/plans/${plan.id}/scheduled`,
       {
         method: "POST",
         body: JSON.stringify({
           action: "make_repeating",
-          transactionIds: selectedIds,
+          transactionIds: txIds,
           frequency,
         }),
       },
     );
+    let createdIds = res.createdIds ?? [];
+    if (createdIds.length > 0) {
+      pushCommand({
+        label: `Make ${createdIds.length} transaction(s) repeating`,
+        undo: async () => {
+          for (const sid of createdIds) {
+            await apiFetch(`/api/plans/${plan.id}/scheduled/${sid}`, {
+              method: "DELETE",
+            });
+          }
+        },
+        redo: async () => {
+          const r = await apiFetch<{ createdIds?: string[] }>(
+            `/api/plans/${plan.id}/scheduled`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                action: "make_repeating",
+                transactionIds: txIds,
+                frequency,
+              }),
+            },
+          );
+          createdIds = r.createdIds ?? [];
+        },
+      });
+    }
     setSelectedIds([]);
     toast({
       title: `Created ${res.createdCount} repeating scheduled transaction${res.createdCount === 1 ? "" : "s"}`,
       tone: "success",
+      onUndo: createdIds.length > 0 ? () => undo() : undefined,
+    });
+    await fetchData();
+    bumpDataVersion();
+  };
+
+  // FR-139: Bulk Scheduled Operations (Enter Now / Skip / Delete) with Undo/Redo
+  const handleBulkEnterScheduled = async () => {
+    const targets = scheduled.filter((s) => selectedScheduledIds.includes(s.id));
+    if (targets.length === 0) return;
+    const records: Array<{
+      prev: ScheduledTransactionDTO;
+      curSchedId: string;
+      postedTxId: string;
+      nextDate: string | null;
+    }> = [];
+    for (const s of targets) {
+      const r = await apiFetch<{ transactionId: string; nextDate: string | null }>(
+        `/api/plans/${plan.id}/scheduled/${s.id}`,
+        { method: "POST", body: JSON.stringify({ action: "enter" }) },
+      );
+      records.push({
+        prev: s,
+        curSchedId: s.id,
+        postedTxId: r.transactionId,
+        nextDate: r.nextDate,
+      });
+    }
+    pushCommand({
+      label: `Enter ${records.length} scheduled transaction(s)`,
+      undo: async () => {
+        for (const rec of records) {
+          await apiFetch(
+            `/api/plans/${plan.id}/transactions/${rec.postedTxId}?confirmReconciledEdit=true`,
+            { method: "DELETE" },
+          );
+          if (rec.nextDate !== null) {
+            await apiFetch(`/api/plans/${plan.id}/scheduled/${rec.curSchedId}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                nextOccurrenceDate: rec.prev.nextOccurrenceDate,
+              }),
+            });
+          } else {
+            const recreated = await apiFetch<{ id: string }>(
+              `/api/plans/${plan.id}/scheduled`,
+              {
+                method: "POST",
+                body: JSON.stringify(scheduledToCreatePayload(rec.prev)),
+              },
+            );
+            rec.curSchedId = recreated.id;
+          }
+        }
+      },
+      redo: async () => {
+        for (const rec of records) {
+          const r = await apiFetch<{
+            transactionId: string;
+            nextDate: string | null;
+          }>(`/api/plans/${plan.id}/scheduled/${rec.curSchedId}`, {
+            method: "POST",
+            body: JSON.stringify({ action: "enter" }),
+          });
+          rec.postedTxId = r.transactionId;
+          rec.nextDate = r.nextDate;
+        }
+      },
+    });
+    setSelectedScheduledIds([]);
+    toast({
+      title: `Entered ${records.length} scheduled transaction${records.length === 1 ? "" : "s"}`,
+      tone: "success",
+      onUndo: () => undo(),
+    });
+    await Promise.all([fetchData(), refreshAccounts()]);
+    bumpDataVersion();
+  };
+
+  const handleBulkSkipScheduled = async () => {
+    const targets = scheduled.filter((s) => selectedScheduledIds.includes(s.id));
+    if (targets.length === 0) return;
+    const records: Array<{
+      prev: ScheduledTransactionDTO;
+      curSchedId: string;
+      nextDate: string | null;
+    }> = [];
+    for (const s of targets) {
+      const r = await apiFetch<{ nextDate: string | null }>(
+        `/api/plans/${plan.id}/scheduled/${s.id}`,
+        { method: "POST", body: JSON.stringify({ action: "skip" }) },
+      );
+      records.push({ prev: s, curSchedId: s.id, nextDate: r.nextDate });
+    }
+    pushCommand({
+      label: `Skip ${records.length} scheduled transaction(s)`,
+      undo: async () => {
+        for (const rec of records) {
+          if (rec.nextDate !== null) {
+            await apiFetch(`/api/plans/${plan.id}/scheduled/${rec.curSchedId}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                nextOccurrenceDate: rec.prev.nextOccurrenceDate,
+              }),
+            });
+          } else {
+            const recreated = await apiFetch<{ id: string }>(
+              `/api/plans/${plan.id}/scheduled`,
+              {
+                method: "POST",
+                body: JSON.stringify(scheduledToCreatePayload(rec.prev)),
+              },
+            );
+            rec.curSchedId = recreated.id;
+          }
+        }
+      },
+      redo: async () => {
+        for (const rec of records) {
+          const r = await apiFetch<{ nextDate: string | null }>(
+            `/api/plans/${plan.id}/scheduled/${rec.curSchedId}`,
+            { method: "POST", body: JSON.stringify({ action: "skip" }) },
+          );
+          rec.nextDate = r.nextDate;
+        }
+      },
+    });
+    setSelectedScheduledIds([]);
+    toast({
+      title: `Skipped ${records.length} scheduled transaction${records.length === 1 ? "" : "s"}`,
+      tone: "info",
+      onUndo: () => undo(),
+    });
+    await fetchData();
+    bumpDataVersion();
+  };
+
+  const handleBulkDeleteScheduled = async () => {
+    const targets = scheduled.filter((s) => selectedScheduledIds.includes(s.id));
+    if (targets.length === 0) return;
+    const ok = await confirm({
+      title: `Delete ${targets.length} Scheduled Transaction${targets.length === 1 ? "" : "s"}?`,
+      description:
+        "This stops future occurrences from posting automatically.",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!ok) return;
+    const records = targets.map((s) => ({
+      curId: s.id,
+      payload: scheduledToCreatePayload(s),
+    }));
+    for (const rec of records) {
+      await apiFetch(`/api/plans/${plan.id}/scheduled/${rec.curId}`, {
+        method: "DELETE",
+      });
+    }
+    pushCommand({
+      label: `Delete ${records.length} scheduled transaction(s)`,
+      undo: async () => {
+        for (const rec of records) {
+          const recreated = await apiFetch<{ id: string }>(
+            `/api/plans/${plan.id}/scheduled`,
+            { method: "POST", body: JSON.stringify(rec.payload) },
+          );
+          rec.curId = recreated.id;
+        }
+      },
+      redo: async () => {
+        for (const rec of records) {
+          await apiFetch(`/api/plans/${plan.id}/scheduled/${rec.curId}`, {
+            method: "DELETE",
+          });
+        }
+      },
+    });
+    setSelectedScheduledIds([]);
+    toast({
+      title: `Deleted ${records.length} scheduled transaction${records.length === 1 ? "" : "s"}`,
+      tone: "info",
+      onUndo: () => undo(),
     });
     await fetchData();
     bumpDataVersion();
@@ -978,21 +1453,44 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       payload.frequency !== "never" || payload.date > todayIsoDate();
 
     if (isScheduled) {
-      await apiFetch(`/api/plans/${plan.id}/scheduled`, {
-        method: "POST",
-        body: JSON.stringify({
-          accountId: payload.accountId,
-          nextOccurrenceDate: payload.date,
-          frequency: payload.frequency,
-          payeeId: payload.payeeId,
-          payeeName: payload.payeeName,
-          categoryId: payload.categoryId,
-          memo: payload.memo,
-          amountMilliunits: payload.amountMilliunits,
-          flagColor: payload.flagColor,
-          isSplit: payload.isSplit,
-          subTransactions: payload.subTransactions,
-        }),
+      const schedBody = {
+        accountId: payload.accountId,
+        nextOccurrenceDate: payload.date,
+        frequency: payload.frequency,
+        payeeId: payload.payeeId,
+        payeeName: payload.payeeName,
+        categoryId: payload.categoryId,
+        memo: payload.memo,
+        amountMilliunits: payload.amountMilliunits,
+        flagColor: payload.flagColor,
+        isSplit: payload.isSplit,
+        subTransactions: payload.subTransactions,
+      };
+      const created = await apiFetch<{ id: string }>(
+        `/api/plans/${plan.id}/scheduled`,
+        {
+          method: "POST",
+          body: JSON.stringify(schedBody),
+        },
+      );
+      let curSchedId = created.id;
+      pushCommand({
+        label: "Create scheduled transaction",
+        undo: async () => {
+          await apiFetch(`/api/plans/${plan.id}/scheduled/${curSchedId}`, {
+            method: "DELETE",
+          });
+        },
+        redo: async () => {
+          const recreated = await apiFetch<{ id: string }>(
+            `/api/plans/${plan.id}/scheduled`,
+            {
+              method: "POST",
+              body: JSON.stringify(schedBody),
+            },
+          );
+          curSchedId = recreated.id;
+        },
       });
     } else {
       const created = await apiFetch<{ id: string }>(
@@ -1156,8 +1654,8 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     });
     if (!ok) return;
 
-    const snapshot = rowToRestoreSnapshot(tx);
-    const registerUndo = () => {
+    const registerUndo = (deletedPeer?: DeletedPeerClearedInfo) => {
+      const snapshot = rowToRestoreSnapshot(tx, deletedPeer);
       let currentId = tx.id;
       pushCommand({
         label: "Delete transaction",
@@ -1186,10 +1684,13 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     };
 
     try {
-      await apiFetch(`/api/plans/${plan.id}/transactions/${tx.id}`, {
+      const delRes = await apiFetch<{
+        ok: boolean;
+        deletedPeer?: DeletedPeerClearedInfo;
+      }>(`/api/plans/${plan.id}/transactions/${tx.id}`, {
         method: "DELETE",
       });
-      registerUndo();
+      registerUndo(delRes.deletedPeer);
       await Promise.all([fetchData(), refreshAccounts()]);
       bumpDataVersion();
     } catch (err) {
@@ -1204,11 +1705,14 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           tone: "danger",
         });
         if (okRec) {
-          await apiFetch(
+          const delRes = await apiFetch<{
+            ok: boolean;
+            deletedPeer?: DeletedPeerClearedInfo;
+          }>(
             `/api/plans/${plan.id}/transactions/${tx.id}?confirmReconciledEdit=true`,
             { method: "DELETE" },
           );
-          registerUndo();
+          registerUndo(delRes.deletedPeer);
           await Promise.all([fetchData(), refreshAccounts()]);
           bumpDataVersion();
         }
@@ -1220,23 +1724,43 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     schedId: string,
     payload: TransactionDraftPayload,
   ) => {
+    const prevSched = scheduled.find((s) => s.id === schedId);
+    const patchBody = {
+      accountId: payload.accountId,
+      nextOccurrenceDate: payload.date,
+      frequency: payload.frequency,
+      ...(payload.payeeId
+        ? { payeeId: payload.payeeId }
+        : { payeeName: payload.payeeName }),
+      categoryId: payload.categoryId,
+      memo: payload.memo,
+      amountMilliunits: payload.amountMilliunits,
+      flagColor: payload.flagColor,
+      isSplit: payload.isSplit,
+      subTransactions: payload.subTransactions,
+    };
     await apiFetch(`/api/plans/${plan.id}/scheduled/${schedId}`, {
       method: "PATCH",
-      body: JSON.stringify({
-        accountId: payload.accountId,
-        nextOccurrenceDate: payload.date,
-        frequency: payload.frequency,
-        ...(payload.payeeId
-          ? { payeeId: payload.payeeId }
-          : { payeeName: payload.payeeName }),
-        categoryId: payload.categoryId,
-        memo: payload.memo,
-        amountMilliunits: payload.amountMilliunits,
-        flagColor: payload.flagColor,
-        isSplit: payload.isSplit,
-        subTransactions: payload.subTransactions,
-      }),
+      body: JSON.stringify(patchBody),
     });
+    if (prevSched) {
+      const prevPatch = scheduledToCreatePayload(prevSched);
+      pushCommand({
+        label: "Edit scheduled transaction",
+        undo: async () => {
+          await apiFetch(`/api/plans/${plan.id}/scheduled/${schedId}`, {
+            method: "PATCH",
+            body: JSON.stringify(prevPatch),
+          });
+        },
+        redo: async () => {
+          await apiFetch(`/api/plans/${plan.id}/scheduled/${schedId}`, {
+            method: "PATCH",
+            body: JSON.stringify(patchBody),
+          });
+        },
+      });
+    }
     setEditingScheduledId(null);
     await fetchData();
     bumpDataVersion();
@@ -1251,12 +1775,174 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       tone: "danger",
     });
     if (!ok) return;
+    const prevSched = scheduled.find((s) => s.id === schedId);
     await apiFetch(`/api/plans/${plan.id}/scheduled/${schedId}`, {
       method: "DELETE",
     });
+    if (prevSched) {
+      let curId = prevSched.id;
+      const createBody = scheduledToCreatePayload(prevSched);
+      pushCommand({
+        label: "Delete scheduled transaction",
+        undo: async () => {
+          const recreated = await apiFetch<{ id: string }>(
+            `/api/plans/${plan.id}/scheduled`,
+            {
+              method: "POST",
+              body: JSON.stringify(createBody),
+            },
+          );
+          curId = recreated.id;
+        },
+        redo: async () => {
+          await apiFetch(`/api/plans/${plan.id}/scheduled/${curId}`, {
+            method: "DELETE",
+          });
+        },
+      });
+      toast({
+        title: "Scheduled transaction deleted",
+        tone: "info",
+        onUndo: () => undo(),
+      });
+    }
     if (editingScheduledId === schedId) setEditingScheduledId(null);
+    setSelectedScheduledIds((prev) => prev.filter((id) => id !== schedId));
     await fetchData();
     bumpDataVersion();
+  };
+
+  // FR-131: Finish Live Reconciliation from Sticky Banner
+  const handleFinishLiveReconcile = async () => {
+    if (!currentAccount || reconcileTargetBalance === null) return;
+    setReconcileFinishing(true);
+    try {
+      const diff = reconcileTargetBalance - BigInt(clearedBalance);
+      await apiFetch(
+        `/api/plans/${plan.id}/accounts/${currentAccount.id}/reconcile`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            actualClearedBalanceMilliunits: reconcileTargetBalance.toString(),
+            createAdjustment: diff !== 0n,
+          }),
+        },
+      );
+      setReconcileTargetBalance(null);
+      toast({ title: "Account reconciled", tone: "success" });
+      await Promise.all([fetchData(), refreshAccounts()]);
+      bumpDataVersion();
+    } catch (err) {
+      toast({
+        title: "Reconciliation failed",
+        description: err instanceof ApiError ? err.message : undefined,
+        tone: "error",
+      });
+    } finally {
+      setReconcileFinishing(false);
+    }
+  };
+
+  // FR-138: Reset all active register filters
+  const handleViewAllFilters = () => {
+    setShowReconciled(true);
+    setDatePreset("all");
+    setCustomFrom("");
+    setCustomTo("");
+    setSearch("");
+  };
+
+  // FR-140: Inline edit for Loan Activity rows
+  const startLoanActivityEdit = (tx: TransactionRowDTO) => {
+    setEditingLoanTxId(tx.id);
+    setLoanEditDate(tx.date);
+    setLoanEditPayee(tx.payeeName ?? "");
+    setLoanEditMemo(tx.memo ?? "");
+    const amt = BigInt(tx.amountMilliunits);
+    setLoanEditAmount(tx.isTransfer ? absBigInt(amt) : amt);
+  };
+
+  const handleSaveLoanActivityEdit = async (
+    tx: TransactionRowDTO,
+    confirmRec = false,
+  ) => {
+    setLoanEditSaving(true);
+    try {
+      const nextAmt = tx.isTransfer
+        ? absBigInt(loanEditAmount)
+        : loanEditAmount;
+      await apiFetch(`/api/plans/${plan.id}/transactions/${tx.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          accountId: tx.accountId,
+          date: loanEditDate,
+          ...(tx.isTransfer
+            ? { payeeId: tx.payeeId, payeeName: tx.payeeName }
+            : { payeeName: loanEditPayee.trim() || tx.payeeName }),
+          memo: loanEditMemo,
+          amountMilliunits: nextAmt.toString(),
+          cleared: tx.cleared,
+          approved: tx.approved,
+          flagColor: tx.flagColor,
+          confirmReconciledEdit: confirmRec,
+        }),
+      });
+      setEditingLoanTxId(null);
+      toast({ title: "Loan activity updated", tone: "success" });
+      await Promise.all([fetchData(), refreshAccounts()]);
+      bumpDataVersion();
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.code === "RECONCILED_CONFIRM_REQUIRED"
+      ) {
+        const ok = await confirm({
+          title: "Save Reconciled Entry?",
+          description: "This entry is reconciled. Save changes anyway?",
+          confirmLabel: "Save Anyway",
+          tone: "danger",
+        });
+        if (ok) {
+          await handleSaveLoanActivityEdit(tx, true);
+        }
+        return;
+      }
+      toast({
+        title: "Failed to update entry",
+        description: err instanceof ApiError ? err.message : undefined,
+        tone: "error",
+      });
+    } finally {
+      setLoanEditSaving(false);
+    }
+  };
+
+  // FR-140: Focused Loan Update Balance submit (always stores <= 0n principal)
+  const handleLoanUpdateBalanceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentAccount) return;
+    setLoanUpdatingBal(true);
+    try {
+      const targetDebtMilli = -absBigInt(loanPrincipalDraft);
+      await apiFetch(`/api/plans/${plan.id}/accounts/${currentAccount.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          workingBalanceMilliunits: targetDebtMilli.toString(),
+        }),
+      });
+      setLoanUpdateBalOpen(false);
+      toast({ title: "Loan balance updated", tone: "success" });
+      await Promise.all([fetchData(), refreshAccounts()]);
+      bumpDataVersion();
+    } catch (err) {
+      toast({
+        title: "Failed to update loan balance",
+        description: err instanceof ApiError ? err.message : undefined,
+        tone: "error",
+      });
+    } finally {
+      setLoanUpdatingBal(false);
+    }
   };
 
   const handleToggleStar = async () => {
@@ -1563,7 +2249,12 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
               <>
                 <button
                   type="button"
-                  onClick={() => openEditAccount(currentAccount)}
+                  onClick={() => {
+                    setLoanPrincipalDraft(
+                      absBigInt(BigInt(currentAccount.workingBalance)),
+                    );
+                    setLoanUpdateBalOpen(true);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-50"
                 >
                   Update Balance
@@ -1806,42 +2497,102 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                           Payments ({bucket.payments.length})
                         </div>
                         <div className="divide-y divide-slate-100">
-                          {bucket.payments.map((tx) => (
-                            <div
-                              key={tx.id}
-                              className="flex items-center justify-between gap-3 px-4 py-2 text-xs hover:bg-slate-50"
-                            >
-                              <div className="flex items-center gap-3">
-                                <span className="tabular-nums text-slate-500">
-                                  {formatDate(tx.date, plan.dateFormat)}
-                                </span>
-                                <span className="font-semibold text-slate-900">
+                          {bucket.payments.map((tx) =>
+                            editingLoanTxId === tx.id ? (
+                              <form
+                                key={tx.id}
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  void handleSaveLoanActivityEdit(tx);
+                                }}
+                                className="flex flex-wrap items-center gap-2 bg-teal-50/50 px-4 py-2.5 text-xs"
+                              >
+                                <input
+                                  type="date"
+                                  value={loanEditDate}
+                                  onChange={(e) => setLoanEditDate(e.target.value)}
+                                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs tabular-nums"
+                                />
+                                <span className="font-semibold text-slate-700">
                                   {tx.payeeName || "Loan Payment"}
                                 </span>
-                                {tx.memo && (
-                                  <span className="text-slate-400">
-                                    • {tx.memo}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <span
-                                  data-money="true"
-                                  className="font-bold tabular-nums text-emerald-700"
+                                <input
+                                  type="text"
+                                  value={loanEditMemo}
+                                  onChange={(e) => setLoanEditMemo(e.target.value)}
+                                  placeholder="Memo..."
+                                  className="min-w-[140px] flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+                                />
+                                <MoneyInput
+                                  valueMilliunits={loanEditAmount}
+                                  formatSettings={plan}
+                                  onCommit={(v) => setLoanEditAmount(absBigInt(v))}
+                                  onLiveChange={(v) =>
+                                    setLoanEditAmount(absBigInt(v))
+                                  }
+                                  ariaLabel="Payment amount"
+                                  className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right text-xs font-semibold tabular-nums"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={loanEditSaving}
+                                  className="rounded-md bg-teal-600 px-2.5 py-1 font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
                                 >
-                                  {formatMoney(BigInt(tx.amountMilliunits), plan)}
-                                </span>
+                                  Save
+                                </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteTx(tx)}
-                                  title="Delete entry"
-                                  className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  onClick={() => setEditingLoanTxId(null)}
+                                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-slate-600 hover:bg-slate-50"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Cancel
                                 </button>
+                              </form>
+                            ) : (
+                              <div
+                                key={tx.id}
+                                className="flex items-center justify-between gap-3 px-4 py-2 text-xs hover:bg-slate-50"
+                              >
+                                <div className="flex items-center gap-3">
+                                  <span className="tabular-nums text-slate-500">
+                                    {formatDate(tx.date, plan.dateFormat)}
+                                  </span>
+                                  <span className="font-semibold text-slate-900">
+                                    {tx.payeeName || "Loan Payment"}
+                                  </span>
+                                  {tx.memo && (
+                                    <span className="text-slate-400">
+                                      • {tx.memo}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    data-money="true"
+                                    className="font-bold tabular-nums text-emerald-700"
+                                  >
+                                    {formatMoney(BigInt(tx.amountMilliunits), plan)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => startLoanActivityEdit(tx)}
+                                    title="Edit entry"
+                                    className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteTx(tx)}
+                                    title="Delete entry"
+                                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            ),
+                          )}
                         </div>
                       </div>
                     )}
@@ -1852,42 +2603,104 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                           Other Activity ({bucket.other.length})
                         </div>
                         <div className="divide-y divide-slate-100">
-                          {bucket.other.map((tx) => (
-                            <div
-                              key={tx.id}
-                              className="flex items-center justify-between gap-3 px-4 py-2 text-xs hover:bg-slate-50"
-                            >
-                              <div className="flex items-center gap-3">
-                                <span className="tabular-nums text-slate-500">
-                                  {formatDate(tx.date, plan.dateFormat)}
-                                </span>
-                                <span className="font-semibold text-slate-900">
-                                  {tx.payeeName || "Adjustment"}
-                                </span>
-                                {tx.memo && (
-                                  <span className="text-slate-400">
-                                    • {tx.memo}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <span
-                                  data-money="true"
-                                  className="font-bold tabular-nums text-rose-700"
+                          {bucket.other.map((tx) =>
+                            editingLoanTxId === tx.id ? (
+                              <form
+                                key={tx.id}
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  void handleSaveLoanActivityEdit(tx);
+                                }}
+                                className="flex flex-wrap items-center gap-2 bg-teal-50/50 px-4 py-2.5 text-xs"
+                              >
+                                <input
+                                  type="date"
+                                  value={loanEditDate}
+                                  onChange={(e) => setLoanEditDate(e.target.value)}
+                                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs tabular-nums"
+                                />
+                                <input
+                                  type="text"
+                                  value={loanEditPayee}
+                                  onChange={(e) => setLoanEditPayee(e.target.value)}
+                                  placeholder="Payee (e.g. Interest)"
+                                  className="w-36 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+                                />
+                                <input
+                                  type="text"
+                                  value={loanEditMemo}
+                                  onChange={(e) => setLoanEditMemo(e.target.value)}
+                                  placeholder="Memo..."
+                                  className="min-w-[120px] flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+                                />
+                                <MoneyInput
+                                  valueMilliunits={loanEditAmount}
+                                  formatSettings={plan}
+                                  onCommit={setLoanEditAmount}
+                                  onLiveChange={setLoanEditAmount}
+                                  ariaLabel="Activity amount"
+                                  className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right text-xs font-semibold tabular-nums"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={loanEditSaving}
+                                  className="rounded-md bg-teal-600 px-2.5 py-1 font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
                                 >
-                                  {formatMoney(BigInt(tx.amountMilliunits), plan)}
-                                </span>
+                                  Save
+                                </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteTx(tx)}
-                                  title="Delete entry"
-                                  className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  onClick={() => setEditingLoanTxId(null)}
+                                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-slate-600 hover:bg-slate-50"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Cancel
                                 </button>
+                              </form>
+                            ) : (
+                              <div
+                                key={tx.id}
+                                className="flex items-center justify-between gap-3 px-4 py-2 text-xs hover:bg-slate-50"
+                              >
+                                <div className="flex items-center gap-3">
+                                  <span className="tabular-nums text-slate-500">
+                                    {formatDate(tx.date, plan.dateFormat)}
+                                  </span>
+                                  <span className="font-semibold text-slate-900">
+                                    {tx.payeeName || "Adjustment"}
+                                  </span>
+                                  {tx.memo && (
+                                    <span className="text-slate-400">
+                                      • {tx.memo}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    data-money="true"
+                                    className="font-bold tabular-nums text-rose-700"
+                                  >
+                                    {formatMoney(BigInt(tx.amountMilliunits), plan)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => startLoanActivityEdit(tx)}
+                                    title="Edit entry"
+                                    className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteTx(tx)}
+                                    title="Delete entry"
+                                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            ),
+                          )}
                         </div>
                       </div>
                     )}
@@ -2127,6 +2940,80 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
             />
           </div>
 
+          {/* FR-131: Non-Blocking Sticky Live Reconciliation Banner */}
+          {currentAccount && reconcileTargetBalance !== null && (() => {
+            const cleared = BigInt(clearedBalance);
+            const diff = reconcileTargetBalance - cleared;
+            const isMatched = diff === 0n;
+            const absDiff = absBigInt(diff);
+            return (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`flex flex-wrap items-center justify-between gap-3 border-b px-5 py-2.5 text-xs ${
+                  isMatched
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-950"
+                    : "border-amber-200 bg-amber-50 text-amber-950"
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  {isMatched ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                  ) : (
+                    <Lock className="h-4 w-4 shrink-0 text-amber-600" />
+                  )}
+                  <span className="font-medium">
+                    {isMatched ? (
+                      "This account's cleared balance in Envelo is the same as your actual account."
+                    ) : cleared > reconcileTargetBalance ? (
+                      <>
+                        This account&apos;s cleared balance in Envelo is{" "}
+                        <strong data-money="true" className="tabular-nums">
+                          {formatMoney(absDiff, plan)}
+                        </strong>{" "}
+                        higher than your actual account.
+                      </>
+                    ) : (
+                      <>
+                        This account&apos;s cleared balance in Envelo is{" "}
+                        <strong data-money="true" className="tabular-nums">
+                          {formatMoney(absDiff, plan)}
+                        </strong>{" "}
+                        lower than your actual account.
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={reconcileFinishing}
+                    onClick={() => setReconcileTargetBalance(null)}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={reconcileFinishing}
+                    onClick={handleFinishLiveReconcile}
+                    className={`rounded-lg px-3.5 py-1 font-semibold text-white transition disabled:opacity-50 ${
+                      isMatched
+                        ? "bg-emerald-600 hover:bg-emerald-700"
+                        : "bg-teal-600 hover:bg-teal-700"
+                    }`}
+                  >
+                    {reconcileFinishing
+                      ? "Reconciling..."
+                      : isMatched
+                        ? "Finish Reconciliation"
+                        : "Create Adjustment & Finish"}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Inline Add Transaction Form */}
           {addingTx && defaultNewAccountId && (
             <TransactionFormRow
@@ -2143,24 +3030,72 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
             />
           )}
 
-          {/* Collapsible Scheduled Transactions Drawer (FR-063, FR-103) */}
+          {/* Collapsible Scheduled Transactions Drawer (FR-063, FR-103, FR-139) */}
           {scheduled.length > 0 && (
             <div className="border-b border-slate-200 bg-blue-50/40">
-              <button
-                type="button"
-                onClick={() => setScheduledOpen((v) => !v)}
-                className="flex w-full items-center justify-between px-4 py-2 text-xs font-bold text-blue-900 hover:bg-blue-50"
-              >
-                <span className="flex items-center gap-1.5">
-                  {scheduledOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  )}
-                  <CalendarClock className="h-3.5 w-3.5 text-blue-600" />
-                  Scheduled Transactions ({scheduled.length})
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs font-bold text-blue-900">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all scheduled transactions"
+                    checked={
+                      scheduled.length > 0 &&
+                      scheduled.every((s) => selectedScheduledIds.includes(s.id))
+                    }
+                    onChange={(e) =>
+                      setSelectedScheduledIds(
+                        e.target.checked ? scheduled.map((s) => s.id) : [],
+                      )
+                    }
+                    className="h-3.5 w-3.5 rounded border-blue-300 text-teal-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setScheduledOpen((v) => !v)}
+                    className="flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-blue-100/70"
+                  >
+                    {scheduledOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    <CalendarClock className="h-3.5 w-3.5 text-blue-600" />
+                    Scheduled Transactions ({scheduled.length})
+                  </button>
+                </div>
+
+                {selectedScheduledIds.length > 0 && (
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <span className="text-[11px] text-blue-700">
+                      {selectedScheduledIds.length} selected
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleBulkEnterScheduled}
+                      className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-white px-2 py-0.5 text-[11px] text-blue-700 hover:bg-blue-50"
+                    >
+                      <Play className="h-3 w-3" />
+                      Enter Now
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBulkSkipScheduled}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
+                    >
+                      <SkipForward className="h-3 w-3" />
+                      Skip
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBulkDeleteScheduled}
+                      className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] text-rose-600 hover:bg-rose-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Delete
+                    </button>
+                  </div>
+                )}
+              </div>
 
               {scheduledOpen && (
                 <div className="divide-y divide-blue-100 border-t border-blue-100">
@@ -2187,103 +3122,186 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                     }
 
                     const amt = BigInt(s.amountMilliunits);
-                    const isSchedSelected = selectedScheduledId === s.id;
+                    const isSchedSelected =
+                      selectedScheduledId === s.id ||
+                      selectedScheduledIds.includes(s.id);
+                    const hasSplitRows = Boolean(
+                      s.isSplit && s.subTransactions && s.subTransactions.length > 0,
+                    );
+                    const isSchedExpanded = expandedScheduledIds.includes(s.id);
                     return (
-                      <div
-                        key={s.id}
-                        onClick={() => setSelectedScheduledId(s.id)}
-                        onDoubleClick={() => {
-                          setAddingTx(false);
-                          setEditingTxId(null);
-                          setEditingScheduledId(s.id);
-                        }}
-                        className={`flex cursor-pointer flex-wrap items-center justify-between gap-3 px-6 py-2 text-xs text-slate-700 transition ${
-                          isSchedSelected
-                            ? "bg-blue-100/70"
-                            : "hover:bg-blue-50/80"
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center gap-3">
-                          {s.flagColor && (
-                            <Flag
-                              className={`h-3.5 w-3.5 ${FLAG_COLOR_STYLES[s.flagColor].dot}`}
+                      <div key={s.id}>
+                        <div
+                          onClick={() => setSelectedScheduledId(s.id)}
+                          onDoubleClick={() => {
+                            setAddingTx(false);
+                            setEditingTxId(null);
+                            setEditingScheduledId(s.id);
+                          }}
+                          className={`flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-2 text-xs text-slate-700 transition ${
+                            isSchedSelected
+                              ? "bg-blue-100/70"
+                              : "hover:bg-blue-50/80"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select scheduled ${s.payeeName || "transaction"}`}
+                              checked={selectedScheduledIds.includes(s.id)}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) =>
+                                setSelectedScheduledIds((prev) =>
+                                  e.target.checked
+                                    ? Array.from(new Set([...prev, s.id]))
+                                    : prev.filter((id) => id !== s.id),
+                                )
+                              }
+                              className="h-3.5 w-3.5 rounded border-blue-300 text-teal-600"
                             />
-                          )}
-                          <span className="font-semibold tabular-nums text-blue-800">
-                            {formatDate(s.nextOccurrenceDate, plan.dateFormat)}
-                          </span>
-                          <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
-                            {SCHEDULED_FREQUENCY_LABELS[s.frequency]}
-                          </span>
-                          {isAllAccounts && (
-                            <span className="font-medium text-slate-600">
-                              {s.accountName}
+                            {hasSplitRows && (
+                              <button
+                                type="button"
+                                aria-label="Toggle scheduled split details"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedScheduledIds((prev) =>
+                                    prev.includes(s.id)
+                                      ? prev.filter((id) => id !== s.id)
+                                      : [...prev, s.id],
+                                  );
+                                }}
+                                className="rounded p-0.5 text-blue-600 hover:bg-blue-100"
+                              >
+                                {isSchedExpanded ? (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
+                            {s.flagColor && (
+                              <Flag
+                                className={`h-3.5 w-3.5 fill-current ${FLAG_COLOR_STYLES[s.flagColor].text}`}
+                              />
+                            )}
+                            <span className="font-semibold tabular-nums text-blue-800">
+                              {formatDate(s.nextOccurrenceDate, plan.dateFormat)}
                             </span>
-                          )}
-                          <span className="font-semibold text-slate-900">
-                            {s.payeeName || "—"}
-                          </span>
-                          <span className="text-slate-600">
-                            {s.isSplit
-                              ? `Split (${s.subTransactions?.length ?? 0})`
-                              : s.categoryName || "Uncategorized"}
-                          </span>
-                          {s.memo && (
-                            <span className="text-slate-400">• {s.memo}</span>
-                          )}
+                            <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
+                              {SCHEDULED_FREQUENCY_LABELS[s.frequency]}
+                            </span>
+                            {isAllAccounts && (
+                              <span className="font-medium text-slate-600">
+                                {s.accountName}
+                              </span>
+                            )}
+                            <span className="font-semibold text-slate-900">
+                              {s.payeeName || "—"}
+                            </span>
+                            <span className="text-slate-600">
+                              {s.isSplit
+                                ? `Split (${s.subTransactions?.length ?? 0})`
+                                : s.categoryName || "Uncategorized"}
+                            </span>
+                            {s.memo && (
+                              <span className="text-slate-400">• {s.memo}</span>
+                            )}
+                          </div>
+
+                          <div
+                            className="flex items-center gap-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span
+                              data-money="true"
+                              className={`font-bold tabular-nums ${
+                                amt >= 0n ? "text-emerald-700" : "text-slate-900"
+                              }`}
+                            >
+                              {formatMoney(amt, plan)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleEnterScheduledNow(s.id)}
+                              title="Enter Now (E)"
+                              className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
+                            >
+                              <Play className="h-3 w-3" />
+                              Enter Now
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSkipScheduled(s.id)}
+                              title="Skip this occurrence"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <SkipForward className="h-3 w-3" />
+                              Skip
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAddingTx(false);
+                                setEditingTxId(null);
+                                setEditingScheduledId(s.id);
+                              }}
+                              title="Edit scheduled transaction"
+                              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteScheduled(s.id)}
+                              title="Delete scheduled transaction"
+                              className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
 
-                        <div
-                          className="flex items-center gap-2"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <span
-                            data-money="true"
-                            className={`font-bold tabular-nums ${
-                              amt >= 0n ? "text-emerald-700" : "text-slate-900"
-                            }`}
-                          >
-                            {formatMoney(amt, plan)}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleEnterScheduledNow(s.id)}
-                            title="Enter Now (E)"
-                            className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
-                          >
-                            <Play className="h-3 w-3" />
-                            Enter Now
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSkipScheduled(s.id)}
-                            title="Skip this occurrence"
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                          >
-                            <SkipForward className="h-3 w-3" />
-                            Skip
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAddingTx(false);
-                              setEditingTxId(null);
-                              setEditingScheduledId(s.id);
-                            }}
-                            title="Edit scheduled transaction"
-                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteScheduled(s.id)}
-                            title="Delete scheduled transaction"
-                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                        {hasSplitRows && isSchedExpanded && (
+                          <div className="divide-y divide-blue-100/70 border-t border-blue-100/70 bg-white/70 pl-12 pr-6 text-[11px] text-slate-600">
+                            {s.subTransactions!.map((sub) => {
+                              const subAmt = BigInt(sub.amountMilliunits);
+                              return (
+                                <div
+                                  key={sub.id}
+                                  className="flex items-center justify-between gap-3 py-1.5"
+                                >
+                                  <div className="flex items-center gap-2 truncate">
+                                    <span className="text-slate-400">↳</span>
+                                    {sub.payeeName && (
+                                      <span className="font-medium text-slate-800">
+                                        {sub.payeeName}
+                                      </span>
+                                    )}
+                                    <span className="text-slate-700">
+                                      {sub.categoryName || "Uncategorized"}
+                                    </span>
+                                    {sub.memo && (
+                                      <span className="truncate text-slate-400">
+                                        • {sub.memo}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span
+                                    data-money="true"
+                                    className={`shrink-0 font-semibold tabular-nums ${
+                                      subAmt >= 0n
+                                        ? "text-emerald-700"
+                                        : "text-slate-800"
+                                    }`}
+                                  >
+                                    {formatMoney(subAmt, plan)}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -2386,9 +3404,28 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
               </div>
             ) : transactions.length === 0 ? (
               <div className="py-16 text-center text-sm text-slate-500">
-                No transactions match your current filter. Click{" "}
-                <strong>Add Transaction</strong> or <strong>File Import</strong>{" "}
-                to add entries.
+                {!showReconciled ||
+                datePreset !== "all" ||
+                Boolean(search.trim()) ? (
+                  <div className="flex flex-col items-center gap-3">
+                    <span>
+                      Some transactions are hidden by filters
+                      {totalCount > 0 ? ` (${totalCount} total)` : ""}.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleViewAllFilters}
+                      className="rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-teal-700"
+                    >
+                      View All
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    No transactions yet. Click <strong>Add Transaction</strong>{" "}
+                    or <strong>File Import</strong> to add entries.
+                  </>
+                )}
               </div>
             ) : (
               <div
@@ -2594,17 +3631,33 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                             <div className="truncate pr-2 text-slate-700">
                               {tx.categoryName ? (
                                 tx.categoryName
-                              ) : !tx.accountOnBudget ||
-                                tx.isTransfer ||
-                                tx.payeeName === "Starting Balance" ? (
-                                <span className="italic text-slate-400">
-                                  Category not needed
-                                </span>
-                              ) : (
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
-                                  Needs Category
-                                </span>
-                              )}
+                              ) : (() => {
+                                const isBothOnBudgetTransfer = Boolean(
+                                  tx.isTransfer &&
+                                    tx.accountOnBudget &&
+                                    tx.transferAccountId &&
+                                    accountOnBudgetById.get(
+                                      tx.transferAccountId,
+                                    ),
+                                );
+                                const isCreditSystem = isSystemCreditBalanceRow(
+                                  tx.accountGroup,
+                                  tx.payeeName,
+                                );
+                                const notNeeded =
+                                  !tx.accountOnBudget ||
+                                  isBothOnBudgetTransfer ||
+                                  isCreditSystem;
+                                return notNeeded ? (
+                                  <span className="italic text-slate-400">
+                                    Category not needed
+                                  </span>
+                                ) : (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
+                                    Needs Category
+                                  </span>
+                                );
+                              })()}
                             </div>
                             <div className="truncate pr-2 text-slate-500">
                               {tx.memo}
@@ -2785,6 +3838,30 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                 })}
               </div>
             )}
+
+            {/* FR-138: "Hidden by Filters" Footer with one-click View All */}
+            {transactions.length > 0 &&
+              (!showReconciled ||
+                datePreset !== "all" ||
+                Boolean(search.trim()) ||
+                totalCount > transactions.length) && (
+                <div className="flex items-center justify-center gap-3 border-t border-slate-200 bg-slate-50/90 px-4 py-3 text-xs text-slate-600">
+                  <span>
+                    Some transactions are hidden by filters
+                    {totalCount > transactions.length
+                      ? ` (${totalCount - transactions.length} hidden)`
+                      : ""}
+                    .
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleViewAllFilters}
+                    className="rounded-md border border-teal-300 bg-white px-2.5 py-1 font-semibold text-teal-700 transition hover:bg-teal-50"
+                  >
+                    View All
+                  </button>
+                </div>
+              )}
           </div>
         </>
       )}
@@ -2941,22 +4018,34 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                   : absBigInt(BigInt(workingBalance))
             }
             categoryIdForLoan={currentAccount.pairedCategoryId ?? null}
-            onRecorded={async (createdTxId) => {
+            onRecorded={async (
+              createdTxId: string,
+              payload: RecordPaymentPayload,
+            ) => {
+              let currentTxId = createdTxId;
               pushCommand({
                 label: `Record payment to ${currentAccount.name}`,
                 undo: async () => {
                   await apiFetch(
-                    `/api/plans/${plan.id}/transactions/${createdTxId}?confirmReconciledEdit=true`,
+                    `/api/plans/${plan.id}/transactions/${currentTxId}?confirmReconciledEdit=true`,
                     { method: "DELETE" },
                   );
                 },
                 redo: async () => {
-                  // Recreating a payment requires reopening modal or full snapshot
+                  const recreated = await apiFetch<{ id: string }>(
+                    `/api/plans/${plan.id}/transactions`,
+                    {
+                      method: "POST",
+                      body: JSON.stringify(payload),
+                    },
+                  );
+                  currentTxId = recreated.id;
                 },
               });
               toast({
                 title: `Payment recorded for ${currentAccount.name}`,
                 tone: "success",
+                onUndo: () => undo(),
               });
               await Promise.all([fetchData(), refreshAccounts()]);
               bumpDataVersion();
@@ -2980,7 +4069,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         />
       )}
 
-      {/* Reconcile Modal */}
+      {/* Reconcile Modal (FR-131) */}
       {currentAccount && (
         <ReconcileModal
           open={reconcileOpen}
@@ -2989,10 +4078,90 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           account={currentAccount}
           clearedBalance={BigInt(clearedBalance)}
           onReconciled={async () => {
+            setReconcileTargetBalance(null);
+            toast({ title: "Account reconciled", tone: "success" });
             await Promise.all([fetchData(), refreshAccounts()]);
             bumpDataVersion();
           }}
+          onStartLiveReconcile={(targetBal) => {
+            setReconcileTargetBalance(targetBal);
+          }}
         />
+      )}
+
+      {/* FR-140: Focused Loan Update Balance Modal (positive principal input) */}
+      {currentAccount?.accountGroup === "loan" && (
+        <Dialog.Root
+          open={loanUpdateBalOpen}
+          onOpenChange={setLoanUpdateBalOpen}
+        >
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px]" />
+            <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+              <div className="mb-4 flex items-center justify-between">
+                <Dialog.Title className="text-base font-semibold text-slate-900">
+                  Update Loan Balance — {currentAccount.name}
+                </Dialog.Title>
+                <Dialog.Close className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
+                  <X className="h-4 w-4" />
+                </Dialog.Close>
+              </div>
+              <form
+                onSubmit={handleLoanUpdateBalanceSubmit}
+                className="space-y-4 text-xs"
+              >
+                <p className="text-slate-600">
+                  Enter the current remaining principal owed on this loan.
+                  Envelo will record a balance adjustment while keeping this
+                  account as a loan liability.
+                </p>
+                <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
+                  <span className="text-slate-500">Current Principal Owed</span>
+                  <span
+                    data-money="true"
+                    className="font-bold tabular-nums text-slate-900"
+                  >
+                    {formatMoney(
+                      absBigInt(BigInt(currentAccount.workingBalance)),
+                      plan,
+                    )}
+                  </span>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">
+                    New Remaining Principal
+                  </label>
+                  <MoneyInput
+                    valueMilliunits={loanPrincipalDraft}
+                    formatSettings={plan}
+                    onCommit={(v) => setLoanPrincipalDraft(absBigInt(v))}
+                    onLiveChange={(v) => setLoanPrincipalDraft(absBigInt(v))}
+                    autoFocus
+                    ariaLabel="New Remaining Principal"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-right text-base font-semibold tabular-nums focus:border-teal-600"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <Dialog.Close asChild>
+                    <button
+                      type="button"
+                      className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  </Dialog.Close>
+                  <button
+                    type="submit"
+                    disabled={loanUpdatingBal}
+                    className="rounded-lg bg-teal-600 px-4 py-2 font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+                  >
+                    {loanUpdatingBal ? "Updating..." : "Update Balance"}
+                  </button>
+                </div>
+              </form>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
       )}
 
       {/* File Import Modal */}

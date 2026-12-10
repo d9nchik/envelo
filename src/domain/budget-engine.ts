@@ -46,6 +46,7 @@ export interface EngineTransaction {
   transferTransactionId: string | null;
   transferSubTransactionId?: string | null;
   isInterestCharge?: boolean;
+  isSystemBalanceAdjustment?: boolean;
   subTransactions?: EngineSubTransaction[];
 }
 
@@ -113,12 +114,24 @@ export interface CreditCardMonthBreakdown {
   paymentsFromCash: bigint; // >= 0n (cash -> CC transfers in viewedMonth)
 }
 
+export interface UncategorizedMonthSummary {
+  count: number;
+  cashActivity: bigint;
+  creditActivity: bigint;
+  activity: bigint;
+  available: bigint;
+  cashOverspent: bigint;   // <= 0n
+  creditOverspent: bigint; // <= 0n
+}
+
 export interface BudgetEngineOutput {
   viewedMonth: string;
   readyToAssign: bigint;
   rtaBreakdown: ReadyToAssignBreakdown;
   monthSummary: BudgetMonthSummary;
+  uncategorized: UncategorizedMonthSummary;
   categoriesById: Record<string, CategoryMonthComputed>;
+  carryoverByCategoryAndMonth: Record<string, Record<string, bigint>>;
   futureAssignedByMonth: Array<{ monthKey: string; assigned: bigint }>;
   ccBreakdownsByAccountId: Record<string, CreditCardMonthBreakdown>;
   ccPaymentsByAccountAndMonth: Record<string, Record<string, bigint>>;
@@ -172,6 +185,7 @@ interface FlattenedPosting {
   amount: bigint;
   transferPeerAccountId: string | null;
   isInterestCharge: boolean;
+  isSystemBalanceAdjustment: boolean;
 }
 
 /**
@@ -232,6 +246,7 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
           amount: sub.amountMilliunits,
           transferPeerAccountId: peerTx?.accountId ?? null,
           isInterestCharge: Boolean(sub.isInterestCharge ?? tx.isInterestCharge),
+          isSystemBalanceAdjustment: Boolean(tx.isSystemBalanceAdjustment),
         });
       }
     } else {
@@ -246,6 +261,7 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
         amount: tx.amountMilliunits,
         transferPeerAccountId: peerTx?.accountId ?? null,
         isInterestCharge: Boolean(tx.isInterestCharge),
+        isSystemBalanceAdjustment: Boolean(tx.isSystemBalanceAdjustment),
       });
     }
   }
@@ -301,6 +317,16 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
   let viewedTotalAssigned = 0n;
   const viewedCcBreakdowns: Record<string, CreditCardMonthBreakdown> = {};
   const ccPaymentsByAccountAndMonth: Record<string, Record<string, bigint>> = {};
+  const carryoverByCategoryAndMonth: Record<string, Record<string, bigint>> = {};
+  let viewedUncategorized: UncategorizedMonthSummary = {
+    count: 0,
+    cashActivity: 0n,
+    creditActivity: 0n,
+    activity: 0n,
+    available: 0n,
+    cashOverspent: 0n,
+    creditOverspent: 0n,
+  };
 
   for (const monthKey of months) {
     const monthPostings = postingsByMonth.get(monthKey) ?? [];
@@ -321,6 +347,9 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
     const ccMonthPaymentsInflows = new Map<string, bigint>();
 
     let inflowsRTA = 0n;
+    let uncatCount = 0;
+    let uncatCashActivity = 0n;
+    let uncatCreditActivity = 0n;
 
     for (const p of monthPostings) {
       if (p.accountGroup === "credit") {
@@ -372,7 +401,17 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
       }
 
       // Regular categorized posting (including on-budget <-> tracking transfers with a category)
-      if (!p.categoryId) continue;
+      if (!p.categoryId) {
+        if (!p.isSystemBalanceAdjustment) {
+          uncatCount += 1;
+          if (p.accountGroup === "cash") {
+            uncatCashActivity += p.amount;
+          } else if (p.accountGroup === "credit") {
+            uncatCreditActivity += p.amount;
+          }
+        }
+        continue;
+      }
 
       if (p.accountGroup === "cash") {
         cashActivityByCat.set(
@@ -437,6 +476,10 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
       if (cat.isCreditCardPayment) continue;
 
       const carryover = maxBigInt(0n, prevAvailable.get(cat.id) ?? 0n);
+      if (!carryoverByCategoryAndMonth[cat.id]) {
+        carryoverByCategoryAndMonth[cat.id] = {};
+      }
+      carryoverByCategoryAndMonth[cat.id]![monthKey] = carryover;
       const assigned = monthAssignments.get(cat.id) ?? 0n;
       totalAssigned += assigned;
 
@@ -531,6 +574,10 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
       if (!cat.isCreditCardPayment) continue;
       const ccAccountId = cat.linkedAccountId;
       const carryover = maxBigInt(0n, prevAvailable.get(cat.id) ?? 0n);
+      if (!carryoverByCategoryAndMonth[cat.id]) {
+        carryoverByCategoryAndMonth[cat.id] = {};
+      }
+      carryoverByCategoryAndMonth[cat.id]![monthKey] = carryover;
       const assigned = monthAssignments.get(cat.id) ?? 0n;
       totalAssigned += assigned;
 
@@ -560,6 +607,15 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
       };
     }
 
+    // Uncategorized cash overspending deducts from next month's Ready to Assign (FR-132)
+    const uncatActivity = uncatCashActivity + uncatCreditActivity;
+    const uncatAvailable = uncatActivity;
+    const uncatCashOverspent =
+      uncatAvailable < 0n ? minBigInt(0n, uncatCashActivity) : 0n;
+    const uncatCreditOverspent =
+      uncatAvailable < 0n ? uncatAvailable - uncatCashOverspent : 0n;
+    monthCashOverspending += uncatCashOverspent;
+
     // Update rolling carryover for next month
     for (const cat of budgetCategories) {
       const comp = monthComputed[cat.id];
@@ -581,6 +637,15 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
       viewedInflowsRTA = inflowsRTA;
       viewedPrevCashOverspending = prevCashOverspending;
       viewedTotalAssigned = totalAssigned;
+      viewedUncategorized = {
+        count: uncatCount,
+        cashActivity: uncatCashActivity,
+        creditActivity: uncatCreditActivity,
+        activity: uncatActivity,
+        available: uncatAvailable,
+        cashOverspent: uncatCashOverspent,
+        creditOverspent: uncatCreditOverspent,
+      };
     }
 
     prevPoolBeforeFuture = poolBeforeFuture;
@@ -632,7 +697,9 @@ export function computeBudgetState(input: BudgetEngineInput): BudgetEngineOutput
       activityInMonth,
       availableInMonth,
     },
+    uncategorized: viewedUncategorized,
     categoriesById: viewedCategories,
+    carryoverByCategoryAndMonth,
     futureAssignedByMonth,
     ccBreakdownsByAccountId: viewedCcBreakdowns,
     ccPaymentsByAccountAndMonth,

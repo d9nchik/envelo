@@ -142,4 +142,44 @@ describe("reports engine (FR-079, FR-080, FR-082, FR-083)", () => {
     expect(drillIncome.rows).toHaveLength(2);
     expect(drillIncome.totalMilliunits).toBe(M(6000));
   });
+
+  it("FR-141: explicit empty accountIds/categoryIds ([]) returns zeroed/empty reports", () => {
+    const emptySpend = computeSpendingBreakdown({
+      transactions: txs,
+      categories,
+      categoryGroups: groups,
+      payees,
+      filter: {
+        startDate: "2026-10-01",
+        endDate: "2026-11-30",
+        accountIds: [],
+      },
+    });
+    expect(emptySpend.totalSpending).toBe(0n);
+    expect(emptySpend.byCategory).toHaveLength(0);
+
+    const emptyCats = computeSpendingBreakdown({
+      transactions: txs,
+      categories,
+      categoryGroups: groups,
+      payees,
+      filter: {
+        startDate: "2026-10-01",
+        endDate: "2026-11-30",
+        categoryIds: [],
+      },
+    });
+    expect(emptyCats.totalSpending).toBe(0n);
+
+    const emptyNw = computeNetWorth({
+      accounts,
+      transactions: txs,
+      startMonth: "2026-10",
+      endMonth: "2026-11",
+      accountIds: [],
+    });
+    expect(emptyNw.currentNetWorth).toBe(0n);
+    expect(emptyNw.currentAssets).toBe(0n);
+    expect(emptyNw.currentDebts).toBe(0n);
+  });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   ArrowLeftRight,
@@ -21,6 +21,7 @@ import { apiFetch, ApiError } from "@/lib/client-api";
 type FlatOption =
   | { kind: "clear"; key: string; label: string }
   | { kind: "split"; key: string; label: string }
+  | { kind: "rta_custom"; key: string; value: string; label: string; availableMilliunits?: string }
   | { kind: "transfer"; key: string; payee: PayeeOptionDTO }
   | { kind: "category"; key: string; cat: CategoryOptionDTO };
 
@@ -31,6 +32,8 @@ export function CategoryCombobox({
   onChange,
   allowSplit = false,
   allowClear = true,
+  includeCreditCardPayments = false,
+  rtaOption,
   transferPayees,
   onSelectTransfer,
   onCategoryCreated,
@@ -40,10 +43,12 @@ export function CategoryCombobox({
 }: {
   plan: PlanDTO;
   categories: CategoryOptionDTO[];
-  value: string; // categoryId | "__split__" | "transfer:<payeeId>" | ""
+  value: string; // categoryId | "__split__" | "transfer:<payeeId>" | "" | rtaOption.value
   onChange: (nextVal: string) => void;
   allowSplit?: boolean;
   allowClear?: boolean;
+  includeCreditCardPayments?: boolean;
+  rtaOption?: { value: string; label: string; availableMilliunits?: string };
   transferPayees?: PayeeOptionDTO[];
   onSelectTransfer?: (payee: PayeeOptionDTO) => void;
   onCategoryCreated?: (created: { id: string; groupId: string; name: string }) => void | Promise<void>;
@@ -63,6 +68,15 @@ export function CategoryCombobox({
   const [createError, setCreateError] = useState<string | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = listRef.current?.querySelector<HTMLElement>(
+      `[data-option-idx="${highlightIdx}"]`,
+    );
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, highlightIdx]);
 
   const userGroups = useMemo(() => {
     const map = new Map<string, string>();
@@ -75,7 +89,14 @@ export function CategoryCombobox({
 
   const lower = query.trim().toLowerCase();
 
-  const { rtaCats, groupedCats, filteredTransfers, flatOptions } = useMemo(() => {
+  const { showCustomRta, rtaCats, groupedCats, filteredTransfers, flatOptions } = useMemo(() => {
+    const customRtaMatches = Boolean(
+      rtaOption &&
+        (!lower ||
+          rtaOption.label.toLowerCase().includes(lower) ||
+          "ready to assign".includes(lower) ||
+          "rta".includes(lower)),
+    );
     const rta = categories.filter(
       (c) =>
         c.isRta &&
@@ -86,7 +107,8 @@ export function CategoryCombobox({
     );
     const byGroup = new Map<string, CategoryOptionDTO[]>();
     for (const c of categories) {
-      if (c.isRta || c.isCreditCardPayment) continue;
+      if (c.isRta) continue;
+      if (c.isCreditCardPayment && !includeCreditCardPayments) continue;
       if (
         lower &&
         !c.name.toLowerCase().includes(lower) &&
@@ -110,6 +132,15 @@ export function CategoryCombobox({
     if (allowSplit && (!lower || "split".includes(lower))) {
       flat.push({ kind: "split", key: "__split__", label: "Split (Multiple Categories)" });
     }
+    if (customRtaMatches && rtaOption) {
+      flat.push({
+        kind: "rta_custom",
+        key: rtaOption.value,
+        value: rtaOption.value,
+        label: rtaOption.label,
+        availableMilliunits: rtaOption.availableMilliunits,
+      });
+    }
     for (const c of rta) {
       flat.push({ kind: "category", key: c.id, cat: c });
     }
@@ -123,14 +154,16 @@ export function CategoryCombobox({
     }
 
     return {
+      showCustomRta: customRtaMatches,
       rtaCats: rta,
       groupedCats: Array.from(byGroup.entries()),
       filteredTransfers: transfers,
       flatOptions: flat,
     };
-  }, [categories, lower, allowClear, allowSplit, transferPayees]);
+  }, [categories, lower, allowClear, allowSplit, includeCreditCardPayments, rtaOption, transferPayees]);
 
   const selectedLabel = useMemo(() => {
+    if (rtaOption && value === rtaOption.value) return rtaOption.label;
     if (value === "__split__") return "Split (Multiple Categories)";
     if (value.startsWith("transfer:")) {
       const pid = value.slice(9);
@@ -138,7 +171,7 @@ export function CategoryCombobox({
     }
     const found = categories.find((c) => c.id === value);
     return found ? found.name : "";
-  }, [value, categories, transferPayees]);
+  }, [value, categories, transferPayees, rtaOption]);
 
   const selectedCat = useMemo(
     () => categories.find((c) => c.id === value) ?? null,
@@ -150,6 +183,8 @@ export function CategoryCombobox({
       onChange("");
     } else if (opt.kind === "split") {
       onChange("__split__");
+    } else if (opt.kind === "rta_custom") {
+      onChange(opt.value);
     } else if (opt.kind === "transfer") {
       if (onSelectTransfer) {
         onSelectTransfer(opt.payee);
@@ -250,6 +285,23 @@ export function CategoryCombobox({
           </span>
           <span className="flex shrink-0 items-center gap-1">
             {selectedCat && renderBalancePill(selectedCat)}
+            {!selectedCat &&
+              rtaOption &&
+              value === rtaOption.value &&
+              rtaOption.availableMilliunits !== undefined && (
+                <span
+                  data-money="true"
+                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                    BigInt(rtaOption.availableMilliunits) < 0n
+                      ? "bg-rose-100 text-rose-700"
+                      : BigInt(rtaOption.availableMilliunits) > 0n
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-slate-100 text-slate-500"
+                  }`}
+                >
+                  {formatMoney(BigInt(rtaOption.availableMilliunits), plan)}
+                </span>
+              )}
             <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
           </span>
         </button>
@@ -288,9 +340,11 @@ export function CategoryCombobox({
                   );
                 } else if (e.key === "Enter") {
                   e.preventDefault();
+                  e.stopPropagation();
                   const opt = flatOptions[highlightIdx];
                   if (opt) selectOption(opt);
                 } else if (e.key === "Escape") {
+                  e.stopPropagation();
                   setOpen(false);
                 }
               }}
@@ -365,13 +419,14 @@ export function CategoryCombobox({
             </form>
           ) : (
             <>
-              <div className="max-h-64 overflow-y-auto p-1.5 text-xs">
+              <div ref={listRef} className="max-h-64 overflow-y-auto p-1.5 text-xs">
                 {allowClear && !lower && (() => {
                   const idx = optionCursor++;
                   return (
                     <button
                       key="__clear__"
                       type="button"
+                      data-option-idx={idx}
                       onMouseEnter={() => setHighlightIdx(idx)}
                       onClick={() => selectOption(flatOptions[idx]!)}
                       className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 italic text-slate-500 ${
@@ -389,6 +444,7 @@ export function CategoryCombobox({
                     <button
                       key="__split__"
                       type="button"
+                      data-option-idx={idx}
                       onMouseEnter={() => setHighlightIdx(idx)}
                       onClick={() => selectOption(flatOptions[idx]!)}
                       className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-teal-700 ${
@@ -401,12 +457,54 @@ export function CategoryCombobox({
                   );
                 })()}
 
+                {showCustomRta && rtaOption && (() => {
+                  const idx = optionCursor++;
+                  const isSel = value === rtaOption.value;
+                  const avail =
+                    rtaOption.availableMilliunits !== undefined
+                      ? BigInt(rtaOption.availableMilliunits)
+                      : null;
+                  return (
+                    <button
+                      key={rtaOption.value}
+                      type="button"
+                      data-option-idx={idx}
+                      onMouseEnter={() => setHighlightIdx(idx)}
+                      onClick={() => selectOption(flatOptions[idx]!)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-emerald-700 ${
+                        highlightIdx === idx
+                          ? "bg-teal-50"
+                          : isSel
+                            ? "bg-slate-100"
+                            : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <span className="truncate">{rtaOption.label}</span>
+                      {avail !== null && (
+                        <span
+                          data-money="true"
+                          className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                            avail < 0n
+                              ? "bg-rose-100 text-rose-700"
+                              : avail > 0n
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-slate-100 text-slate-500"
+                          }`}
+                        >
+                          {formatMoney(avail, plan)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })()}
+
                 {rtaCats.map((c) => {
                   const idx = optionCursor++;
                   return (
                     <button
                       key={c.id}
                       type="button"
+                      data-option-idx={idx}
                       onMouseEnter={() => setHighlightIdx(idx)}
                       onClick={() => selectOption(flatOptions[idx]!)}
                       className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-emerald-700 ${
@@ -429,6 +527,7 @@ export function CategoryCombobox({
                         <button
                           key={`transfer:${tp.id}`}
                           type="button"
+                          data-option-idx={idx}
                           onMouseEnter={() => setHighlightIdx(idx)}
                           onClick={() => selectOption(flatOptions[idx]!)}
                           className={`flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-slate-700 ${
@@ -455,6 +554,7 @@ export function CategoryCombobox({
                         <button
                           key={c.id}
                           type="button"
+                          data-option-idx={idx}
                           onMouseEnter={() => setHighlightIdx(idx)}
                           onClick={() => selectOption(flatOptions[idx]!)}
                           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 ${

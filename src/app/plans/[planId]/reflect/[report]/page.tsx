@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import {
   ReflectScreen,
@@ -21,5 +22,15 @@ export default async function ReflectReportPage({
   if (!VALID_REPORTS.has(report as ReportType)) {
     redirect(`/plans/${planId}/reflect/spending-breakdown`);
   }
-  return <ReflectScreen reportType={report as ReportType} />;
+  return (
+    <Suspense
+      fallback={
+        <div className="p-8 text-center text-sm text-slate-400">
+          Loading report...
+        </div>
+      }
+    >
+      <ReflectScreen reportType={report as ReportType} />
+    </Suspense>
+  );
 }

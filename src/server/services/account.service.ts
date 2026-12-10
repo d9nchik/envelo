@@ -12,6 +12,7 @@ import {
   computeAccountBalances,
   isOnBudgetAccount,
 } from "@/domain/budget-engine";
+import { isSystemCreditBalanceRow } from "@/domain/register-search";
 import { todayIsoDate } from "@/domain/formatting";
 import {
   ACCOUNT_TYPE_META,
@@ -23,7 +24,7 @@ import { HttpError } from "@/lib/http";
 export async function listAccountsWithBalances(
   planId: string,
 ): Promise<SidebarAccountDTO[]> {
-  const [accRows, txRows] = await Promise.all([
+  const [accRows, txRows, payeeRows, subRows] = await Promise.all([
     db
       .select()
       .from(accounts)
@@ -34,6 +35,7 @@ export async function listAccountsWithBalances(
         id: transactions.id,
         accountId: transactions.accountId,
         date: transactions.date,
+        payeeId: transactions.payeeId,
         categoryId: transactions.categoryId,
         amountMilliunits: transactions.amountMilliunits,
         cleared: transactions.cleared,
@@ -43,30 +45,88 @@ export async function listAccountsWithBalances(
       })
       .from(transactions)
       .where(eq(transactions.planId, planId)),
+    db
+      .select({
+        id: payees.id,
+        name: payees.name,
+        isTransferPayee: payees.isTransferPayee,
+        transferAccountId: payees.transferAccountId,
+      })
+      .from(payees)
+      .where(eq(payees.planId, planId)),
+    db
+      .select({
+        transactionId: subTransactions.transactionId,
+        categoryId: subTransactions.categoryId,
+        payeeId: subTransactions.payeeId,
+        transferTransactionId: subTransactions.transferTransactionId,
+      })
+      .from(subTransactions)
+      .where(eq(subTransactions.planId, planId)),
   ]);
 
   const balances = computeAccountBalances(accRows, txRows);
   const accById = new Map(accRows.map((a) => [a.id, a]));
   const txById = new Map(txRows.map((t) => [t.id, t]));
+  const payeeById = new Map(payeeRows.map((p) => [p.id, p]));
+  const subsByTx = new Map<string, typeof subRows>();
+  for (const s of subRows) {
+    const arr = subsByTx.get(s.transactionId) ?? [];
+    arr.push(s);
+    subsByTx.set(s.transactionId, arr);
+  }
   const attentionByAcc = new Map<string, number>();
 
   for (const t of txRows) {
     const acc = accById.get(t.accountId);
     if (!acc || acc.closed) continue;
     const onBudget = isOnBudgetAccount(acc.accountGroup);
-    let isBothOnBudgetTransfer = false;
-    if (t.transferTransactionId) {
-      const peer = txById.get(t.transferTransactionId);
-      const peerAcc = peer ? accById.get(peer.accountId) : undefined;
-      if (peerAcc && onBudget && isOnBudgetAccount(peerAcc.accountGroup)) {
-        isBothOnBudgetTransfer = true;
+    const payee = t.payeeId ? payeeById.get(t.payeeId) : undefined;
+    const isCreditSystem = isSystemCreditBalanceRow(
+      acc.accountGroup,
+      payee?.name,
+    );
+
+    let needsCategory = false;
+    if (onBudget && !isCreditSystem) {
+      if (t.isSplit) {
+        const subs = subsByTx.get(t.id) ?? [];
+        needsCategory = subs.some((s) => {
+          if (s.categoryId) return false;
+          const peer = s.transferTransactionId
+            ? txById.get(s.transferTransactionId)
+            : undefined;
+          const peerAcc = peer ? accById.get(peer.accountId) : undefined;
+          if (peerAcc && isOnBudgetAccount(peerAcc.accountGroup)) {
+            return false;
+          }
+          const subPayee = s.payeeId ? payeeById.get(s.payeeId) : undefined;
+          if (subPayee?.isTransferPayee && subPayee.transferAccountId) {
+            const targetAcc = accById.get(subPayee.transferAccountId);
+            if (targetAcc && isOnBudgetAccount(targetAcc.accountGroup)) {
+              return false;
+            }
+          }
+          return true;
+        });
+      } else if (!t.categoryId) {
+        let isBothOnBudgetTransfer = false;
+        if (t.transferTransactionId) {
+          const peer = txById.get(t.transferTransactionId);
+          const peerAcc = peer ? accById.get(peer.accountId) : undefined;
+          if (peerAcc && isOnBudgetAccount(peerAcc.accountGroup)) {
+            isBothOnBudgetTransfer = true;
+          }
+        } else if (payee?.isTransferPayee && payee.transferAccountId) {
+          const targetAcc = accById.get(payee.transferAccountId);
+          if (targetAcc && isOnBudgetAccount(targetAcc.accountGroup)) {
+            isBothOnBudgetTransfer = true;
+          }
+        }
+        needsCategory = !isBothOnBudgetTransfer;
       }
     }
-    const needsCategory =
-      onBudget &&
-      !t.isSplit &&
-      !t.categoryId &&
-      !isBothOnBudgetTransfer;
+
     if (!t.approved || needsCategory) {
       attentionByAcc.set(t.accountId, (attentionByAcc.get(t.accountId) ?? 0) + 1);
     }

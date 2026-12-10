@@ -15,12 +15,14 @@ export async function GET(
     const url = new URL(request.url);
     const categoryId = url.searchParams.get("categoryId") ?? undefined;
     const groupId = url.searchParams.get("groupId") ?? undefined;
+    const uncategorized = url.searchParams.get("uncategorized") === "true";
 
-    const transactions = await getCategoryActivityTransactions(planId, ym, {
+    const result = await getCategoryActivityTransactions(planId, ym, {
       categoryId,
       groupId,
+      uncategorized,
     });
-    return jsonOk({ transactions });
+    return jsonOk(result);
   } catch (err) {
     return handleRouteError(err);
   }

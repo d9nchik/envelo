@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Area,
@@ -30,6 +30,7 @@ import type {
   SidebarAccountDTO,
 } from "@/lib/types";
 import { compareLoanPayoff } from "@/domain/loan-engine";
+import { getCurrencyInfo } from "@/domain/currencies";
 import {
   currentMonthKey,
   formatMoney,
@@ -91,6 +92,54 @@ export function LoanPayoffView({
   const [extraMonthlyMilli, setExtraMonthlyMilli] = useState<bigint>(0n);
   const [oneTimeExtraMilli, setOneTimeExtraMilli] = useState<bigint>(0n);
   const [showSchedule, setShowSchedule] = useState(false);
+
+  const syncTermsFromAccount = React.useCallback(() => {
+    const absDebt = absBigInt(BigInt(account.workingBalance));
+    setEditingTerms(
+      account.interestRateBps === null ||
+        account.minimumPaymentMilliunits === null,
+    );
+    setAprInput(
+      account.interestRateBps !== null
+        ? (account.interestRateBps / 100).toFixed(2)
+        : "6.50",
+    );
+    setMinPayMilli(
+      account.minimumPaymentMilliunits
+        ? BigInt(account.minimumPaymentMilliunits)
+        : absDebt > 0n
+          ? absDebt / 60n
+          : 500_000n,
+    );
+    setEscrowMilli(
+      account.escrowMilliunits ? BigInt(account.escrowMilliunits) : 0n,
+    );
+    setPairedCatId(account.pairedCategoryId ?? "");
+  }, [
+    account.workingBalance,
+    account.interestRateBps,
+    account.minimumPaymentMilliunits,
+    account.escrowMilliunits,
+    account.pairedCategoryId,
+  ]);
+
+  // FR-140: Sync LoanPayoffView state whenever account prop changes
+  useEffect(() => {
+    syncTermsFromAccount();
+  }, [account.id, syncTermsFromAccount]);
+
+  useEffect(() => {
+    setExtraMonthlyMilli(0n);
+    setOneTimeExtraMilli(0n);
+    setShowSchedule(false);
+  }, [account.id]);
+
+  const currencySymbol = getCurrencyInfo(plan.currencyCode).symbol;
+  const formatExtraChip = (amt: number) => {
+    if (plan.currencyPlacement === "hidden") return `+${amt}`;
+    if (plan.currencyPlacement === "after") return `+${amt} ${currencySymbol}`;
+    return `+${currencySymbol}${amt}`;
+  };
 
   const effectiveBps = Math.max(
     0,
@@ -508,7 +557,14 @@ export function LoanPayoffView({
                 <h3 className="text-sm font-bold text-slate-900">Loan Terms</h3>
                 <button
                   type="button"
-                  onClick={() => setEditingTerms((v) => !v)}
+                  onClick={() => {
+                    if (editingTerms) {
+                      syncTermsFromAccount();
+                      setEditingTerms(false);
+                    } else {
+                      setEditingTerms(true);
+                    }
+                  }}
                   className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline"
                 >
                   <Pencil className="h-3 w-3" />
@@ -677,7 +733,7 @@ export function LoanPayoffView({
                             : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                         }`}
                       >
-                        +${amt}
+                        {formatExtraChip(amt)}
                       </button>
                     ))}
                   </div>

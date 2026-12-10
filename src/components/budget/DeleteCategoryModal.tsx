@@ -15,6 +15,7 @@ export function DeleteCategoryModal({
   onOpenChange,
   plan,
   category,
+  group = null,
   groups,
   onConfirm,
 }: {
@@ -22,21 +23,29 @@ export function DeleteCategoryModal({
   onOpenChange: (open: boolean) => void;
   plan: PlanDTO;
   category: CategoryBudgetRowDTO | null;
+  group?: CategoryGroupBudgetDTO | null;
   groups: CategoryGroupBudgetDTO[];
   onConfirm: (reassignCategoryId: string) => Promise<void>;
 }) {
   const [destination, setDestination] = useState<string>("rta");
   const [busy, setBusy] = useState(false);
 
+  const targetKey = group ? `group:${group.id}` : category ? `cat:${category.id}` : "";
+
   useEffect(() => {
     if (open) {
       setDestination("rta");
     }
-  }, [open, category?.id]);
+  }, [open, targetKey]);
 
-  if (!category) return null;
+  if (!category && !group) return null;
 
-  const avail = BigInt(category.available);
+  const isGroup = Boolean(group);
+  const targetName = group ? group.name : category!.name;
+  const avail = group ? BigInt(group.available) : BigInt(category!.available);
+  const excludedIds = new Set(
+    group ? group.categories.map((c) => c.id) : [category!.id],
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,7 +67,7 @@ export function DeleteCategoryModal({
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
               <Dialog.Title className="text-base font-semibold text-slate-900">
-                Delete &ldquo;{category.name}&rdquo;
+                Delete {isGroup ? "Group " : ""}&ldquo;{targetName}&rdquo;
               </Dialog.Title>
             </div>
             <Dialog.Close className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
@@ -67,8 +76,9 @@ export function DeleteCategoryModal({
           </div>
 
           <p className="mb-4 text-xs leading-relaxed text-slate-600">
-            This category has historical transactions, scheduled transactions,
-            or assigned funds (current available:{" "}
+            {isGroup
+              ? `This category group (${group!.categories.length} ${group!.categories.length === 1 ? "category" : "categories"}) has historical transactions, scheduled transactions, or assigned funds (combined available: `
+              : "This category has historical transactions, scheduled transactions, or assigned funds (current available: "}
             <strong data-money="true" className="tabular-nums text-slate-900">
               {formatMoney(avail, plan)}
             </strong>
@@ -89,10 +99,10 @@ export function DeleteCategoryModal({
                   Inflow: Ready to Assign (Return balance to RTA)
                 </option>
                 {groups
-                  .filter((g) => !g.isSystem)
+                  .filter((g) => !g.isSystem && (!group || g.id !== group.id))
                   .map((g) => {
                     const eligible = g.categories.filter(
-                      (c) => c.id !== category.id && !c.isCreditCardPayment,
+                      (c) => !excludedIds.has(c.id) && !c.isCreditCardPayment,
                     );
                     if (eligible.length === 0) return null;
                     return (

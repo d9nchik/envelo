@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildSearchSuggestions,
+  isTransactionUncategorized,
   matchesRegisterSearch,
   parseRegisterSearchQuery,
 } from "../register-search";
@@ -121,5 +122,66 @@ describe("register-search (FR-098)", () => {
     expect(tokens).toContain("outflow:<=100.00");
     expect(tokens).toContain("inflow:=100.00");
     expect(tokens).toContain('payee:"100 Main St Cafe"');
+  });
+
+  it("FR-137: excludes credit card system balance adjustments from uncategorized and flags on-budget <-> tracking transfers", () => {
+    const accMap = new Map<string, boolean>([
+      ["acc-chk", true],
+      ["acc-cc", true],
+      ["acc-loan", false],
+    ]);
+
+    const ccStart = makeTx({
+      accountId: "acc-cc",
+      accountGroup: "credit",
+      accountOnBudget: true,
+      payeeName: "Starting Balance",
+      categoryId: null,
+      categoryName: null,
+    });
+    const ccAdjust = makeTx({
+      accountId: "acc-cc",
+      accountGroup: "credit",
+      accountOnBudget: true,
+      payeeName: "Manual Balance Adjustment",
+      categoryId: null,
+      categoryName: null,
+    });
+    const ccNormalUncat = makeTx({
+      accountId: "acc-cc",
+      accountGroup: "credit",
+      accountOnBudget: true,
+      payeeName: "Coffee Shop",
+      categoryId: null,
+      categoryName: null,
+    });
+    const onBudgetToLoanUncat = makeTx({
+      accountId: "acc-chk",
+      accountGroup: "cash",
+      accountOnBudget: true,
+      isTransfer: true,
+      transferAccountId: "acc-loan",
+      payeeName: "Transfer : Auto Loan",
+      categoryId: null,
+      categoryName: null,
+    });
+    const onBudgetToOnBudgetTransfer = makeTx({
+      accountId: "acc-chk",
+      accountGroup: "cash",
+      accountOnBudget: true,
+      isTransfer: true,
+      transferAccountId: "acc-cc",
+      payeeName: "Payment : Visa",
+      categoryId: null,
+      categoryName: null,
+    });
+
+    expect(isTransactionUncategorized(ccStart, accMap)).toBe(false);
+    expect(isTransactionUncategorized(ccAdjust, accMap)).toBe(false);
+    expect(isTransactionUncategorized(ccNormalUncat, accMap)).toBe(true);
+    expect(isTransactionUncategorized(onBudgetToLoanUncat, accMap)).toBe(true);
+    expect(isTransactionUncategorized(onBudgetToOnBudgetTransfer, accMap)).toBe(
+      false,
+    );
   });
 });

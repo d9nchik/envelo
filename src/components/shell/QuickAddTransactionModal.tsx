@@ -15,6 +15,17 @@ import { CategoryCombobox } from "@/components/register/CategoryCombobox";
 import { PayeeCombobox } from "@/components/register/PayeeCombobox";
 import { apiFetch, ApiError } from "@/lib/client-api";
 
+export interface QuickAddCreatedPayload {
+  accountId: string;
+  date: string;
+  payeeId: string | null;
+  payeeName: string | null;
+  categoryId: string | null;
+  memo: string;
+  amountMilliunits: string;
+  cleared: "uncleared" | "cleared";
+}
+
 export function QuickAddTransactionModal({
   open,
   onOpenChange,
@@ -26,12 +37,16 @@ export function QuickAddTransactionModal({
   onOpenChange: (open: boolean) => void;
   plan: PlanDTO;
   accounts: SidebarAccountDTO[];
-  onCreated: () => Promise<void>;
+  onCreated: (
+    createdTxId: string,
+    payload: QuickAddCreatedPayload,
+  ) => Promise<void>;
 }) {
   const openAccounts = accounts.filter((a) => !a.closed);
   const [flow, setFlow] = useState<"outflow" | "inflow">("outflow");
   const [accountId, setAccountId] = useState(openAccounts[0]?.id ?? "");
   const [amountMilli, setAmountMilli] = useState<bigint>(0n);
+  const [payeeId, setPayeeId] = useState<string | null>(null);
   const [payeeName, setPayeeName] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [date, setDate] = useState(todayIsoDate());
@@ -42,14 +57,22 @@ export function QuickAddTransactionModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // FR-140: Reset all form state on open (including flow, categoryId, cleared, payeeId)
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setFlow("outflow");
     setAmountMilli(0n);
+    setPayeeId(null);
     setPayeeName("");
+    setCategoryId("");
     setMemo("");
     setDate(todayIsoDate());
-    if (!accountId && openAccounts[0]) setAccountId(openAccounts[0].id);
+    setCleared("cleared");
+    const validAccount = openAccounts.some((a) => a.id === accountId);
+    if ((!accountId || !validAccount) && openAccounts[0]) {
+      setAccountId(openAccounts[0].id);
+    }
 
     Promise.all([
       apiFetch<{ categories: CategoryOptionDTO[] }>(
@@ -64,6 +87,24 @@ export function QuickAddTransactionModal({
       .catch(() => {});
   }, [open, plan.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const selectedAccount = openAccounts.find((a) => a.id === accountId);
+  const isOnBudgetSource = selectedAccount?.onBudget ?? true;
+  const matchedPayee = payees.find(
+    (p) =>
+      (payeeId
+        ? p.id === payeeId
+        : p.name.toLowerCase() === payeeName.trim().toLowerCase()) &&
+      p.transferAccountId !== accountId,
+  );
+  const transferTarget =
+    matchedPayee?.isTransferPayee && matchedPayee.transferAccountId
+      ? accounts.find((a) => a.id === matchedPayee.transferAccountId)
+      : undefined;
+  const isBothOnBudgetTransfer = Boolean(
+    matchedPayee?.isTransferPayee && isOnBudgetSource && transferTarget?.onBudget,
+  );
+  const hideCategory = !isOnBudgetSource || isBothOnBudgetTransfer;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accountId || amountMilli <= 0n) return;
@@ -71,23 +112,24 @@ export function QuickAddTransactionModal({
     setError(null);
     try {
       const signed = flow === "outflow" ? -amountMilli : amountMilli;
-      const matchedPayee = payees.find(
-        (p) => p.name.toLowerCase() === payeeName.trim().toLowerCase(),
+      const payload: QuickAddCreatedPayload = {
+        accountId,
+        date,
+        payeeId: matchedPayee?.id ?? null,
+        payeeName: matchedPayee ? null : payeeName.trim() || null,
+        categoryId: hideCategory ? null : categoryId || null,
+        memo: memo.trim(),
+        amountMilliunits: signed.toString(),
+        cleared,
+      };
+      const created = await apiFetch<{ id: string }>(
+        `/api/plans/${plan.id}/transactions`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
       );
-      await apiFetch(`/api/plans/${plan.id}/transactions`, {
-        method: "POST",
-        body: JSON.stringify({
-          accountId,
-          date,
-          payeeId: matchedPayee?.id ?? null,
-          payeeName: matchedPayee ? null : payeeName.trim() || null,
-          categoryId: categoryId || null,
-          memo: memo.trim(),
-          amountMilliunits: signed.toString(),
-          cleared,
-        }),
-      });
-      await onCreated();
+      await onCreated(created.id, payload);
       onOpenChange(false);
     } catch (err) {
       setError(
@@ -175,8 +217,24 @@ export function QuickAddTransactionModal({
                   payees={payees}
                   currentAccountId={accountId}
                   valueText={payeeName}
-                  onSelect={({ payeeName: nextName, payee }) => {
+                  onSelect={({ payeeId: nextPid, payeeName: nextName, payee }) => {
+                    setPayeeId(nextPid);
                     setPayeeName(nextName);
+                    const nextTarget =
+                      payee?.isTransferPayee && payee.transferAccountId
+                        ? accounts.find((a) => a.id === payee.transferAccountId)
+                        : undefined;
+                    const nextHideCat =
+                      !isOnBudgetSource ||
+                      Boolean(
+                        payee?.isTransferPayee &&
+                          isOnBudgetSource &&
+                          nextTarget?.onBudget,
+                      );
+                    if (nextHideCat) {
+                      setCategoryId("");
+                      return;
+                    }
                     const suggested =
                       payee?.effectiveAutoCategoryId !== undefined
                         ? payee.effectiveAutoCategoryId
@@ -219,24 +277,26 @@ export function QuickAddTransactionModal({
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
-                  Category
-                </label>
-                <CategoryCombobox
-                  plan={plan}
-                  categories={categories}
-                  value={categoryId}
-                  onChange={setCategoryId}
-                  onCategoryCreated={async () => {
-                    const cRes = await apiFetch<{
-                      categories: CategoryOptionDTO[];
-                    }>(`/api/plans/${plan.id}/categories?includeBalances=true`);
-                    setCategories(cRes.categories);
-                  }}
-                  placeholder="Uncategorized"
-                />
-              </div>
+              {!hideCategory && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Category
+                  </label>
+                  <CategoryCombobox
+                    plan={plan}
+                    categories={categories}
+                    value={categoryId}
+                    onChange={setCategoryId}
+                    onCategoryCreated={async () => {
+                      const cRes = await apiFetch<{
+                        categories: CategoryOptionDTO[];
+                      }>(`/api/plans/${plan.id}/categories?includeBalances=true`);
+                      setCategories(cRes.categories);
+                    }}
+                    placeholder="Uncategorized"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-600">

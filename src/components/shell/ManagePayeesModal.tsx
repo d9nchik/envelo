@@ -105,6 +105,9 @@ export function ManagePayeesModal({
     setRedoStack([]);
   };
 
+  const handleUndoRef = React.useRef<() => Promise<void>>(async () => {});
+  const handleRedoRef = React.useRef<() => Promise<void>>(async () => {});
+
   const handleUndo = async () => {
     if (historyBusy || undoStack.length === 0) return;
     const entry = undoStack[undoStack.length - 1]!;
@@ -142,6 +145,39 @@ export function ManagePayeesModal({
       setHistoryBusy(false);
     }
   };
+
+  useEffect(() => {
+    handleUndoRef.current = handleUndo;
+    handleRedoRef.current = handleRedo;
+  });
+
+  // FR-142: Capture Cmd+Z / Cmd+Shift+Z inside ManagePayeesModal so it never leaks to PlanProvider
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (inInput) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (e.shiftKey) {
+          void handleRedoRef.current();
+        } else {
+          void handleUndoRef.current();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open]);
 
   const handleRename = async () => {
     if (
@@ -245,9 +281,32 @@ export function ManagePayeesModal({
 
     setError(null);
     try {
-      await apiFetch(`/api/plans/${plan.id}/payees/${payee.id}`, {
-        method: "DELETE",
-      });
+      const res = await apiFetch<{ ok: boolean; snapshot?: unknown }>(
+        `/api/plans/${plan.id}/payees/${payee.id}`,
+        { method: "DELETE" },
+      );
+      if (res.snapshot) {
+        let currentSnapshot = res.snapshot;
+        pushHistory({
+          label: `Delete "${payee.name}"`,
+          undo: async () => {
+            await apiFetch(`/api/plans/${plan.id}/payees`, {
+              method: "POST",
+              body: JSON.stringify({
+                action: "restore",
+                snapshot: currentSnapshot,
+              }),
+            });
+          },
+          redo: async () => {
+            const reDel = await apiFetch<{ ok: boolean; snapshot?: unknown }>(
+              `/api/plans/${plan.id}/payees/${payee.id}`,
+              { method: "DELETE" },
+            );
+            if (reDel.snapshot) currentSnapshot = reDel.snapshot;
+          },
+        });
+      }
       if (activeId === payee.id) setActiveId(null);
       setSelectedIds((prev) => prev.filter((id) => id !== payee.id));
       await load();
@@ -261,9 +320,11 @@ export function ManagePayeesModal({
   const handleCombine = async () => {
     if (selectedIds.length < 2) return;
     const targetId = selectedIds[0]!;
+    const sourceIds = selectedIds.slice(1);
+    const totalCount = selectedIds.length;
     const targetPayee = payees.find((p) => p.id === targetId);
     const mergedName = await prompt({
-      title: `Combine ${selectedIds.length} Payees`,
+      title: `Combine ${totalCount} Payees`,
       description:
         "All transactions, scheduled items, and renaming rules will be merged into one payee.",
       defaultValue: targetPayee?.name ?? "",
@@ -271,23 +332,57 @@ export function ManagePayeesModal({
       confirmLabel: "Combine Payees",
     });
     if (!mergedName || !mergedName.trim()) return;
+    const finalName = mergedName.trim();
     setError(null);
     try {
-      await apiFetch(`/api/plans/${plan.id}/payees`, {
-        method: "POST",
-        body: JSON.stringify({
-          action: "merge",
-          targetPayeeId: targetId,
-          sourcePayeeIds: selectedIds.slice(1),
-          newName: mergedName.trim(),
-        }),
-      });
+      const res = await apiFetch<{ payees: PayeeDetailDTO[]; snapshot?: unknown }>(
+        `/api/plans/${plan.id}/payees`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            action: "merge",
+            targetPayeeId: targetId,
+            sourcePayeeIds: sourceIds,
+            newName: finalName,
+          }),
+        },
+      );
+      if (res.snapshot) {
+        let currentSnapshot = res.snapshot;
+        pushHistory({
+          label: `Combine ${totalCount} payees into "${finalName}"`,
+          undo: async () => {
+            await apiFetch(`/api/plans/${plan.id}/payees`, {
+              method: "POST",
+              body: JSON.stringify({
+                action: "unmerge",
+                snapshot: currentSnapshot,
+              }),
+            });
+          },
+          redo: async () => {
+            const reMerge = await apiFetch<{
+              payees: PayeeDetailDTO[];
+              snapshot?: unknown;
+            }>(`/api/plans/${plan.id}/payees`, {
+              method: "POST",
+              body: JSON.stringify({
+                action: "merge",
+                targetPayeeId: targetId,
+                sourcePayeeIds: sourceIds,
+                newName: finalName,
+              }),
+            });
+            if (reMerge.snapshot) currentSnapshot = reMerge.snapshot;
+          },
+        });
+      }
       setSelectedIds([]);
       setActiveId(targetId);
       await load();
       onChanged();
       toast({
-        title: `Combined ${selectedIds.length} payees into "${mergedName.trim()}"`,
+        title: `Combined ${totalCount} payees into "${finalName}"`,
         tone: "success",
       });
     } catch (err) {

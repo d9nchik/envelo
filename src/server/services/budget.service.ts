@@ -26,9 +26,11 @@ import {
 } from "@/domain/budget-engine";
 import {
   evaluateCategoryTarget,
+  resolveTargetCycleStartMonth,
   type TargetBehavior,
   type TargetCadence,
 } from "@/domain/target-engine";
+import { isSystemCreditBalanceRow } from "@/domain/register-search";
 import {
   addMonths,
   currentMonthKey,
@@ -36,7 +38,7 @@ import {
   parseMonthKey,
 } from "@/domain/formatting";
 import { getOccurrencesInMonth } from "@/domain/scheduled-dates";
-import { absBigInt, maxBigInt } from "@/domain/milliunits";
+import { absBigInt, maxBigInt, minBigInt } from "@/domain/milliunits";
 import type {
   AutoAssignStrategy,
   BudgetMonthViewDTO,
@@ -148,19 +150,29 @@ export async function getBudgetMonthView(
     subsByTxId.set(s.transactionId, arr);
   }
 
-  const engineTxs: EngineTransaction[] = txRows.map((t) => ({
-    id: t.id,
-    accountId: t.accountId,
-    date: t.date,
-    categoryId: t.categoryId,
-    amountMilliunits: t.amountMilliunits,
-    cleared: t.cleared,
-    isSplit: t.isSplit,
-    transferTransactionId: t.transferTransactionId,
-    transferSubTransactionId: t.transferSubTransactionId,
-    isInterestCharge: looksLikeInterest(t.payeeId, t.categoryId, t.memo),
-    subTransactions: subsByTxId.get(t.id),
-  }));
+  const accById = new Map(accRows.map((a) => [a.id, a]));
+
+  const engineTxs: EngineTransaction[] = txRows.map((t) => {
+    const acc = accById.get(t.accountId);
+    const pName = t.payeeId ? payeeNameById.get(t.payeeId) : undefined;
+    return {
+      id: t.id,
+      accountId: t.accountId,
+      date: t.date,
+      categoryId: t.categoryId,
+      amountMilliunits: t.amountMilliunits,
+      cleared: t.cleared,
+      isSplit: t.isSplit,
+      transferTransactionId: t.transferTransactionId,
+      transferSubTransactionId: t.transferSubTransactionId,
+      isInterestCharge: looksLikeInterest(t.payeeId, t.categoryId, t.memo),
+      isSystemBalanceAdjustment: isSystemCreditBalanceRow(
+        acc?.accountGroup,
+        pName,
+      ),
+      subTransactions: subsByTxId.get(t.id),
+    };
+  });
 
   const accountBalances = computeAccountBalances(accRows, engineTxs);
   const pairedLoanByCatId = new Map<string, PairedLoanSummaryDTO>();
@@ -201,6 +213,32 @@ export async function getBudgetMonthView(
     assignments: assignmentRows,
     viewedMonth: nextMonthKey,
   });
+
+  const computeCycleContext = (
+    catId: string,
+    target: (typeof targetRows)[number] | null | undefined,
+    evalMonth: string,
+    carryoverMap: Record<string, Record<string, bigint>>,
+  ) => {
+    if (!target || (target.cadence !== "yearly" && target.cadence !== "custom")) {
+      return {};
+    }
+    const cycleStart = resolveTargetCycleStartMonth(target, evalMonth);
+    let assignedPrior = 0n;
+    for (const a of assignmentRows) {
+      if (a.categoryId !== catId) continue;
+      if (a.monthKey >= evalMonth) continue;
+      if (cycleStart && a.monthKey < cycleStart) continue;
+      assignedPrior += a.assignedMilliunits;
+    }
+    const cycleCarry = cycleStart
+      ? (carryoverMap[catId]?.[cycleStart] ?? 0n)
+      : 0n;
+    return {
+      assignedPriorInCycleMilliunits: maxBigInt(0n, assignedPrior),
+      cycleStartCarryoverMilliunits: maxBigInt(0n, cycleCarry),
+    };
+  };
 
   const targetByCatId = new Map(targetRows.map((t) => [t.categoryId, t]));
 
@@ -315,7 +353,6 @@ export async function getBudgetMonthView(
     }
   }
 
-  const accById = new Map(accRows.map((a) => [a.id, a]));
   const spentLastMonthByCat = new Map<string, bigint>();
   const spentHistorySumByCat = new Map<string, bigint>();
   const spentHistoryMonthsByCat = new Map<string, Set<string>>();
@@ -430,6 +467,12 @@ export async function getBudgetMonthView(
     const targetEval = evaluateCategoryTarget(comp, target, {
       scheduledOutflowsMilliunits: schedOut,
       debtBalanceMilliunits: debtBalanceForTarget,
+      ...computeCycleContext(
+        cat.id,
+        target,
+        monthKey,
+        engineResult.carryoverByCategoryAndMonth,
+      ),
     });
 
     const assignedLast = maxBigInt(0n, assignedLastMonthByCat.get(cat.id) ?? 0n);
@@ -444,6 +487,16 @@ export async function getBudgetMonthView(
     );
     const avgSpent = (spentHistorySumByCat.get(cat.id) ?? 0n) / avgSpentCount;
 
+    // FR-133: Reduce Overfunding surplus above target (and scheduled outflows),
+    // capped to positive available balance so we never pull already-spent cash.
+    let reduceOverfundingDelta = 0n;
+    if (target && !comp.targetSnoozed && comp.available > 0n) {
+      const needed = maxBigInt(targetEval.totalToAssign, schedOut);
+      const surplus = maxBigInt(0n, comp.assigned - needed);
+      const reclaimable = minBigInt(surplus, comp.available);
+      reduceOverfundingDelta = -reclaimable;
+    }
+
     const autoAssign: CategoryAutoAssignMetricsDTO = {
       underfunded: targetEval.underfunded.toString(),
       assignedLastMonth: assignedLast.toString(),
@@ -452,6 +505,7 @@ export async function getBudgetMonthView(
       averageSpent: avgSpent.toString(),
       paidLastMonth: paidLastMonth.toString(),
       averagePaid: averagePaid.toString(),
+      reduceOverfundingDelta: reduceOverfundingDelta.toString(),
       // Delta needed to bring Available to 0: -available
       resetAvailableDelta: (-comp.available).toString(),
       // Delta needed to bring Assigned to 0: -assigned
@@ -548,18 +602,38 @@ export async function getBudgetMonthView(
       grpActivity += BigInt(dto.activity);
       grpAvailable += BigInt(dto.available);
 
-      // Cost to Be Me totals (active non-snoozed targets & scheduled outflows)
-      if (!dto.isCreditCardPayment && !dto.targetSnoozed && dto.target) {
-        targetsThisMonth += BigInt(dto.targetEval.totalToAssign);
-        const nxtComp = nextMonthResult.categoriesById[cat.id];
-        const target = targetByCatId.get(cat.id);
-        if (nxtComp && target) {
-          const nxtEval = evaluateCategoryTarget(nxtComp, target, {
-            scheduledOutflowsMilliunits:
-              scheduledOutflowsNextMonth.get(cat.id) ?? 0n,
-          });
-          targetsNextMonth += nxtEval.totalToAssign;
+      // Cost to Be Me totals (active non-snoozed targets, CC targets & scheduled outflows, FR-136)
+      const schedThisMonth = BigInt(dto.scheduledOutflows);
+      if (!dto.targetSnoozed && (dto.target || schedThisMonth > 0n)) {
+        targetsThisMonth += dto.target
+          ? maxBigInt(BigInt(dto.targetEval.totalToAssign), schedThisMonth)
+          : schedThisMonth;
+      }
+      const nxtComp = nextMonthResult.categoriesById[cat.id];
+      const target = targetByCatId.get(cat.id);
+      const schedNextMonth = scheduledOutflowsNextMonth.get(cat.id) ?? 0n;
+      if (nxtComp && !nxtComp.targetSnoozed && (target || schedNextMonth > 0n)) {
+        let nxtDebtBalance: bigint | undefined;
+        if (cat.isCreditCardPayment && cat.linkedAccountId) {
+          const bd = nextMonthResult.ccBreakdownsByAccountId[cat.linkedAccountId];
+          const bal = bd?.currentBalance ?? 0n;
+          nxtDebtBalance = bal < 0n ? -bal : 0n;
+        } else if (dto.pairedLoan) {
+          nxtDebtBalance = absBigInt(BigInt(dto.pairedLoan.workingBalance));
         }
+        const nxtEval = evaluateCategoryTarget(nxtComp, target, {
+          scheduledOutflowsMilliunits: schedNextMonth,
+          debtBalanceMilliunits: nxtDebtBalance,
+          ...computeCycleContext(
+            cat.id,
+            target,
+            nextMonthKey,
+            nextMonthResult.carryoverByCategoryAndMonth,
+          ),
+        });
+        targetsNextMonth += target
+          ? maxBigInt(nxtEval.totalToAssign, schedNextMonth)
+          : schedNextMonth;
       }
       return dto;
     });
@@ -633,6 +707,15 @@ export async function getBudgetMonthView(
       expectedMonthlyIncome: (
         planRows[0]?.expectedMonthlyIncomeMilliunits ?? 0n
       ).toString(),
+    },
+    uncategorized: {
+      count: engineResult.uncategorized.count,
+      cashActivity: engineResult.uncategorized.cashActivity.toString(),
+      creditActivity: engineResult.uncategorized.creditActivity.toString(),
+      activity: engineResult.uncategorized.activity.toString(),
+      available: engineResult.uncategorized.available.toString(),
+      cashOverspent: engineResult.uncategorized.cashOverspent.toString(),
+      creditOverspent: engineResult.uncategorized.creditOverspent.toString(),
     },
     groups,
     hiddenCategories: {
@@ -859,10 +942,22 @@ export async function executeAutoAssign(
   cappedByRta?: boolean;
 }> {
   const view = await getBudgetMonthView(planId, monthKey);
+  const RECLAIM_STRATEGIES = new Set<AutoAssignStrategy>([
+    "reduce_overfunding",
+    "reset_available",
+    "reset_assigned",
+  ]);
+  if (BigInt(view.readyToAssign) < 0n && !RECLAIM_STRATEGIES.has(strategy)) {
+    throw new HttpError(
+      400,
+      "Ready to Assign is negative. Fix over-assignment before auto-assigning more money.",
+    );
+  }
   const allCats = view.groups.flatMap((g) => g.categories);
   const idSet = categoryIds && categoryIds.length > 0 ? new Set(categoryIds) : null;
   let targetsToRun = allCats.filter((c) => {
     if (idSet) return idSet.has(c.id);
+    if (strategy === "reduce_overfunding") return true;
     return !c.isCreditCardPayment;
   });
 
@@ -964,6 +1059,11 @@ export async function executeAutoAssign(
       case "average_paid": {
         const val = BigInt(cat.autoAssign.averagePaid ?? "0");
         if (val > 0n) nextAssigned = val;
+        break;
+      }
+      case "reduce_overfunding": {
+        const delta = BigInt(cat.autoAssign.reduceOverfundingDelta ?? "0");
+        if (delta < 0n) nextAssigned = prevAssigned + delta;
         break;
       }
       case "reset_available": {
@@ -1222,7 +1322,7 @@ export async function createCategoryGroup(planId: string, name: string) {
 export async function updateCategoryGroup(
   planId: string,
   groupId: string,
-  input: { name?: string; collapsed?: boolean },
+  input: { name?: string; collapsed?: boolean; hideCategories?: boolean },
 ) {
   const [grp] = await db
     .select()
@@ -1232,19 +1332,34 @@ export async function updateCategoryGroup(
     )
     .limit(1);
   if (!grp) throw new HttpError(404, "Category group not found");
-  if (grp.isSystem && input.name !== undefined) {
-    throw new HttpError(400, "Cannot rename a system category group");
+  if (grp.isSystem && (input.name !== undefined || input.hideCategories)) {
+    throw new HttpError(400, "Cannot modify a system category group");
   }
 
-  const [updated] = await db
-    .update(categoryGroups)
-    .set({
-      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-      ...(input.collapsed !== undefined ? { collapsed: input.collapsed } : {}),
-    })
-    .where(eq(categoryGroups.id, groupId))
-    .returning();
-  return updated;
+  return db.transaction(async (tx) => {
+    if (input.hideCategories) {
+      await tx
+        .update(categories)
+        .set({ hidden: true })
+        .where(
+          and(
+            eq(categories.planId, planId),
+            eq(categories.groupId, groupId),
+            eq(categories.isCreditCardPayment, false),
+          ),
+        );
+    }
+
+    const [updated] = await tx
+      .update(categoryGroups)
+      .set({
+        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+        ...(input.collapsed !== undefined ? { collapsed: input.collapsed } : {}),
+      })
+      .where(eq(categoryGroups.id, groupId))
+      .returning();
+    return updated;
+  });
 }
 
 export async function setAllGroupsCollapsed(planId: string, collapsed: boolean) {
@@ -1277,16 +1392,180 @@ export async function deleteCategoryGroup(
       .from(categories)
       .where(eq(categories.groupId, groupId));
     const childIds = childCats.map((c) => c.id);
+    const childIdSet = new Set(childIds);
 
-    if (childIds.length > 0 && reassignCategoryId) {
+    if (childIds.length > 0) {
+      const [usedTx, usedSub, usedSched, usedSchedSub, usedBudgets] =
+        await Promise.all([
+          tx
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(inArray(transactions.categoryId, childIds))
+            .limit(1),
+          tx
+            .select({ id: subTransactions.id })
+            .from(subTransactions)
+            .where(inArray(subTransactions.categoryId, childIds))
+            .limit(1),
+          tx
+            .select({ id: scheduledTransactions.id })
+            .from(scheduledTransactions)
+            .where(inArray(scheduledTransactions.categoryId, childIds))
+            .limit(1),
+          tx
+            .select({ id: scheduledSubTransactions.id })
+            .from(scheduledSubTransactions)
+            .where(inArray(scheduledSubTransactions.categoryId, childIds))
+            .limit(1),
+          tx
+            .select()
+            .from(categoryMonthBudgets)
+            .where(inArray(categoryMonthBudgets.categoryId, childIds)),
+        ]);
+
+      const hasNonZeroBudget = usedBudgets.some(
+        (b) => b.assignedMilliunits !== 0n,
+      );
+      const needsReassign =
+        usedTx.length > 0 ||
+        usedSub.length > 0 ||
+        usedSched.length > 0 ||
+        usedSchedSub.length > 0 ||
+        hasNonZeroBudget;
+
+      if (needsReassign && !reassignCategoryId) {
+        throw new HttpError(
+          409,
+          "Category group has child categories with historical transactions, scheduled items, or assigned balances; choose a destination category or Ready to Assign.",
+          "REASSIGN_REQUIRED",
+        );
+      }
+
+      if (reassignCategoryId) {
+        let targetCatId: string | null = null;
+        const isRtaTarget = reassignCategoryId === "rta";
+
+        if (isRtaTarget) {
+          const [rtaCat] = await tx
+            .select({ id: categories.id })
+            .from(categories)
+            .where(
+              and(
+                eq(categories.planId, planId),
+                eq(categories.systemType, "rta_inflow"),
+              ),
+            )
+            .limit(1);
+          targetCatId = rtaCat?.id ?? null;
+        } else {
+          if (childIdSet.has(reassignCategoryId)) {
+            throw new HttpError(
+              400,
+              "Destination category cannot belong to the group being deleted",
+            );
+          }
+          const [destCat] = await tx
+            .select({ id: categories.id })
+            .from(categories)
+            .where(
+              and(
+                eq(categories.id, reassignCategoryId),
+                eq(categories.planId, planId),
+              ),
+            )
+            .limit(1);
+          if (!destCat) {
+            throw new HttpError(404, "Destination category not found");
+          }
+          targetCatId = destCat.id;
+        }
+
+        await tx
+          .update(transactions)
+          .set({ categoryId: targetCatId })
+          .where(inArray(transactions.categoryId, childIds));
+        await tx
+          .update(subTransactions)
+          .set({ categoryId: targetCatId })
+          .where(inArray(subTransactions.categoryId, childIds));
+        await tx
+          .update(scheduledTransactions)
+          .set({ categoryId: targetCatId })
+          .where(inArray(scheduledTransactions.categoryId, childIds));
+        await tx
+          .update(scheduledSubTransactions)
+          .set({ categoryId: targetCatId })
+          .where(inArray(scheduledSubTransactions.categoryId, childIds));
+        await tx
+          .update(payees)
+          .set({ autoCategoryId: isRtaTarget ? null : targetCatId })
+          .where(inArray(payees.autoCategoryId, childIds));
+
+        if (!isRtaTarget && targetCatId && usedBudgets.length > 0) {
+          const sumByMonth = new Map<string, bigint>();
+          for (const row of usedBudgets) {
+            if (row.assignedMilliunits === 0n) continue;
+            sumByMonth.set(
+              row.monthKey,
+              (sumByMonth.get(row.monthKey) ?? 0n) + row.assignedMilliunits,
+            );
+          }
+          for (const [mKey, delta] of sumByMonth.entries()) {
+            const [destBudget] = await tx
+              .select()
+              .from(categoryMonthBudgets)
+              .where(
+                and(
+                  eq(categoryMonthBudgets.planId, planId),
+                  eq(categoryMonthBudgets.categoryId, targetCatId),
+                  eq(categoryMonthBudgets.monthKey, mKey),
+                ),
+              )
+              .limit(1);
+            if (destBudget) {
+              await tx
+                .update(categoryMonthBudgets)
+                .set({
+                  assignedMilliunits: destBudget.assignedMilliunits + delta,
+                })
+                .where(eq(categoryMonthBudgets.id, destBudget.id));
+            } else {
+              await tx.insert(categoryMonthBudgets).values({
+                planId,
+                categoryId: targetCatId,
+                monthKey: mKey,
+                assignedMilliunits: delta,
+              });
+            }
+          }
+        }
+      }
+
+      // Clear any paired loan references and prune from focused views
       await tx
-        .update(transactions)
-        .set({ categoryId: reassignCategoryId })
-        .where(inArray(transactions.categoryId, childIds));
-      await tx
-        .update(subTransactions)
-        .set({ categoryId: reassignCategoryId })
-        .where(inArray(subTransactions.categoryId, childIds));
+        .update(accounts)
+        .set({ pairedCategoryId: null })
+        .where(
+          and(
+            eq(accounts.planId, planId),
+            inArray(accounts.pairedCategoryId, childIds),
+          ),
+        );
+
+      const views = await tx
+        .select()
+        .from(focusedViews)
+        .where(eq(focusedViews.planId, planId));
+      for (const v of views) {
+        if (v.categoryIds.some((id) => childIdSet.has(id))) {
+          await tx
+            .update(focusedViews)
+            .set({
+              categoryIds: v.categoryIds.filter((id) => !childIdSet.has(id)),
+            })
+            .where(eq(focusedViews.id, v.id));
+        }
+      }
     }
 
     await tx.delete(categoryGroups).where(eq(categoryGroups.id, groupId));
@@ -1659,40 +1938,43 @@ export async function deleteTarget(planId: string, categoryId: string) {
     .where(and(eq(targets.planId, planId), eq(targets.categoryId, categoryId)));
 }
 
+export interface ActivityModalRow {
+  id: string;
+  transactionId: string;
+  accountId: string;
+  accountName: string;
+  date: string;
+  payeeName: string;
+  categoryName?: string | null;
+  memo: string;
+  amountMilliunits: string;
+  section?: "spending" | "payment";
+}
+
 export async function getCategoryActivityTransactions(
   planId: string,
   monthKey: string,
-  opts: { categoryId?: string; groupId?: string },
-) {
+  opts: { categoryId?: string; groupId?: string; uncategorized?: boolean },
+): Promise<{
+  transactions: ActivityModalRow[];
+  isCreditCardPayment: boolean;
+}> {
   parseMonthKey(monthKey);
   const startDate = `${monthKey}-01`;
   const endDate = `${monthKey}-31`;
 
-  let targetCategoryIds: string[] = [];
-  if (opts.categoryId) {
-    targetCategoryIds = [opts.categoryId];
-  } else if (opts.groupId) {
-    const cats = await db
-      .select({ id: categories.id })
-      .from(categories)
-      .where(
-        and(eq(categories.planId, planId), eq(categories.groupId, opts.groupId)),
-      );
-    targetCategoryIds = cats.map((c) => c.id);
-  }
-  if (targetCategoryIds.length === 0) return [];
-
-  const targetSet = new Set(targetCategoryIds);
-
-  const [accRows, payeeRows, txRows, subRows] = await Promise.all([
+  const [accRows, payeeRows, catRows, txRows, subRows] = await Promise.all([
     db.select().from(accounts).where(eq(accounts.planId, planId)),
     db.select().from(payees).where(eq(payees.planId, planId)),
+    db.select().from(categories).where(eq(categories.planId, planId)),
     db.select().from(transactions).where(eq(transactions.planId, planId)),
     db.select().from(subTransactions).where(eq(subTransactions.planId, planId)),
   ]);
 
   const accById = new Map(accRows.map((a) => [a.id, a]));
   const payeeById = new Map(payeeRows.map((p) => [p.id, p]));
+  const catById = new Map(catRows.map((c) => [c.id, c]));
+  const txById = new Map(txRows.map((t) => [t.id, t]));
   const subsByTx = new Map<string, typeof subRows>();
   for (const s of subRows) {
     const arr = subsByTx.get(s.transactionId) ?? [];
@@ -1700,15 +1982,193 @@ export async function getCategoryActivityTransactions(
     subsByTx.set(s.transactionId, arr);
   }
 
-  const results: Array<{
-    id: string;
-    accountId: string;
-    accountName: string;
-    date: string;
-    payeeName: string;
-    memo: string;
-    amountMilliunits: string;
-  }> = [];
+  const results: ActivityModalRow[] = [];
+
+  // FR-132: Uncategorized on-budget non-transfer transactions for the month
+  if (opts.uncategorized) {
+    for (const tx of txRows) {
+      if (tx.date < startDate || tx.date > endDate) continue;
+      const acc = accById.get(tx.accountId);
+      if (!acc || (acc.accountGroup !== "cash" && acc.accountGroup !== "credit")) {
+        continue;
+      }
+      const txPayeeName = tx.payeeId ? (payeeById.get(tx.payeeId)?.name ?? "") : "";
+      if (isSystemCreditBalanceRow(acc.accountGroup, txPayeeName)) continue;
+
+      if (tx.isSplit) {
+        const subs = subsByTx.get(tx.id) ?? [];
+        for (const s of subs) {
+          if (s.categoryId) continue;
+          const peerTx = s.transferTransactionId
+            ? txById.get(s.transferTransactionId)
+            : undefined;
+          const peerAcc = peerTx ? accById.get(peerTx.accountId) : undefined;
+          if (
+            peerAcc &&
+            (peerAcc.accountGroup === "cash" || peerAcc.accountGroup === "credit")
+          ) {
+            continue;
+          }
+          results.push({
+            id: `${tx.id}:${s.id}`,
+            transactionId: tx.id,
+            accountId: acc.id,
+            accountName: acc.name,
+            date: tx.date,
+            payeeName:
+              (s.payeeId ? payeeById.get(s.payeeId)?.name : undefined) ??
+              txPayeeName,
+            memo: s.memo || tx.memo,
+            amountMilliunits: s.amountMilliunits.toString(),
+          });
+        }
+      } else if (!tx.categoryId) {
+        const peerTx = tx.transferTransactionId
+          ? txById.get(tx.transferTransactionId)
+          : undefined;
+        const peerAcc = peerTx ? accById.get(peerTx.accountId) : undefined;
+        if (
+          peerAcc &&
+          (peerAcc.accountGroup === "cash" || peerAcc.accountGroup === "credit")
+        ) {
+          continue;
+        }
+        results.push({
+          id: tx.id,
+          transactionId: tx.id,
+          accountId: acc.id,
+          accountName: acc.name,
+          date: tx.date,
+          payeeName: txPayeeName,
+          memo: tx.memo,
+          amountMilliunits: tx.amountMilliunits.toString(),
+        });
+      }
+    }
+    results.sort((a, b) => b.date.localeCompare(a.date));
+    return { transactions: results, isCreditCardPayment: false };
+  }
+
+  // Determine target categories and whether this is a Credit Card Payment view (FR-134)
+  let targetCats: typeof catRows = [];
+  if (opts.categoryId) {
+    const found = catById.get(opts.categoryId);
+    if (found) targetCats = [found];
+  } else if (opts.groupId) {
+    targetCats = catRows.filter((c) => c.groupId === opts.groupId);
+  }
+  if (targetCats.length === 0) {
+    return { transactions: [], isCreditCardPayment: false };
+  }
+
+  const ccLinkedAccountIds = new Set(
+    targetCats
+      .filter((c) => c.isCreditCardPayment && c.linkedAccountId)
+      .map((c) => c.linkedAccountId!),
+  );
+  const isCreditCardPayment =
+    ccLinkedAccountIds.size > 0 &&
+    targetCats.every((c) => c.isCreditCardPayment);
+
+  if (isCreditCardPayment) {
+    for (const tx of txRows) {
+      if (tx.date < startDate || tx.date > endDate) continue;
+      if (!ccLinkedAccountIds.has(tx.accountId)) continue;
+      const acc = accById.get(tx.accountId);
+      if (!acc) continue;
+      const txPayeeName = tx.payeeId ? (payeeById.get(tx.payeeId)?.name ?? "") : "";
+      if (isSystemCreditBalanceRow(acc.accountGroup, txPayeeName)) continue;
+
+      if (tx.isSplit) {
+        const subs = subsByTx.get(tx.id) ?? [];
+        for (const s of subs) {
+          const peerTx = s.transferTransactionId
+            ? txById.get(s.transferTransactionId)
+            : undefined;
+          const peerAcc = peerTx ? accById.get(peerTx.accountId) : undefined;
+          const subCat = s.categoryId ? catById.get(s.categoryId) : undefined;
+          const isCashTransfer = peerAcc?.accountGroup === "cash";
+          const isRtaInflow = subCat?.systemType === "rta_inflow";
+          if (peerAcc?.accountGroup === "credit") continue;
+
+          if (isCashTransfer || isRtaInflow) {
+            results.push({
+              id: `${tx.id}:${s.id}`,
+              transactionId: tx.id,
+              accountId: acc.id,
+              accountName: acc.name,
+              date: tx.date,
+              payeeName:
+                (s.payeeId ? payeeById.get(s.payeeId)?.name : undefined) ??
+                txPayeeName,
+              categoryName: subCat?.name ?? null,
+              memo: s.memo || tx.memo,
+              // Payments out of the CC Payment category reduce CC Payment available (-amount)
+              amountMilliunits: (-s.amountMilliunits).toString(),
+              section: "payment",
+            });
+          } else if (subCat) {
+            results.push({
+              id: `${tx.id}:${s.id}`,
+              transactionId: tx.id,
+              accountId: acc.id,
+              accountName: acc.name,
+              date: tx.date,
+              payeeName:
+                (s.payeeId ? payeeById.get(s.payeeId)?.name : undefined) ??
+                txPayeeName,
+              categoryName: subCat.name,
+              memo: s.memo || tx.memo,
+              // Spending on card (-amount) moves positive budgeted dollars into CC Payment (+(-amount))
+              amountMilliunits: (-s.amountMilliunits).toString(),
+              section: "spending",
+            });
+          }
+        }
+      } else {
+        const peerTx = tx.transferTransactionId
+          ? txById.get(tx.transferTransactionId)
+          : undefined;
+        const peerAcc = peerTx ? accById.get(peerTx.accountId) : undefined;
+        const cat = tx.categoryId ? catById.get(tx.categoryId) : undefined;
+        const isCashTransfer = peerAcc?.accountGroup === "cash";
+        const isRtaInflow = cat?.systemType === "rta_inflow";
+        if (peerAcc?.accountGroup === "credit") continue;
+
+        if (isCashTransfer || isRtaInflow) {
+          results.push({
+            id: tx.id,
+            transactionId: tx.id,
+            accountId: acc.id,
+            accountName: acc.name,
+            date: tx.date,
+            payeeName: txPayeeName,
+            categoryName: cat?.name ?? null,
+            memo: tx.memo,
+            amountMilliunits: (-tx.amountMilliunits).toString(),
+            section: "payment",
+          });
+        } else if (cat) {
+          results.push({
+            id: tx.id,
+            transactionId: tx.id,
+            accountId: acc.id,
+            accountName: acc.name,
+            date: tx.date,
+            payeeName: txPayeeName,
+            categoryName: cat.name,
+            memo: tx.memo,
+            amountMilliunits: (-tx.amountMilliunits).toString(),
+            section: "spending",
+          });
+        }
+      }
+    }
+    results.sort((a, b) => b.date.localeCompare(a.date));
+    return { transactions: results, isCreditCardPayment: true };
+  }
+
+  const targetSet = new Set(targetCats.map((c) => c.id));
 
   for (const tx of txRows) {
     if (tx.date < startDate || tx.date > endDate) continue;
@@ -1723,6 +2183,7 @@ export async function getCategoryActivityTransactions(
         if (s.categoryId && targetSet.has(s.categoryId)) {
           results.push({
             id: `${tx.id}:${s.id}`,
+            transactionId: tx.id,
             accountId: acc.id,
             accountName: acc.name,
             date: tx.date,
@@ -1738,6 +2199,7 @@ export async function getCategoryActivityTransactions(
     } else if (tx.categoryId && targetSet.has(tx.categoryId)) {
       results.push({
         id: tx.id,
+        transactionId: tx.id,
         accountId: acc.id,
         accountName: acc.name,
         date: tx.date,
@@ -1750,7 +2212,7 @@ export async function getCategoryActivityTransactions(
   }
 
   results.sort((a, b) => b.date.localeCompare(a.date));
-  return results;
+  return { transactions: results, isCreditCardPayment: false };
 }
 
 export async function listCategoryOptions(

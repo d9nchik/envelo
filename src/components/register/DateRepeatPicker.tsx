@@ -135,14 +135,17 @@ export function DateRepeatPicker({
     if (e.key === "Enter") {
       if (open) {
         e.preventDefault();
+        e.stopPropagation();
         setOpen(false);
       }
       return;
     }
     if (e.key === "Escape") {
+      if (open) e.stopPropagation();
       setOpen(false);
       return;
     }
+    if (!open && e.key.startsWith("Arrow")) return;
     const adj = adjustIsoDateByKey(date, e.key, e.shiftKey);
     if (adj) {
       e.preventDefault();
@@ -232,7 +235,7 @@ export function DateRepeatPicker({
                   type="button"
                   onClick={() => {
                     onDateChange(cell.iso);
-                    if (!showRepeat) setOpen(false);
+                    setOpen(false);
                   }}
                   className={`rounded-md py-1.5 text-xs tabular-nums transition ${
                     isSelected
@@ -254,7 +257,10 @@ export function DateRepeatPicker({
           <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2 text-[11px]">
             <button
               type="button"
-              onClick={() => onDateChange(today)}
+              onClick={() => {
+                onDateChange(today);
+                setOpen(false);
+              }}
               className="font-semibold text-teal-700 hover:underline"
             >
               Today (T)

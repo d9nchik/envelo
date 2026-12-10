@@ -70,10 +70,10 @@ export function ReportDrilldownModal({
       if (request.startDate) params.set("startDate", request.startDate);
       if (request.endDate) params.set("endDate", request.endDate);
     }
-    if (request.accountIds && request.accountIds.length > 0) {
+    if (request.accountIds !== undefined) {
       params.set("accountIds", request.accountIds.join(","));
     }
-    if (request.categoryIds && request.categoryIds.length > 0) {
+    if (request.categoryIds !== undefined) {
       params.set("categoryIds", request.categoryIds.join(","));
     }
     if (request.filterCategoryId) {

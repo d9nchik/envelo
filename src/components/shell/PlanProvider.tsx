@@ -60,6 +60,7 @@ interface PlanContextValue {
   redo: () => Promise<void>;
   // Data refreshers
   bumpDataVersion: () => void;
+  setAccounts: React.Dispatch<React.SetStateAction<SidebarAccountDTO[]>>;
   refreshAccounts: () => Promise<void>;
   refreshPlan: () => Promise<void>;
   // Modals
@@ -268,7 +269,12 @@ export function PlanProvider({
           target.tagName === "SELECT" ||
           target.isContentEditable);
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !inInput) {
+      if (
+        !managePayeesOpen &&
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "z" &&
+        !inInput
+      ) {
         e.preventDefault();
         if (e.shiftKey) {
           void redo();
@@ -285,7 +291,7 @@ export function PlanProvider({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo]);
+  }, [undo, redo, managePayeesOpen]);
 
   return (
     <PlanContext.Provider
@@ -309,6 +315,7 @@ export function PlanProvider({
         undo,
         redo,
         bumpDataVersion,
+        setAccounts,
         refreshAccounts,
         refreshPlan,
         openPlanSettings: () => setPlanSettingsOpen(true),
@@ -428,7 +435,27 @@ export function PlanProvider({
         onOpenChange={setQuickAddOpen}
         plan={plan}
         accounts={accounts}
-        onCreated={async () => {
+        onCreated={async (createdTxId, payload) => {
+          let currentId = createdTxId;
+          pushCommand({
+            label: "Quick Add transaction",
+            undo: async () => {
+              await apiFetch(
+                `/api/plans/${plan.id}/transactions/${currentId}?confirmReconciledEdit=true`,
+                { method: "DELETE" },
+              );
+            },
+            redo: async () => {
+              const recreated = await apiFetch<{ id: string }>(
+                `/api/plans/${plan.id}/transactions`,
+                {
+                  method: "POST",
+                  body: JSON.stringify(payload),
+                },
+              );
+              currentId = recreated.id;
+            },
+          });
           await refreshAccounts();
           bumpDataVersion();
         }}

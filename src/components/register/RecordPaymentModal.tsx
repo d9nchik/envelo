@@ -9,6 +9,18 @@ import { absBigInt } from "@/domain/milliunits";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { apiFetch, ApiError } from "@/lib/client-api";
 
+export interface RecordPaymentPayload {
+  accountId: string;
+  date: string;
+  payeeId: string;
+  payeeName: string;
+  categoryId: string | null;
+  memo: string;
+  amountMilliunits: string;
+  cleared: "uncleared" | "cleared";
+  approved: boolean;
+}
+
 export function RecordPaymentModal({
   open,
   onOpenChange,
@@ -26,7 +38,10 @@ export function RecordPaymentModal({
   targetAccount: SidebarAccountDTO;
   suggestedAmountMilliunits: bigint;
   categoryIdForLoan?: string | null;
-  onRecorded: (createdTxId: string) => Promise<void> | void;
+  onRecorded: (
+    createdTxId: string,
+    payload: RecordPaymentPayload,
+  ) => Promise<void> | void;
 }) {
   const cashAccounts = accounts.filter(
     (a) => !a.closed && a.accountGroup === "cash",
@@ -67,27 +82,28 @@ export function RecordPaymentModal({
         throw new Error(`Transfer payee for ${targetAccount.name} not found.`);
       }
 
+      const payload: RecordPaymentPayload = {
+        accountId: fromAccountId,
+        date,
+        payeeId: transferPayee.id,
+        payeeName: transferPayee.name,
+        categoryId:
+          targetAccount.accountGroup === "loan"
+            ? (categoryIdForLoan ?? targetAccount.pairedCategoryId ?? null)
+            : null,
+        memo: memo.trim() || `Payment to ${targetAccount.name}`,
+        amountMilliunits: (-absBigInt(amount)).toString(),
+        cleared,
+        approved: true,
+      };
       const res = await apiFetch<{ id: string }>(
         `/api/plans/${plan.id}/transactions`,
         {
           method: "POST",
-          body: JSON.stringify({
-            accountId: fromAccountId,
-            date,
-            payeeId: transferPayee.id,
-            payeeName: transferPayee.name,
-            categoryId:
-              targetAccount.accountGroup === "loan"
-                ? (categoryIdForLoan ?? targetAccount.pairedCategoryId ?? null)
-                : null,
-            memo: memo.trim() || `Payment to ${targetAccount.name}`,
-            amountMilliunits: (-absBigInt(amount)).toString(),
-            cleared,
-            approved: true,
-          }),
+          body: JSON.stringify(payload),
         },
       );
-      await onRecorded(res.id);
+      await onRecorded(res.id, payload);
       onOpenChange(false);
     } catch (err) {
       setError(

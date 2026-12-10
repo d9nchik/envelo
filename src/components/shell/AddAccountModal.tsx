@@ -235,6 +235,7 @@ export function AddAccountModal({
                 valueMilliunits={balance}
                 formatSettings={plan}
                 onCommit={setBalance}
+                onLiveChange={setBalance}
                 ariaLabel="Current Balance"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600"
               />
@@ -265,6 +266,7 @@ export function AddAccountModal({
                       valueMilliunits={minPayment}
                       formatSettings={plan}
                       onCommit={setMinPayment}
+                      onLiveChange={setMinPayment}
                       ariaLabel="Minimum Payment"
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
                     />
@@ -279,6 +281,7 @@ export function AddAccountModal({
                     valueMilliunits={escrow}
                     formatSettings={plan}
                     onCommit={(v) => setEscrow(absBigInt(v))}
+                    onLiveChange={(v) => setEscrow(absBigInt(v))}
                     ariaLabel="Monthly Escrow or Fees"
                     className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
                   />

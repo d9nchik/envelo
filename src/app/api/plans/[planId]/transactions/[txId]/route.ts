@@ -71,8 +71,8 @@ export async function DELETE(
     await requirePlanAccess(user.id, planId, { minRole: "editor" });
     const url = new URL(request.url);
     const confirm = url.searchParams.get("confirmReconciledEdit") === "true";
-    await deleteTransaction(planId, txId, confirm);
-    return jsonOk({ ok: true });
+    const { deletedPeer } = await deleteTransaction(planId, txId, confirm);
+    return jsonOk({ ok: true, deletedPeer });
   } catch (err) {
     return handleRouteError(err);
   }

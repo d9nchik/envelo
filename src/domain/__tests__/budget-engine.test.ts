@@ -451,4 +451,86 @@ describe("zero-based budget engine (docs/02 & docs/04)", () => {
     expect(br?.paymentsFromCash).toBe(M(100));
     expect(oct.ccPaymentsByAccountAndMonth["visa"]?.["2026-10"]).toBe(M(100));
   });
+
+  it("FR-132 & FR-136: tracks uncategorized spending, deducts cash deficit from next month RTA, excludes CC system adjustments, and records carryover history", () => {
+    const transactions: EngineTransaction[] = [
+      {
+        id: "tx_inc",
+        accountId: "checking",
+        date: "2026-10-01",
+        categoryId: "cat_rta",
+        amountMilliunits: M(1000),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      // Credit card Starting Balance with categoryId: null must NOT count as uncategorized
+      {
+        id: "tx_cc_start",
+        accountId: "visa",
+        date: "2026-10-01",
+        categoryId: null,
+        amountMilliunits: M(-250),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+        isSystemBalanceAdjustment: true,
+      },
+      // Uncategorized cash expense (-$45) + uncategorized CC expense (-$20)
+      {
+        id: "tx_uncat_cash",
+        accountId: "checking",
+        date: "2026-10-10",
+        categoryId: null,
+        amountMilliunits: M(-45),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+      },
+      {
+        id: "tx_uncat_cc",
+        accountId: "visa",
+        date: "2026-10-12",
+        categoryId: null,
+        amountMilliunits: M(-20),
+        cleared: "cleared",
+        isSplit: false,
+        transferTransactionId: null,
+      },
+    ];
+    const assignments: EngineMonthAssignment[] = [
+      { categoryId: "cat_groceries", monthKey: "2026-10", assignedMilliunits: M(200), targetSnoozed: false },
+    ];
+
+    const oct = computeBudgetState({
+      accounts: baseAccounts,
+      categories: baseCategories,
+      transactions,
+      assignments,
+      viewedMonth: "2026-10",
+    });
+
+    expect(oct.uncategorized.count).toBe(2);
+    expect(oct.uncategorized.cashActivity).toBe(M(-45));
+    expect(oct.uncategorized.creditActivity).toBe(M(-20));
+    expect(oct.uncategorized.activity).toBe(M(-65));
+    expect(oct.uncategorized.available).toBe(M(-65));
+    expect(oct.uncategorized.cashOverspent).toBe(M(-45));
+    expect(oct.uncategorized.creditOverspent).toBe(M(-20));
+
+    // Next month: uncategorized cash overspending (-$45) reduces RTA from $800 -> $755
+    const nov = computeBudgetState({
+      accounts: baseAccounts,
+      categories: baseCategories,
+      transactions,
+      assignments,
+      viewedMonth: "2026-11",
+    });
+    expect(nov.uncategorized.count).toBe(0);
+    expect(nov.rtaBreakdown.cashOverspendingInPreviousMonth).toBe(M(-45));
+    expect(nov.readyToAssign).toBe(M(755));
+    // FR-136: carryover history recorded per month
+    expect(nov.carryoverByCategoryAndMonth["cat_groceries"]?.["2026-10"]).toBe(0n);
+    expect(nov.carryoverByCategoryAndMonth["cat_groceries"]?.["2026-11"]).toBe(M(200));
+  });
 });

@@ -79,7 +79,7 @@ export function EditAccountModal({
     setEscrow(account.escrowMilliunits ? BigInt(account.escrowMilliunits) : 0n);
     setPairedCategoryId(account.pairedCategoryId ?? "");
     setError(null);
-  }, [account]);
+  }, [account, open]);
 
   useEffect(() => {
     if (!open || !isLoan) return;
@@ -291,6 +291,7 @@ export function EditAccountModal({
                 valueMilliunits={workingBalance}
                 formatSettings={plan}
                 onCommit={setWorkingBalance}
+                onLiveChange={setWorkingBalance}
                 ariaLabel="Working Balance"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600"
               />
@@ -326,6 +327,7 @@ export function EditAccountModal({
                       valueMilliunits={minPayment}
                       formatSettings={plan}
                       onCommit={setMinPayment}
+                      onLiveChange={setMinPayment}
                       ariaLabel="Minimum Payment"
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
                     />
@@ -339,6 +341,7 @@ export function EditAccountModal({
                     valueMilliunits={escrow}
                     formatSettings={plan}
                     onCommit={(v) => setEscrow(absBigInt(v))}
+                    onLiveChange={(v) => setEscrow(absBigInt(v))}
                     ariaLabel="Monthly Escrow"
                     className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
                   />

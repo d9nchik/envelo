@@ -75,32 +75,37 @@ export function RegisterSearchBar({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const hasDraft = draft.trim().length > 0;
+    const totalOptions = hasDraft ? suggestions.length + 1 : suggestions.length;
+
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setOpen(true);
       setHighlightIdx((i) =>
-        suggestions.length === 0 ? 0 : (i + 1) % suggestions.length,
+        totalOptions === 0 ? 0 : (i + 1) % totalOptions,
       );
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setOpen(true);
       setHighlightIdx((i) =>
-        suggestions.length === 0
-          ? 0
-          : (i - 1 + suggestions.length) % suggestions.length,
+        totalOptions === 0 ? 0 : (i - 1 + totalOptions) % totalOptions,
       );
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (open && suggestions[highlightIdx] && draft.trim().length > 0 && draft.includes(":")) {
-        commitToken(draft);
-      } else if (open && suggestions[highlightIdx] && draft.trim().length > 0) {
-        // If user typed plain text, let Enter commit plain text unless they arrowed down
-        if (highlightIdx > 0) {
-          handleSelectSuggestion(suggestions[highlightIdx]!);
-        } else {
+      if (open && hasDraft) {
+        if (highlightIdx === 0 || draft.includes(":")) {
           commitToken(draft);
+        } else {
+          const picked = suggestions[highlightIdx - 1];
+          if (picked) {
+            handleSelectSuggestion(picked);
+          } else {
+            commitToken(draft);
+          }
         }
-      } else if (draft.trim()) {
+      } else if (open && !hasDraft && suggestions[highlightIdx]) {
+        handleSelectSuggestion(suggestions[highlightIdx]!);
+      } else if (hasDraft) {
         commitToken(draft);
       }
       setOpen(false);

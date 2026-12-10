@@ -461,8 +461,8 @@ export async function makeTransactionsRepeating(
   planId: string,
   transactionIds: string[],
   frequency: ScheduledFrequency,
-): Promise<{ createdCount: number }> {
-  if (transactionIds.length === 0) return { createdCount: 0 };
+): Promise<{ createdCount: number; createdIds: string[] }> {
+  if (transactionIds.length === 0) return { createdCount: 0, createdIds: [] };
   const rows = await db
     .select()
     .from(transactions)
@@ -484,12 +484,12 @@ export async function makeTransactionsRepeating(
     subsByTx.set(s.transactionId, arr);
   }
 
-  let createdCount = 0;
+  const createdIds: string[] = [];
   for (const row of rows) {
     const nextDate =
       advanceScheduledDate(row.date, frequency) ?? row.date;
     const subs = row.isSplit ? (subsByTx.get(row.id) ?? []) : [];
-    await createScheduledTransaction(planId, {
+    const created = await createScheduledTransaction(planId, {
       accountId: row.accountId,
       nextOccurrenceDate: nextDate,
       frequency,
@@ -506,9 +506,9 @@ export async function makeTransactionsRepeating(
         amountMilliunits: s.amountMilliunits,
       })),
     });
-    createdCount++;
+    createdIds.push(created.id);
   }
-  return { createdCount };
+  return { createdCount: createdIds.length, createdIds };
 }
 
 /**
