@@ -3,6 +3,7 @@ import {
   verifyAuthenticationResponse,
   type AuthenticationResponseJSON,
   type AuthenticatorTransport,
+  type VerifiedAuthenticationResponse,
 } from "@simplewebauthn/server";
 import { db } from "@/db";
 import { userPasskeys, users } from "@/db/schema";
@@ -16,13 +17,18 @@ import { acceptPendingInvitationsForUser } from "@/server/services/member.servic
 import { listUserPlans } from "@/server/services/plan.service";
 
 function extractChallengeFromClientData(clientDataJSON: string): string {
-  const decoded = JSON.parse(
-    Buffer.from(clientDataJSON, "base64url").toString("utf8"),
-  ) as { challenge?: string };
-  if (!decoded.challenge) {
-    throw new HttpError(400, "Missing WebAuthn challenge");
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(clientDataJSON, "base64url").toString("utf8"),
+    ) as { challenge?: string };
+    if (!decoded.challenge) {
+      throw new HttpError(400, "Missing WebAuthn challenge");
+    }
+    return decoded.challenge;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(400, "Malformed WebAuthn clientDataJSON");
   }
-  return decoded.challenge;
 }
 
 export async function POST(request: Request) {
@@ -71,22 +77,43 @@ export async function POST(request: Request) {
       throw new HttpError(401, "Unknown passkey credential", "UNKNOWN_PASSKEY");
     }
 
-    const { rpID, expectedOrigin } = resolveWebAuthnConfig(request);
-    const verification = await verifyAuthenticationResponse({
-      response: authResponse,
-      expectedChallenge: challenge,
-      expectedOrigin,
-      expectedRPID: rpID,
-      requireUserVerification: false,
-      credential: {
-        id: found.passkey.id,
-        publicKey: new Uint8Array(
-          Buffer.from(found.passkey.publicKey, "base64url"),
-        ),
-        counter: Number(found.passkey.counter),
-        transports: found.passkey.transports as AuthenticatorTransport[],
-      },
-    });
+    const { rpID, expectedOrigins } = resolveWebAuthnConfig(request);
+    let verification: VerifiedAuthenticationResponse;
+    try {
+      verification = await verifyAuthenticationResponse({
+        response: authResponse,
+        expectedChallenge: challenge,
+        expectedOrigin: expectedOrigins,
+        expectedRPID: rpID,
+        requireUserVerification: false,
+        credential: {
+          id: found.passkey.id,
+          publicKey: new Uint8Array(
+            Buffer.from(found.passkey.publicKey, "base64url"),
+          ),
+          counter: Number(found.passkey.counter),
+          transports: found.passkey.transports as AuthenticatorTransport[],
+        },
+      });
+    } catch (verifyErr) {
+      console.error("[envelo:webauthn] authentication verification failed:", {
+        rpID,
+        expectedOrigins,
+        originHeader: request.headers.get("origin"),
+        forwardedHost: request.headers.get("x-forwarded-host"),
+        forwardedProto: request.headers.get("x-forwarded-proto"),
+        host: request.headers.get("host"),
+        error:
+          verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+      });
+      throw new HttpError(
+        401,
+        verifyErr instanceof Error
+          ? `Passkey authentication failed: ${verifyErr.message}`
+          : "Passkey authentication failed",
+        "INVALID_PASSKEY",
+      );
+    }
 
     if (!verification.verified) {
       throw new HttpError(401, "Passkey authentication failed", "INVALID_PASSKEY");

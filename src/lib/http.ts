@@ -57,7 +57,8 @@ export function assertSameOrigin(request: Request) {
   if (!host) return;
   try {
     const originHost = new URL(origin).host;
-    if (originHost !== host) {
+    const normalizedHost = host.replace(/:(80|443)$/, "");
+    if (originHost !== normalizedHost && originHost !== host) {
       throw new HttpError(403, "Cross-origin request rejected", "CSRF_MISMATCH");
     }
   } catch (e) {

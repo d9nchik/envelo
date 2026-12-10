@@ -1,6 +1,8 @@
+import { eq } from "drizzle-orm";
 import {
   verifyRegistrationResponse,
   type RegistrationResponseJSON,
+  type VerifiedRegistrationResponse,
 } from "@simplewebauthn/server";
 import { z } from "zod";
 import { db } from "@/db";
@@ -18,13 +20,18 @@ const verifyRegSchema = z.object({
 });
 
 function extractChallengeFromClientData(clientDataJSON: string): string {
-  const decoded = JSON.parse(
-    Buffer.from(clientDataJSON, "base64url").toString("utf8"),
-  ) as { challenge?: string };
-  if (!decoded.challenge) {
-    throw new HttpError(400, "Missing WebAuthn challenge");
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(clientDataJSON, "base64url").toString("utf8"),
+    ) as { challenge?: string };
+    if (!decoded.challenge) {
+      throw new HttpError(400, "Missing WebAuthn challenge");
+    }
+    return decoded.challenge;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(400, "Malformed WebAuthn clientDataJSON");
   }
-  return decoded.challenge;
 }
 
 export async function POST(request: Request) {
@@ -47,17 +54,41 @@ export async function POST(request: Request) {
       userId: user.id,
     });
     if (!challengeOk) {
-      throw new HttpError(400, "Passkey registration challenge expired or invalid");
+      throw new HttpError(
+        400,
+        "Passkey registration challenge expired or invalid. Please try again.",
+      );
     }
 
-    const { rpID, expectedOrigin } = resolveWebAuthnConfig(request);
-    const verification = await verifyRegistrationResponse({
-      response: regResponse,
-      expectedChallenge: challenge,
-      expectedOrigin,
-      expectedRPID: rpID,
-      requireUserVerification: false,
-    });
+    const { rpID, expectedOrigins } = resolveWebAuthnConfig(request);
+    let verification: VerifiedRegistrationResponse;
+    try {
+      verification = await verifyRegistrationResponse({
+        response: regResponse,
+        expectedChallenge: challenge,
+        expectedOrigin: expectedOrigins,
+        expectedRPID: rpID,
+        requireUserVerification: false,
+      });
+    } catch (verifyErr) {
+      console.error("[envelo:webauthn] registration verification failed:", {
+        rpID,
+        expectedOrigins,
+        originHeader: request.headers.get("origin"),
+        forwardedHost: request.headers.get("x-forwarded-host"),
+        forwardedProto: request.headers.get("x-forwarded-proto"),
+        host: request.headers.get("host"),
+        error:
+          verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+      });
+      throw new HttpError(
+        400,
+        verifyErr instanceof Error
+          ? `Passkey verification failed: ${verifyErr.message}`
+          : "Passkey verification failed",
+        "WEBAUTHN_VERIFY_FAILED",
+      );
+    }
 
     if (!verification.verified || !verification.registrationInfo) {
       throw new HttpError(400, "Passkey verification failed");
@@ -65,6 +96,19 @@ export async function POST(request: Request) {
 
     const { credential, credentialDeviceType, credentialBackedUp } =
       verification.registrationInfo;
+
+    const existingCred = await db
+      .select({ id: userPasskeys.id })
+      .from(userPasskeys)
+      .where(eq(userPasskeys.id, credential.id))
+      .limit(1);
+    if (existingCred[0]) {
+      throw new HttpError(
+        409,
+        "This passkey is already registered.",
+        "PASSKEY_EXISTS",
+      );
+    }
 
     const publicKeyBase64Url = Buffer.from(credential.publicKey).toString(
       "base64url",
