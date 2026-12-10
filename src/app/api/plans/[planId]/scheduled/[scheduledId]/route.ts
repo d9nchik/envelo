@@ -30,6 +30,7 @@ const updateSchema = z.object({
     ])
     .optional(),
   payeeId: z.string().uuid().nullable().optional(),
+  payeeName: z.string().max(150).nullable().optional(),
   categoryId: z.string().uuid().nullable().optional(),
   memo: z.string().max(500).optional(),
   amountMilliunits: z.string().optional(),

@@ -124,6 +124,9 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   const [transactions, setTransactions] = useState<TransactionRowDTO[]>([]);
   const [scheduled, setScheduled] = useState<ScheduledTransactionDTO[]>([]);
   const [scheduledOpen, setScheduledOpen] = useState(true);
+  const [editingScheduledId, setEditingScheduledId] = useState<string | null>(
+    null,
+  );
   const [clearedBalance, setClearedBalance] = useState("0");
   const [unclearedBalance, setUnclearedBalance] = useState("0");
   const [workingBalance, setWorkingBalance] = useState("0");
@@ -585,11 +588,36 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     bumpDataVersion();
   };
 
+  const handleUpdateScheduled = async (
+    schedId: string,
+    payload: TransactionDraftPayload,
+  ) => {
+    await apiFetch(`/api/plans/${plan.id}/scheduled/${schedId}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        accountId: payload.accountId,
+        nextOccurrenceDate: payload.date,
+        frequency: payload.frequency,
+        ...(payload.payeeId
+          ? { payeeId: payload.payeeId }
+          : { payeeName: payload.payeeName }),
+        categoryId: payload.categoryId,
+        memo: payload.memo,
+        amountMilliunits: payload.amountMilliunits,
+        flagColor: payload.flagColor,
+      }),
+    });
+    setEditingScheduledId(null);
+    await fetchData();
+    bumpDataVersion();
+  };
+
   const handleDeleteScheduled = async (schedId: string) => {
     if (!window.confirm("Delete this scheduled transaction?")) return;
     await apiFetch(`/api/plans/${plan.id}/scheduled/${schedId}`, {
       method: "DELETE",
     });
+    if (editingScheduledId === schedId) setEditingScheduledId(null);
     await fetchData();
     bumpDataVersion();
   };
@@ -1271,13 +1299,41 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           {scheduledOpen && (
             <div className="divide-y divide-blue-100 border-t border-blue-100">
               {scheduled.map((s) => {
+                if (editingScheduledId === s.id) {
+                  return (
+                    <TransactionFormRow
+                      key={s.id}
+                      plan={plan}
+                      accounts={accounts}
+                      defaultAccountId={s.accountId}
+                      showAccountColumn={isAllAccounts}
+                      payees={payees}
+                      categories={categories}
+                      flagLabels={flagLabels}
+                      initialScheduled={s}
+                      onSave={(payload) => handleUpdateScheduled(s.id, payload)}
+                      onCancel={() => setEditingScheduledId(null)}
+                    />
+                  );
+                }
+
                 const amt = BigInt(s.amountMilliunits);
                 return (
                   <div
                     key={s.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-6 py-2 text-xs text-slate-700"
+                    onClick={() => {
+                      setAddingTx(false);
+                      setEditingTxId(null);
+                      setEditingScheduledId(s.id);
+                    }}
+                    className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-6 py-2 text-xs text-slate-700 transition hover:bg-blue-50/80"
                   >
                     <div className="flex flex-wrap items-center gap-3">
+                      {s.flagColor && (
+                        <Flag
+                          className={`h-3.5 w-3.5 ${FLAG_COLOR_STYLES[s.flagColor].dot}`}
+                        />
+                      )}
                       <span className="font-semibold tabular-nums text-blue-800">
                         {formatDate(s.nextOccurrenceDate, plan.dateFormat)}
                       </span>
@@ -1300,7 +1356,10 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                       )}
                     </div>
 
-                    <div className="flex items-center gap-3">
+                    <div
+                      className="flex items-center gap-2.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <span
                         data-money="true"
                         className={`font-bold tabular-nums ${
@@ -1320,7 +1379,20 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                       </button>
                       <button
                         type="button"
+                        onClick={() => {
+                          setAddingTx(false);
+                          setEditingTxId(null);
+                          setEditingScheduledId(s.id);
+                        }}
+                        title="Edit scheduled transaction"
+                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleDeleteScheduled(s.id)}
+                        title="Delete scheduled transaction"
                         className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

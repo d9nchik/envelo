@@ -8,6 +8,7 @@ import {
   type FlagColor,
   type PayeeOptionDTO,
   type PlanDTO,
+  type ScheduledTransactionDTO,
   type SidebarAccountDTO,
   type TransactionRowDTO,
 } from "@/lib/types";
@@ -90,6 +91,7 @@ export function TransactionFormRow({
   categories,
   flagLabels,
   initialTx,
+  initialScheduled,
   onSave,
   onCancel,
 }: {
@@ -101,30 +103,45 @@ export function TransactionFormRow({
   categories: CategoryOptionDTO[];
   flagLabels: Record<FlagColor, string>;
   initialTx?: TransactionRowDTO;
+  initialScheduled?: ScheduledTransactionDTO;
   onSave: (
     payload: TransactionDraftPayload,
     addAnother: boolean,
   ) => Promise<void>;
   onCancel: () => void;
 }) {
-  const initialAmt = initialTx ? BigInt(initialTx.amountMilliunits) : 0n;
+  const initialAmt = initialTx
+    ? BigInt(initialTx.amountMilliunits)
+    : initialScheduled
+      ? BigInt(initialScheduled.amountMilliunits)
+      : 0n;
 
   const [accountId, setAccountId] = useState(
-    initialTx?.accountId ?? defaultAccountId,
+    initialTx?.accountId ?? initialScheduled?.accountId ?? defaultAccountId,
   );
-  const [date, setDate] = useState(initialTx?.date ?? todayIsoDate());
-  const [frequency, setFrequency] = useState<ScheduledFrequency>("never");
+  const [date, setDate] = useState(
+    initialTx?.date ?? initialScheduled?.nextOccurrenceDate ?? todayIsoDate(),
+  );
+  const [frequency, setFrequency] = useState<ScheduledFrequency>(
+    initialScheduled?.frequency ?? "never",
+  );
   const [flagColor, setFlagColor] = useState<FlagColor | null>(
-    initialTx?.flagColor ?? null,
+    initialTx?.flagColor ?? initialScheduled?.flagColor ?? null,
   );
-  const [payeeText, setPayeeText] = useState(initialTx?.payeeName ?? "");
+  const [payeeText, setPayeeText] = useState(
+    initialTx?.payeeName ?? initialScheduled?.payeeName ?? "",
+  );
   const [selectedPayeeId, setSelectedPayeeId] = useState<string | null>(
-    initialTx?.payeeId ?? null,
+    initialTx?.payeeId ?? initialScheduled?.payeeId ?? null,
   );
   const [categoryValue, setCategoryValue] = useState<string>(
-    initialTx?.isSplit ? "__split__" : (initialTx?.categoryId ?? ""),
+    initialTx?.isSplit
+      ? "__split__"
+      : (initialTx?.categoryId ?? initialScheduled?.categoryId ?? ""),
   );
-  const [memo, setMemo] = useState(initialTx?.memo ?? "");
+  const [memo, setMemo] = useState(
+    initialTx?.memo ?? initialScheduled?.memo ?? "",
+  );
   const [outflow, setOutflow] = useState<bigint>(
     initialAmt < 0n ? absBigInt(initialAmt) : 0n,
   );
@@ -184,7 +201,8 @@ export function TransactionFormRow({
   const isSplit = !categoryNotNeeded && categoryValue === "__split__";
 
   const willBeScheduled =
-    !initialTx && (frequency !== "never" || date > todayIsoDate());
+    Boolean(initialScheduled) ||
+    (!initialTx && (frequency !== "never" || date > todayIsoDate()));
 
   const parentAmount = inflow > 0n ? inflow : -outflow;
 
@@ -725,7 +743,9 @@ export function TransactionFormRow({
 
           {willBeScheduled && (
             <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800">
-              Will save to Scheduled Transactions
+              {initialScheduled
+                ? "Editing Scheduled Transaction"
+                : "Will save to Scheduled Transactions"}
             </span>
           )}
         </div>
@@ -738,7 +758,7 @@ export function TransactionFormRow({
           >
             Cancel
           </button>
-          {!initialTx && (
+          {!initialTx && !initialScheduled && (
             <button
               type="button"
               disabled={!canSave}
