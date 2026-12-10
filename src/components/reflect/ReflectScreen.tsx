@@ -867,54 +867,70 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
         </div>
       )}
 
-      <main className="flex-1 overflow-y-auto p-6">
-        {loading ? (
+      <main className="relative flex-1 overflow-y-auto p-6">
+        {loading &&
+        !(
+          (reportType === "spending-breakdown" && spendingData) ||
+          (reportType === "spending-trends" && trendsData) ||
+          (reportType === "net-worth" && netWorthData) ||
+          (reportType === "income-expense" && pnlData) ||
+          (reportType === "age-of-money" && aomData) ||
+          (reportType === "financial-health" && healthData)
+        ) ? (
           <div className="py-16 text-center text-sm text-slate-400">
             Computing report...
           </div>
-        ) : reportType === "spending-breakdown" && spendingData ? (
-          <SpendingBreakdownView
-            plan={plan}
-            data={spendingData}
-            onDrilldown={openDrilldown}
-          />
-        ) : reportType === "spending-trends" && trendsData ? (
-          <SpendingTrendsView
-            plan={plan}
-            data={trendsData}
-            onDrilldown={openDrilldown}
-          />
-        ) : reportType === "net-worth" && netWorthData ? (
-          <NetWorthView plan={plan} data={netWorthData} />
-        ) : reportType === "income-expense" && pnlData ? (
-          <IncomeVsExpenseView
-            plan={plan}
-            data={pnlData}
-            onDrilldown={openDrilldown}
-          />
-        ) : reportType === "age-of-money" && aomData ? (
-          <AgeOfMoneyView
-            plan={plan}
-            data={aomData}
-            daysOfBuffering={dobData}
-            rangeMonths={aomRangeMonths}
-            onRangeChange={setAomRangeMonths}
-            lookback={dobLookback}
-            onLookbackChange={setDobLookback}
-          />
-        ) : reportType === "financial-health" && healthData ? (
-          <FinancialHealthView
-            plan={plan}
-            data={healthData}
-            categories={categories}
-            accounts={accounts}
-            selectedEssentialCategoryIds={essentialCategoryIds}
-            onEssentialCategoryIdsChange={setEssentialCategoryIds}
-            selectedEmergencyAccountIds={emergencyAccountIds}
-            onEmergencyAccountIdsChange={setEmergencyAccountIds}
-            onDrilldown={openDrilldown}
-          />
-        ) : null}
+        ) : (
+          <div
+            className={
+              loading ? "transition-opacity duration-150 opacity-75" : ""
+            }
+          >
+            {reportType === "spending-breakdown" && spendingData ? (
+              <SpendingBreakdownView
+                plan={plan}
+                data={spendingData}
+                onDrilldown={openDrilldown}
+              />
+            ) : reportType === "spending-trends" && trendsData ? (
+              <SpendingTrendsView
+                plan={plan}
+                data={trendsData}
+                onDrilldown={openDrilldown}
+              />
+            ) : reportType === "net-worth" && netWorthData ? (
+              <NetWorthView plan={plan} data={netWorthData} />
+            ) : reportType === "income-expense" && pnlData ? (
+              <IncomeVsExpenseView
+                plan={plan}
+                data={pnlData}
+                onDrilldown={openDrilldown}
+              />
+            ) : reportType === "age-of-money" && aomData ? (
+              <AgeOfMoneyView
+                plan={plan}
+                data={aomData}
+                daysOfBuffering={dobData}
+                rangeMonths={aomRangeMonths}
+                onRangeChange={setAomRangeMonths}
+                lookback={dobLookback}
+                onLookbackChange={setDobLookback}
+              />
+            ) : reportType === "financial-health" && healthData ? (
+              <FinancialHealthView
+                plan={plan}
+                data={healthData}
+                categories={categories}
+                accounts={accounts}
+                selectedEssentialCategoryIds={essentialCategoryIds}
+                onEssentialCategoryIdsChange={setEssentialCategoryIds}
+                selectedEmergencyAccountIds={emergencyAccountIds}
+                onEmergencyAccountIdsChange={setEmergencyAccountIds}
+                onDrilldown={openDrilldown}
+              />
+            ) : null}
+          </div>
+        )}
       </main>
 
       <ReportDrilldownModal

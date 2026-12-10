@@ -229,17 +229,37 @@ export function FinancialHealthView({
                   align="end"
                   className="z-50 max-h-96 w-80 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-xl"
                 >
-                  <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-2">
+                  <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
                     <span className="font-semibold text-slate-800">
                       Essential Categories
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => onEssentialCategoryIdsChange(null)}
-                      className="text-[11px] font-semibold text-teal-700 hover:underline"
-                    >
-                      Auto-detect
-                    </button>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onEssentialCategoryIdsChange(
+                            categories.map((c) => c.id),
+                          )
+                        }
+                        className="font-semibold text-slate-600 hover:text-slate-900 hover:underline"
+                      >
+                        All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onEssentialCategoryIdsChange([])}
+                        className="font-semibold text-slate-500 hover:text-slate-900 hover:underline"
+                      >
+                        None
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onEssentialCategoryIdsChange(null)}
+                        className="font-semibold text-teal-700 hover:underline"
+                      >
+                        Auto-detect
+                      </button>
+                    </div>
                   </div>
                   <div className="space-y-2.5">
                     {groupedCategories.map(([gName, items]) => (
