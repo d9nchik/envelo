@@ -200,7 +200,7 @@ jobs:
             -sS
             -o /tmp/coolify-resp.txt
             -w "%{http_code}"
-            -X GET
+            -X POST
             -H "Authorization: Bearer ${COOLIFY_TOKEN}"
           )
           if [ -n "$CF_ACCESS_CLIENT_ID" ] && [ -n "$CF_ACCESS_CLIENT_SECRET" ]; then
