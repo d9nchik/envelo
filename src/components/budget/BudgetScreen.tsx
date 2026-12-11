@@ -819,6 +819,8 @@ export function BudgetScreen({
     const cid = searchParams.get("categoryId");
     return cid ? [cid] : [];
   });
+  const selectedStorageKey = `envelo_budget_selected_v1_${plan.id}`;
+  const [selectedIdsLoaded, setSelectedIdsLoaded] = useState(false);
   const budgetViewPrefsKey = `envelo_budget_view_v1_${plan.id}`;
   const [budgetViewPrefsLoaded, setBudgetViewPrefsLoaded] = useState(false);
   const [activeView, setActiveView] = useState<ActiveViewFilter>("all");
@@ -827,6 +829,53 @@ export function BudgetScreen({
 
   // FR-085: Responsive Inspector panel (collapsible on lg/xl, drawer/sheet on <lg)
   const [inspectorDockedOpen, setInspectorDockedOpen] = useState(true);
+
+  useEffect(() => {
+    const cid = searchParams.get("categoryId");
+    if (cid) {
+      setSelectedIds([cid]);
+      setSelectedIdsLoaded(true);
+      return;
+    }
+    try {
+      const raw = window.sessionStorage.getItem(selectedStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          const validIds = new Set(
+            initialBudget.groups.flatMap((g) => g.categories.map((c) => c.id)),
+          );
+          const restored = parsed.filter(
+            (id): id is string => typeof id === "string" && validIds.has(id),
+          );
+          if (restored.length > 0) {
+            setSelectedIds(restored);
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    } finally {
+      setSelectedIdsLoaded(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedStorageKey]);
+
+  useEffect(() => {
+    if (!selectedIdsLoaded) return;
+    try {
+      if (selectedIds.length > 0) {
+        window.sessionStorage.setItem(
+          selectedStorageKey,
+          JSON.stringify(selectedIds),
+        );
+      } else {
+        window.sessionStorage.removeItem(selectedStorageKey);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedStorageKey, selectedIdsLoaded, selectedIds]);
 
   useEffect(() => {
     try {
@@ -940,7 +989,17 @@ export function BudgetScreen({
     setMonthNoteDraft(initialBudget.monthNote);
     setPickerYear(parseMonthKey(initialBudget.monthKey).year);
     const cid = searchParams.get("categoryId");
-    setSelectedIds(cid ? [cid] : []);
+    if (cid) {
+      setSelectedIds([cid]);
+    } else {
+      const validIds = new Set(
+        initialBudget.groups.flatMap((g) => g.categories.map((c) => c.id)),
+      );
+      setSelectedIds((prev) => {
+        const next = prev.filter((id) => validIds.has(id));
+        return next.length === prev.length ? prev : next;
+      });
+    }
   }, [initialBudget, searchParams]);
 
   useEffect(() => {
