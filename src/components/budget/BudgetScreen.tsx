@@ -827,6 +827,62 @@ function SortableCategoryRow({
                       ? "progress-striped-amber"
                       : "progress-striped-emerald";
 
+              const weekSegments =
+                cat.target?.cadence === "weekly"
+                  ? Math.max(4, Math.min(5, tEval.occurrencesInMonth ?? 4))
+                  : 0;
+
+              if (weekSegments > 0) {
+                const segSize = 100 / weekSegments;
+                const fundedEnd = Math.min(100, spentPct + remainingPct);
+                return (
+                  <div className="mt-1.5 flex w-full gap-1">
+                    {Array.from({ length: weekSegments }, (_, i) => {
+                      const segStart = i * segSize;
+                      const segEnd = (i + 1) * segSize;
+                      const segSpentWidth =
+                        spentPct > segStart
+                          ? Math.min(
+                              100,
+                              ((Math.min(spentPct, segEnd) - segStart) /
+                                segSize) *
+                                100,
+                            )
+                          : 0;
+                      const remStart = Math.max(spentPct, segStart);
+                      const remEnd = Math.min(fundedEnd, segEnd);
+                      const segRemWidth =
+                        remEnd > remStart
+                          ? Math.min(
+                              100 - segSpentWidth,
+                              ((remEnd - remStart) / segSize) * 100,
+                            )
+                          : 0;
+
+                      return (
+                        <div
+                          key={i}
+                          className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100"
+                        >
+                          {segSpentWidth > 0 && (
+                            <div
+                              className={`h-full transition-all ${stripedClass}`}
+                              style={{ width: `${segSpentWidth}%` }}
+                            />
+                          )}
+                          {segRemWidth > 0 && (
+                            <div
+                              className={`h-full transition-all ${progressBarColor}`}
+                              style={{ width: `${segRemWidth}%` }}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              }
+
               return (
                 <div className="mt-1.5">
                   <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
