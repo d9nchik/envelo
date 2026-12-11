@@ -3022,11 +3022,25 @@ export function BudgetScreen({
               <input
                 type="checkbox"
                 checked={allChecked}
-                aria-label="Check all categories"
+                ref={(el) => {
+                  if (el) el.indeterminate = !allChecked && selectedIds.length > 0;
+                }}
+                aria-label={
+                  selectedIds.length > 0
+                    ? "Deselect all categories"
+                    : "Select all categories"
+                }
+                title={
+                  selectedIds.length > 0
+                    ? "Deselect all categories"
+                    : "Select all categories"
+                }
                 onClick={(e) => e.stopPropagation()}
                 onChange={() =>
                   setSelectedIds(
-                    allChecked ? [] : allVisibleCategories.map((c) => c.id),
+                    selectedIds.length > 0
+                      ? []
+                      : allVisibleCategories.map((c) => c.id),
                   )
                 }
                 className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
@@ -3141,9 +3155,13 @@ export function BudgetScreen({
                 visibleGroups.map((grp) => {
                   const grpActivity = BigInt(grp.activity);
                   const grpIds = grp.categories.map((c) => c.id);
+                  const grpSelectedCount = grpIds.filter((id) =>
+                    selectedIds.includes(id),
+                  ).length;
                   const grpChecked =
-                    grpIds.length > 0 &&
-                    grpIds.every((id) => selectedIds.includes(id));
+                    grpIds.length > 0 && grpSelectedCount === grpIds.length;
+                  const grpIndeterminate =
+                    grpSelectedCount > 0 && !grpChecked;
 
                   return (
                     <SortableGroupWrapper
@@ -3162,9 +3180,21 @@ export function BudgetScreen({
                           <input
                             type="checkbox"
                             checked={grpChecked}
-                            aria-label={`Select all in ${grp.name}`}
+                            ref={(el) => {
+                              if (el) el.indeterminate = grpIndeterminate;
+                            }}
+                            aria-label={
+                              grpSelectedCount > 0
+                                ? `Deselect all in ${grp.name}`
+                                : `Select all in ${grp.name}`
+                            }
+                            title={
+                              grpSelectedCount > 0
+                                ? `Deselect all in ${grp.name}`
+                                : `Select all in ${grp.name}`
+                            }
                             onChange={() => {
-                              if (grpChecked) {
+                              if (grpSelectedCount > 0) {
                                 setSelectedIds((prev) =>
                                   prev.filter((id) => !grpIds.includes(id)),
                                 );
