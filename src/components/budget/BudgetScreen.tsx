@@ -1,6 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import * as Popover from "@radix-ui/react-popover";
@@ -77,6 +84,9 @@ import { ActivityModal } from "./ActivityModal";
 import { RecentMovesModal } from "./RecentMovesModal";
 import { FocusedViewsModal } from "./FocusedViewsModal";
 import { DeleteCategoryModal } from "./DeleteCategoryModal";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 type ActiveViewFilter =
   | "all"
@@ -1035,6 +1045,8 @@ export function BudgetScreen({
   });
   const selectedStorageKey = `envelo_budget_selected_v1_${plan.id}`;
   const [selectedIdsLoaded, setSelectedIdsLoaded] = useState(false);
+  const scrollStorageKey = `envelo_budget_scroll_v1_${plan.id}`;
+  const listScrollRef = useRef<HTMLDivElement>(null);
   const budgetViewPrefsKey = `envelo_budget_view_v1_${plan.id}`;
   const [budgetViewPrefsLoaded, setBudgetViewPrefsLoaded] = useState(false);
   const [activeView, setActiveView] = useState<ActiveViewFilter>("all");
@@ -1090,6 +1102,42 @@ export function BudgetScreen({
       // ignore storage errors
     }
   }, [selectedStorageKey, selectedIdsLoaded, selectedIds]);
+
+  const saveListScrollPosition = useCallback(() => {
+    if (!listScrollRef.current) return;
+    try {
+      window.sessionStorage.setItem(
+        scrollStorageKey,
+        String(listScrollRef.current.scrollTop),
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [scrollStorageKey]);
+
+  const navigateToMonth = useCallback(
+    (targetMonthKey: string) => {
+      saveListScrollPosition();
+      router.push(`/plans/${plan.id}/budget/${targetMonthKey}`, {
+        scroll: false,
+      });
+    },
+    [plan.id, router, saveListScrollPosition],
+  );
+
+  useIsomorphicLayoutEffect(() => {
+    try {
+      const saved = window.sessionStorage.getItem(scrollStorageKey);
+      if (saved && listScrollRef.current) {
+        const y = Number(saved);
+        if (Number.isFinite(y) && y > 0) {
+          listScrollRef.current.scrollTop = y;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [scrollStorageKey, initialBudget.monthKey, budgetViewPrefsLoaded]);
 
   useEffect(() => {
     try {
@@ -2191,9 +2239,7 @@ export function BudgetScreen({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() =>
-                router.push(`/plans/${plan.id}/budget/${prevMonth}`)
-              }
+              onClick={() => navigateToMonth(prevMonth)}
               aria-label="Previous Month"
               className="rounded-lg border border-slate-200 p-1.5 text-slate-600 transition hover:bg-slate-100"
             >
@@ -2251,7 +2297,7 @@ export function BudgetScreen({
                           disabled={disabled}
                           onClick={() => {
                             setMonthPickerOpen(false);
-                            router.push(`/plans/${plan.id}/budget/${mk}`);
+                            navigateToMonth(mk);
                           }}
                           className={`relative rounded-lg py-1.5 text-xs font-medium transition ${
                             active
@@ -2283,7 +2329,7 @@ export function BudgetScreen({
                         onClick={() => {
                           setPickerYear(todayYear);
                           setMonthPickerOpen(false);
-                          router.push(`/plans/${plan.id}/budget/${todayMonth}`);
+                          navigateToMonth(todayMonth);
                         }}
                         className="w-full rounded-lg bg-slate-100 py-1.5 text-xs font-semibold text-teal-700 transition hover:bg-teal-50"
                       >
@@ -2306,9 +2352,7 @@ export function BudgetScreen({
               <button
                 type="button"
                 disabled={!canGoNext}
-                onClick={() =>
-                  router.push(`/plans/${plan.id}/budget/${nextMonth}`)
-                }
+                onClick={() => navigateToMonth(nextMonth)}
                 aria-label="Next Month"
                 className="rounded-lg border border-slate-200 p-1.5 text-slate-600 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -2319,9 +2363,7 @@ export function BudgetScreen({
             {!isCurrentMonth && (
               <button
                 type="button"
-                onClick={() =>
-                  router.push(`/plans/${plan.id}/budget/${todayMonth}`)
-                }
+                onClick={() => navigateToMonth(todayMonth)}
                 className="ml-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-700 transition hover:bg-teal-100"
               >
                 Today
@@ -3068,6 +3110,8 @@ export function BudgetScreen({
       {/* Main Split: Budget Grid + Right Inspector */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
+          ref={listScrollRef}
+          onScroll={saveListScrollPosition}
           className="flex-1 overflow-auto bg-white"
           onClick={() => setSelectedIds([])}
         >
