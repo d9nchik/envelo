@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
+import React, { useMemo, useState } from "react";
+import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { PlanDTO } from "@/lib/types";
 import { formatDate, formatMoney } from "@/domain/formatting";
@@ -45,21 +45,56 @@ export interface SpendingBreakdownDTO {
 }
 
 const CHART_COLORS = [
-  "#0d9488",
-  "#2563eb",
-  "#d97706",
-  "#7c3aed",
-  "#e11d48",
-  "#059669",
-  "#ea580c",
-  "#4f46e5",
-  "#0891b2",
-  "#65a30d",
+  "#4f46e5", // Indigo
+  "#84cc16", // Lime
+  "#f59e0b", // Amber
+  "#f43f5e", // Rose
+  "#0d9488", // Teal
+  "#8b5cf6", // Violet
+  "#0ea5e9", // Sky
+  "#f97316", // Orange
+  "#ec4899", // Pink
+  "#10b981", // Emerald
+  "#6366f1", // Soft indigo
+  "#eab308", // Yellow
+  "#14b8a6", // Bright teal
+  "#a855f7", // Purple
+  "#ef4444", // Red
 ];
+
+const OTHER_SLICE_ID = "__other__";
+const OTHER_SLICE_COLOR = "#cbd5e1";
+const MAX_DONUT_SLICES = 15;
 
 type DrilldownTrigger = (
   req: Omit<ReportDrilldownRequest, "accountIds" | "categoryIds" | "allDates">,
 ) => void;
+
+interface DonutSlice {
+  id: string;
+  name: string;
+  value: number;
+  milliunits: bigint;
+  percentage: number;
+  transactionCount: number;
+  color: string;
+  isOther?: boolean;
+  otherCount?: number;
+}
+
+function formatShortPct(pct: number): string {
+  if (pct <= 0) return "0%";
+  if (pct < 1) return "< 1%";
+  return `${Math.round(pct)}%`;
+}
+
+function formatDetailedPct(pct: number): string {
+  if (pct <= 0) return "0%";
+  if (pct < 0.1) return "< 0.1%";
+  if (pct < 1) return `${pct.toFixed(1)}%`;
+  const rounded = Math.round(pct * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
 
 export function SpendingBreakdownView({
   plan,
@@ -72,16 +107,118 @@ export function SpendingBreakdownView({
 }) {
   const [mode, setMode] = useState<"categories" | "groups">("categories");
   const [showPositive, setShowPositive] = useState(true);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
 
   const rows = mode === "categories" ? data.byCategory : data.byGroup;
-  const chartData = rows.map((r, i) => ({
-    id: r.id,
-    name: r.name,
-    value: Number(BigInt(r.totalMilliunits)) / 1000,
-    milliunits: r.totalMilliunits,
-    percentage: r.percentage,
-    color: CHART_COLORS[i % CHART_COLORS.length]!,
-  }));
+  const totalSpendingBigInt = BigInt(data.totalSpending);
+
+  const { slices, rowColorById, otherMemberIds } = useMemo(() => {
+    const colorMap = new Map<string, string>();
+    const otherIds = new Set<string>();
+    const topRows = rows.slice(0, MAX_DONUT_SLICES);
+    const tailRows = rows.slice(MAX_DONUT_SLICES);
+
+    const donutSlices: DonutSlice[] = topRows.map((r, i) => {
+      const color = CHART_COLORS[i % CHART_COLORS.length]!;
+      colorMap.set(r.id, color);
+      const milli = BigInt(r.totalMilliunits);
+      return {
+        id: r.id,
+        name: r.name,
+        value: Number(milli) / 1000,
+        milliunits: milli,
+        percentage: r.percentage,
+        transactionCount: r.transactionCount,
+        color,
+      };
+    });
+
+    if (tailRows.length > 0) {
+      let otherTotal = 0n;
+      let otherTxns = 0;
+      for (const r of tailRows) {
+        otherTotal += BigInt(r.totalMilliunits);
+        otherTxns += r.transactionCount;
+        colorMap.set(r.id, OTHER_SLICE_COLOR);
+        otherIds.add(r.id);
+      }
+      const otherPct =
+        totalSpendingBigInt > 0n
+          ? Number((otherTotal * 10000n) / totalSpendingBigInt) / 100
+          : 0;
+      donutSlices.push({
+        id: OTHER_SLICE_ID,
+        name: `All Other ${mode === "categories" ? "Categories" : "Groups"}`,
+        value: Number(otherTotal) / 1000,
+        milliunits: otherTotal,
+        percentage: otherPct,
+        transactionCount: otherTxns,
+        color: OTHER_SLICE_COLOR,
+        isOther: true,
+        otherCount: tailRows.length,
+      });
+    }
+
+    return {
+      slices: donutSlices,
+      rowColorById: colorMap,
+      otherMemberIds: otherIds,
+    };
+  }, [rows, totalSpendingBigInt, mode]);
+
+  // Resolve which donut slice should remain full-opacity when hovering either a slice or a list row
+  const activeSliceId = useMemo(() => {
+    if (!hoveredId) return null;
+    if (hoveredId === OTHER_SLICE_ID) return OTHER_SLICE_ID;
+    if (otherMemberIds.has(hoveredId)) return OTHER_SLICE_ID;
+    return hoveredId;
+  }, [hoveredId, otherMemberIds]);
+
+  // Resolve what to display inside the center of the donut
+  const centerDisplay = useMemo(() => {
+    if (!hoveredId) {
+      return {
+        title: "Total Spending",
+        amount: totalSpendingBigInt,
+        subtitle:
+          rows.length > 0
+            ? `${rows.length} ${mode === "categories" ? (rows.length === 1 ? "category" : "categories") : rows.length === 1 ? "group" : "groups"}`
+            : null,
+        isHovered: false,
+      };
+    }
+
+    if (hoveredId === OTHER_SLICE_ID) {
+      const otherSlice = slices.find((s) => s.id === OTHER_SLICE_ID);
+      if (otherSlice) {
+        return {
+          title: otherSlice.name,
+          amount: otherSlice.milliunits,
+          subtitle: `${formatDetailedPct(otherSlice.percentage)} · ${otherSlice.otherCount ?? 0} ${mode === "categories" ? "categories" : "groups"}`,
+          isHovered: true,
+        };
+      }
+    }
+
+    const row = rows.find((r) => r.id === hoveredId);
+    if (row) {
+      return {
+        title: row.name,
+        amount: BigInt(row.totalMilliunits),
+        subtitle: `${formatDetailedPct(row.percentage)} · ${row.transactionCount} ${row.transactionCount === 1 ? "txn" : "txns"}`,
+        isHovered: true,
+      };
+    }
+
+    return {
+      title: "Total Spending",
+      amount: totalSpendingBigInt,
+      subtitle: null,
+      isHovered: false,
+    };
+  }, [hoveredId, rows, slices, totalSpendingBigInt, mode]);
+
+  const topRow = rows[0] ?? null;
 
   const triggerRowDrilldown = (row: { id: string; name: string }) => {
     if (!onDrilldown) return;
@@ -103,110 +240,57 @@ export function SpendingBreakdownView({
     }
   };
 
-  return (
-    <div className="space-y-6">
-      {/* KPI Cards */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            Total Spending
-          </div>
-          <div
-            data-money="true"
-            className="mt-1 text-xl font-bold tabular-nums text-slate-900"
-          >
-            {formatMoney(BigInt(data.totalSpending), plan)}
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            Avg Monthly Spending
-          </div>
-          <div
-            data-money="true"
-            className="mt-1 text-xl font-bold tabular-nums text-slate-900"
-          >
-            {formatMoney(BigInt(data.averageMonthlySpending), plan)}
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            Avg Daily Spending
-          </div>
-          <div
-            data-money="true"
-            className="mt-1 text-xl font-bold tabular-nums text-slate-900"
-          >
-            {formatMoney(BigInt(data.averageDailySpending), plan)}
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            Most Frequent
-          </div>
-          <div className="mt-1 truncate text-base font-bold text-slate-900">
-            {data.mostFrequentCategory
-              ? data.mostFrequentCategory.name
-              : "—"}
-          </div>
-          {data.mostFrequentCategory && (
-            <div className="text-xs text-slate-500">
-              {data.mostFrequentCategory.count} transactions
-            </div>
-          )}
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            Largest Outflow
-          </div>
-          <div
-            data-money="true"
-            className="mt-1 text-base font-bold tabular-nums text-slate-900"
-          >
-            {data.largestOutflow
-              ? formatMoney(BigInt(data.largestOutflow.amount), plan)
-              : "—"}
-          </div>
-          {data.largestOutflow && (
-            <div className="truncate text-xs text-slate-500">
-              {data.largestOutflow.payeeName} •{" "}
-              {formatDate(data.largestOutflow.date, plan.dateFormat)}
-            </div>
-          )}
-        </div>
-      </div>
+  const largestOutflowLabel = data.largestOutflow
+    ? data.largestOutflow.payeeName &&
+      data.largestOutflow.payeeName !== "Unknown"
+      ? data.largestOutflow.payeeName
+      : data.largestOutflow.categoryName
+    : null;
 
-      {/* Main Chart + Breakdown Table */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-5">
-          <div className="mb-4 flex items-center justify-between">
+  return (
+    <div className="space-y-5">
+      {/* Main YNAB-style Donut + Proportional Bar Breakdown */}
+      <div className="grid gap-5 lg:grid-cols-12">
+        {/* Left: Large Donut Card */}
+        <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7">
+          <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Spending Distribution
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Click any slice or row to inspect transactions
-              </p>
+              <div className="text-xs font-medium text-slate-500">
+                Total Spending
+              </div>
+              <div
+                data-money="true"
+                className="mt-0.5 text-2xl font-bold tracking-tight tabular-nums text-slate-900 sm:text-3xl"
+              >
+                {formatMoney(totalSpendingBigInt, plan)}
+              </div>
             </div>
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs">
               <button
                 type="button"
-                onClick={() => setMode("categories")}
-                className={`rounded-md px-2.5 py-1 font-medium ${
+                onClick={() => {
+                  setHoveredId(null);
+                  setMode("categories");
+                }}
+                className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
                   mode === "categories"
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-600"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 Categories
               </button>
               <button
                 type="button"
-                onClick={() => setMode("groups")}
-                className={`rounded-md px-2.5 py-1 font-medium ${
+                onClick={() => {
+                  setHoveredId(null);
+                  setMode("groups");
+                }}
+                className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
                   mode === "groups"
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-600"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 Groups
@@ -214,29 +298,45 @@ export function SpendingBreakdownView({
             </div>
           </div>
 
-          {chartData.length === 0 ? (
-            <div className="flex h-72 items-center justify-center text-sm text-slate-400">
+          {slices.length === 0 ? (
+            <div className="flex h-80 flex-1 items-center justify-center text-sm text-slate-400">
               No spending in the selected range.
             </div>
           ) : (
-            <div className="h-72">
+            <div className="relative my-2 h-[340px] w-full flex-1 sm:h-[400px]">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
-                    data={chartData}
+                    data={slices}
                     dataKey="value"
                     nameKey="name"
                     cx="50%"
                     cy="50%"
-                    innerRadius={64}
-                    outerRadius={105}
-                    paddingAngle={2}
-                    className="cursor-pointer"
+                    startAngle={90}
+                    endAngle={-270}
+                    innerRadius="55%"
+                    outerRadius="86%"
+                    paddingAngle={slices.length > 10 ? 1 : 1.5}
+                    minAngle={2}
+                    cornerRadius={5}
+                    stroke="none"
+                    strokeWidth={0}
+                    isAnimationActive={false}
+                    className="cursor-pointer focus:outline-none"
+                    onMouseEnter={(_, idx) => {
+                      const s = slices[idx];
+                      if (s) setHoveredId(s.id);
+                    }}
+                    onMouseLeave={() => setHoveredId(null)}
                     onClick={(entry) => {
                       const payload = (entry?.payload ?? entry) as
-                        | { id?: string; name?: string }
+                        | DonutSlice
                         | undefined;
-                      if (payload?.id && payload?.name) {
+                      if (
+                        payload?.id &&
+                        payload.id !== OTHER_SLICE_ID &&
+                        payload.name
+                      ) {
                         triggerRowDrilldown({
                           id: payload.id,
                           name: payload.name,
@@ -244,92 +344,166 @@ export function SpendingBreakdownView({
                       }
                     }}
                   >
-                    {chartData.map((entry, idx) => (
-                      <Cell key={idx} fill={entry.color} />
-                    ))}
+                    {slices.map((entry) => {
+                      const dimmed =
+                        activeSliceId !== null && activeSliceId !== entry.id;
+                      return (
+                        <Cell
+                          key={entry.id}
+                          fill={entry.color}
+                          fillOpacity={dimmed ? 0.25 : 1}
+                          style={{
+                            transition: "fill-opacity 150ms ease",
+                            outline: "none",
+                          }}
+                        />
+                      );
+                    })}
                   </Pie>
-                  <Tooltip
-                    formatter={(_val, _name, item) => {
-                      const payload = item?.payload as
-                        | { milliunits?: string; percentage?: number }
-                        | undefined;
-                      if (!payload?.milliunits) return "";
-                      return [
-                        `${formatMoney(BigInt(payload.milliunits), plan)} (${(payload.percentage ?? 0).toFixed(1)}%)`,
-                        "",
-                      ];
-                    }}
-                  />
                 </PieChart>
               </ResponsiveContainer>
+
+              {/* Center Readout (Default: Total Spending, Hover: Focused Slice/Row) */}
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-16 text-center">
+                <div className="line-clamp-2 max-w-[190px] text-xs font-medium text-slate-500 sm:text-sm">
+                  {centerDisplay.title}
+                </div>
+                <div
+                  data-money="true"
+                  className="mt-1 text-xl font-bold tracking-tight tabular-nums text-slate-900 sm:text-2xl"
+                >
+                  {formatMoney(centerDisplay.amount, plan)}
+                </div>
+                {centerDisplay.subtitle && (
+                  <div className="mt-1 text-xs font-medium text-slate-500">
+                    {centerDisplay.subtitle}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Subtle footer summary */}
+          {topRow && (
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
+              <div className="flex items-center gap-2 truncate">
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor:
+                      rowColorById.get(topRow.id) ?? CHART_COLORS[0],
+                  }}
+                />
+                <span className="truncate">
+                  Top:{" "}
+                  <strong className="font-semibold text-slate-800">
+                    {topRow.name}
+                  </strong>{" "}
+                  <span data-money="true" className="tabular-nums">
+                    {formatMoney(BigInt(topRow.totalMilliunits), plan)}
+                  </span>{" "}
+                  ({formatShortPct(topRow.percentage)})
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Click any slice or item to inspect transactions
+              </span>
             </div>
           )}
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-7">
-          <h3 className="mb-3 text-sm font-semibold text-slate-900">
-            {mode === "categories" ? "By Category" : "By Category Group"}
-          </h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="py-2">Name</th>
-                  <th className="py-2 text-right">Txns</th>
-                  <th className="py-2 text-right">Share</th>
-                  <th className="py-2 text-right">Total Spending</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {rows.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={4}
-                      className="py-8 text-center text-slate-400"
-                    >
-                      No spending recorded.
-                    </td>
-                  </tr>
-                ) : (
-                  rows.map((r, i) => (
-                    <tr
+        {/* Right: Proportional Bar Breakdown Card */}
+        <div className="flex max-h-[540px] flex-col rounded-2xl border border-slate-200 bg-white lg:col-span-5">
+          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 text-xs font-semibold text-slate-500">
+            <span>{mode === "categories" ? "Categories" : "Groups"}</span>
+            <span>Total Spending</span>
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-2.5 py-2">
+            {rows.length === 0 ? (
+              <div className="py-12 text-center text-sm text-slate-400">
+                No spending recorded.
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {rows.map((r) => {
+                  const color = rowColorById.get(r.id) ?? OTHER_SLICE_COLOR;
+                  const isRowHighlighted =
+                    hoveredId === r.id ||
+                    (hoveredId === OTHER_SLICE_ID && otherMemberIds.has(r.id));
+                  const barPct = Math.min(100, Math.max(0, r.percentage));
+
+                  return (
+                    <button
                       key={r.id}
+                      type="button"
+                      onMouseEnter={() => setHoveredId(r.id)}
+                      onMouseLeave={() => setHoveredId(null)}
                       onClick={() => triggerRowDrilldown(r)}
-                      className="cursor-pointer hover:bg-teal-50/50"
+                      className={`group flex w-full flex-col gap-1.5 rounded-xl px-3 py-2.5 text-left transition ${
+                        isRowHighlighted
+                          ? "bg-teal-50/90"
+                          : "hover:bg-slate-50"
+                      }`}
                     >
-                      <td className="flex items-center gap-2 py-2.5 font-medium text-slate-900">
+                      <div className="flex items-baseline justify-between gap-3">
                         <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{
-                            backgroundColor:
-                              CHART_COLORS[i % CHART_COLORS.length],
-                          }}
-                        />
-                        <span className="hover:text-teal-700 hover:underline">
+                          className={`truncate text-sm font-medium transition ${
+                            isRowHighlighted
+                              ? "text-teal-700"
+                              : "text-slate-900 group-hover:text-teal-700"
+                          }`}
+                        >
                           {r.name}
                         </span>
-                      </td>
-                      <td className="py-2.5 text-right tabular-nums text-slate-500">
-                        {r.transactionCount}
-                      </td>
-                      <td className="py-2.5 text-right tabular-nums text-slate-600">
-                        {r.percentage.toFixed(1)}%
-                      </td>
-                      <td
-                        data-money="true"
-                        className="py-2.5 text-right font-semibold tabular-nums text-slate-900"
-                      >
-                        {formatMoney(BigInt(r.totalMilliunits), plan)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                        <span
+                          data-money="true"
+                          className={`shrink-0 text-sm font-semibold tabular-nums transition ${
+                            isRowHighlighted
+                              ? "text-teal-700"
+                              : "text-slate-900"
+                          }`}
+                        >
+                          {formatMoney(BigInt(r.totalMilliunits), plan)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <div
+                            className="h-2.5 shrink-0 rounded-sm transition-all"
+                            style={{
+                              width:
+                                barPct < 1.5
+                                  ? "4px"
+                                  : `min(calc(100% - 3rem), ${barPct.toFixed(1)}%)`,
+                              backgroundColor: color,
+                            }}
+                          />
+                          <span
+                            className={`shrink-0 text-xs font-medium tabular-nums ${
+                              isRowHighlighted
+                                ? "text-teal-700"
+                                : "text-slate-500"
+                            }`}
+                          >
+                            {formatShortPct(r.percentage)}
+                          </span>
+                        </div>
+                        <span className="shrink-0 text-[11px] tabular-nums text-slate-400">
+                          {r.transactionCount}{" "}
+                          {r.transactionCount === 1 ? "txn" : "txns"}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {data.positiveInflowCategories.length > 0 && (
-            <div className="mt-5 border-t border-slate-200 pt-4">
+            <div className="border-t border-slate-100 px-4 py-3">
               <button
                 type="button"
                 onClick={() => setShowPositive((v) => !v)}
@@ -344,7 +518,7 @@ export function SpendingBreakdownView({
                 {data.positiveInflowCategories.length})
               </button>
               {showPositive && (
-                <div className="mt-2 space-y-1 text-xs">
+                <div className="mt-2 max-h-32 space-y-1 overflow-y-auto text-xs">
                   {data.positiveInflowCategories.map((c) => (
                     <button
                       type="button"
@@ -360,16 +534,79 @@ export function SpendingBreakdownView({
                       }
                       className="flex w-full justify-between rounded-lg bg-emerald-50/70 px-3 py-1.5 text-left transition hover:bg-emerald-100/70"
                     >
-                      <span className="font-medium text-emerald-900">
+                      <span className="truncate font-medium text-emerald-900">
                         {c.name}
                       </span>
-                      <span className="font-semibold tabular-nums text-emerald-700">
+                      <span
+                        data-money="true"
+                        className="shrink-0 font-semibold tabular-nums text-emerald-700"
+                      >
                         +{formatMoney(BigInt(c.totalMilliunits), plan)}
                       </span>
                     </button>
                   ))}
                 </div>
               )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Compact Secondary Insights Strip */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Avg Monthly Spending
+          </div>
+          <div
+            data-money="true"
+            className="mt-1 text-lg font-bold tabular-nums text-slate-900"
+          >
+            {formatMoney(BigInt(data.averageMonthlySpending), plan)}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Avg Daily Spending
+          </div>
+          <div
+            data-money="true"
+            className="mt-1 text-lg font-bold tabular-nums text-slate-900"
+          >
+            {formatMoney(BigInt(data.averageDailySpending), plan)}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Most Frequent
+          </div>
+          <div className="mt-1 truncate text-base font-bold text-slate-900">
+            {data.mostFrequentCategory
+              ? data.mostFrequentCategory.name
+              : "—"}
+          </div>
+          {data.mostFrequentCategory && (
+            <div className="text-xs text-slate-500">
+              {data.mostFrequentCategory.count} transactions
+            </div>
+          )}
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Largest Outflow
+          </div>
+          <div
+            data-money="true"
+            className="mt-1 text-base font-bold tabular-nums text-slate-900"
+          >
+            {data.largestOutflow
+              ? formatMoney(BigInt(data.largestOutflow.amount), plan)
+              : "—"}
+          </div>
+          {data.largestOutflow && (
+            <div className="truncate text-xs text-slate-500">
+              {largestOutflowLabel} •{" "}
+              {formatDate(data.largestOutflow.date, plan.dateFormat)}
             </div>
           )}
         </div>
