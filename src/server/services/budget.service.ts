@@ -633,6 +633,15 @@ export async function getBudgetMonthView(
         spentMilliunits: targetEval.spentMilliunits.toString(),
         isEventually: targetEval.isEventually,
         occurrencesInMonth: targetEval.occurrencesInMonth,
+        ...(targetEval.cycleTarget !== undefined
+          ? {
+              cycleTarget: targetEval.cycleTarget.toString(),
+              cycleFunded: (targetEval.cycleFunded ?? 0n).toString(),
+              cycleToGo: (targetEval.cycleToGo ?? 0n).toString(),
+              cycleProgressPct: targetEval.cycleProgressPct ?? 0,
+              cycleDueDate: targetEval.cycleDueDate ?? null,
+            }
+          : {}),
       },
       autoAssign,
     };

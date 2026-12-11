@@ -561,6 +561,26 @@ function SortableCategoryRow({
       } else {
         statusSubtitle = "Funded";
       }
+    } else if (tEval.status === "on_track" && !tEval.isEventually) {
+      progressBarColor = "bg-emerald-500";
+      if (spent > 0n && available <= 0n) {
+        statusSubtitle = "On Track · Fully Spent";
+      } else if (spent > 0n && available > 0n) {
+        statusSubtitle = (
+          <>
+            On Track · Spent{" "}
+            <span data-money="true" className="tabular-nums">
+              {formatMoney(spent, plan)}
+            </span>{" "}
+            of{" "}
+            <span data-money="true" className="tabular-nums">
+              {formatMoney(spent + available, plan)}
+            </span>
+          </>
+        );
+      } else {
+        statusSubtitle = "On Track";
+      }
     } else if (tEval.isEventually) {
       progressBarColor = "bg-teal-400";
       const hasProgress = available > 0n || spent > 0n || assigned > 0n;
@@ -739,6 +759,9 @@ function SortableCategoryRow({
               spent > 0n) &&
             (() => {
               // FR-094 / FR-136: YNAB-style dual-segment bar (hatched spent + solid remaining)
+              const cycleTargetAmt = tEval.cycleTarget
+                ? BigInt(tEval.cycleTarget)
+                : 0n;
               const totalGoal = maxBigInt(
                 BigInt(tEval.totalToAssign),
                 BigInt(cat.scheduledOutflows),
@@ -751,6 +774,20 @@ function SortableCategoryRow({
               if (cashOver < 0n || creditOver < 0n) {
                 spentPct = 100;
                 remainingPct = 0;
+              } else if (
+                cycleTargetAmt > 0n &&
+                tEval.cycleProgressPct !== undefined &&
+                !cat.targetSnoozed
+              ) {
+                // Multi-month (Yearly / Custom with due date) bar tracks full cycle progress (YNAB parity)
+                const cycleFundedAmt = BigInt(tEval.cycleFunded ?? "0");
+                const effDenom = maxBigInt(cycleTargetAmt, cycleFundedAmt);
+                spentPct =
+                  effDenom > 0n
+                    ? Math.min(100, Number((spent * 100n) / effDenom))
+                    : 0;
+                const totalFundedPct = Math.min(100, tEval.cycleProgressPct);
+                remainingPct = Math.max(0, totalFundedPct - spentPct);
               } else if (
                 tEval.status === "underfunded" &&
                 (isFutureRefill || !tEval.hasTarget)

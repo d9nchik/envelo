@@ -156,7 +156,22 @@ describe("target engine (FR-042, FR-045)", () => {
     );
     expect(evSetAside.totalToAssign).toBe(M(100));
     expect(evSetAside.underfunded).toBe(0n);
-    expect(evSetAside.status).toBe("funded");
+    expect(evSetAside.status).toBe("on_track");
+    expect(evSetAside.cycleTarget).toBe(M(1200));
+    expect(evSetAside.cycleFunded).toBe(M(700));
+    expect(evSetAside.cycleToGo).toBe(M(500));
+    expect(evSetAside.cycleProgressPct).toBe(58);
+    expect(evSetAside.cycleDueDate).toBe("2026-12-31");
+
+    // Full cycle target funded -> status transitions from "on_track" to "funded"
+    const evSetAsideFull = evaluateCategoryTarget(
+      makeCat({ monthKey: "2026-12", assigned: M(100), available: M(1200) }),
+      yearlyTarget,
+      { assignedPriorInCycleMilliunits: M(1100) },
+    );
+    expect(evSetAsideFull.status).toBe("funded");
+    expect(evSetAsideFull.cycleToGo).toBe(0n);
+    expect(evSetAsideFull.cycleProgressPct).toBe(100);
 
     // Custom repeating every 3 months (Q4: Oct..Dec), refill $300 with $120 cycle start carryover & $60 prior assigned
     const quarterlyRefill: EngineTarget = {

@@ -200,6 +200,11 @@ export interface CategoryBudgetRowDTO {
     spentMilliunits: string;
     isEventually?: boolean;
     occurrencesInMonth?: number;
+    cycleTarget?: string;
+    cycleFunded?: string;
+    cycleToGo?: string;
+    cycleProgressPct?: number;
+    cycleDueDate?: string | null;
   };
   autoAssign: CategoryAutoAssignMetricsDTO;
 }

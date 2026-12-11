@@ -52,8 +52,32 @@ const WEEKDAYS = [
   "Saturday",
 ] as const;
 
-function ProgressRing({ pct, status }: { pct: number; status: string }) {
-  const radius = 26;
+function formatReadableDueDate(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!m) return isoDate;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function ProgressRing({
+  pct,
+  status,
+  size = "md",
+}: {
+  pct: number;
+  status: string;
+  size?: "md" | "lg";
+}) {
+  const isLg = size === "lg";
+  const radius = isLg ? 38 : 26;
+  const viewBox = isLg ? "0 0 96 96" : "0 0 64 64";
+  const center = isLg ? 48 : 32;
+  const strokeWidth = isLg ? 8 : 6;
   const circumference = 2 * Math.PI * radius;
   const clamped = Math.max(0, Math.min(100, pct));
   const offset = circumference - (clamped / 100) * circumference;
@@ -65,32 +89,43 @@ function ProgressRing({ pct, status }: { pct: number; status: string }) {
         ? "#d97706"
         : status === "snoozed"
           ? "#94a3b8"
-          : "#0d9488";
+          : "#10b981";
 
   return (
-    <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
-      <svg className="h-16 w-16 -rotate-90" viewBox="0 0 64 64">
+    <div
+      className={`relative flex shrink-0 items-center justify-center ${
+        isLg ? "h-24 w-24" : "h-16 w-16"
+      }`}
+    >
+      <svg
+        className={`-rotate-90 ${isLg ? "h-24 w-24" : "h-16 w-16"}`}
+        viewBox={viewBox}
+      >
         <circle
-          cx="32"
-          cy="32"
+          cx={center}
+          cy={center}
           r={radius}
           fill="none"
           stroke="#e2e8f0"
-          strokeWidth="6"
+          strokeWidth={strokeWidth}
         />
         <circle
-          cx="32"
-          cy="32"
+          cx={center}
+          cy={center}
           r={radius}
           fill="none"
           stroke={strokeColor}
-          strokeWidth="6"
+          strokeWidth={strokeWidth}
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={offset}
         />
       </svg>
-      <span className="absolute text-xs font-bold tabular-nums text-slate-800">
+      <span
+        className={`absolute font-bold tabular-nums text-slate-900 ${
+          isLg ? "text-base" : "text-xs"
+        }`}
+      >
         {clamped}%
       </span>
     </div>
@@ -960,19 +995,24 @@ export function BudgetInspector({
       return `${t.behavior === "refill" ? "Refill up to" : "Set aside another"} ${amtStr}`;
     }
     if (t.cadence === "yearly") {
-      return `${t.behavior === "refill" ? "Refill up to" : "Set aside"} ${amtStr}/yr`;
+      return `${t.behavior === "refill" ? "Refill Up to" : "Set Aside"} ${amtStr} Each Year`;
     }
     if (t.behavior === "balance") {
-      return `Have a balance of ${amtStr}`;
+      return `Have a Balance of ${amtStr}`;
     }
-    return `${t.behavior === "refill" ? "Refill up to" : "Set aside"} ${amtStr}`;
+    return `${t.behavior === "refill" ? "Refill Up to" : "Set Aside"} ${amtStr}`;
   })();
+
+  const activeDueDateStr = tEval.cycleDueDate ?? singleCategory.target?.dueDate ?? null;
+  const formattedDueDate = activeDueDateStr
+    ? formatReadableDueDate(activeDueDateStr)
+    : null;
 
   const targetCadenceSubtitle = (() => {
     const t = singleCategory.target;
     if (!t) return "";
     if (t.behavior === "debt_payoff_by_date") {
-      return `Debt Paydown • Target Date ${t.dueDate ?? "—"}`;
+      return formattedDueDate ? `By ${formattedDueDate}` : "Debt Paydown";
     }
     if (t.behavior === "debt_pay_monthly") {
       return "Debt Paydown • Monthly Payment";
@@ -984,11 +1024,11 @@ export function BudgetInspector({
       return `Monthly • ${t.isLastDayOfMonth ? "Last day of month" : `By day ${t.dayOfMonth ?? 1}`}`;
     }
     if (t.cadence === "yearly") {
-      return `Yearly • Due ${t.dueDate ?? "annually"}`;
+      return formattedDueDate ? `By ${formattedDueDate}` : "Yearly";
     }
-    return t.dueDate
-      ? `Custom • Due ${t.dueDate}${t.repeatEveryN ? ` (every ${t.repeatEveryN} ${t.repeatUnit}s)` : ""}`
-      : "Custom • Eventually";
+    return formattedDueDate
+      ? `By ${formattedDueDate}${t.repeatEveryN ? ` • Every ${t.repeatEveryN} ${t.repeatUnit}${t.repeatEveryN === 1 ? "" : "s"}` : ""}`
+      : "Eventually";
   })();
 
   return wrapShell(
@@ -1756,65 +1796,196 @@ export function BudgetInspector({
             </div>
           </form>
         ) : (
-          <div>
-            <div className="mb-3 flex items-center gap-3">
-              <ProgressRing pct={tEval.progressPct} status={tEval.status} />
-              <div className="min-w-0 flex-1 text-xs">
-                <div className="font-semibold text-slate-900">
-                  {targetSummaryText}
-                </div>
-                <div className="mt-0.5 text-slate-500">
-                  {targetCadenceSubtitle}
-                </div>
-                {tEval.status === "funded" && (
-                  <div className="mt-1 inline-flex items-center gap-1 font-semibold text-emerald-700">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Target Met
-                  </div>
-                )}
-                {singleCategory.targetSnoozed && (
-                  <div className="mt-1 inline-flex items-center gap-1 font-semibold text-slate-500">
-                    <BellOff className="h-3.5 w-3.5" />
-                    Snoozed for {formatMonthShort(budget.monthKey)}
-                  </div>
-                )}
-              </div>
-            </div>
+          (() => {
+            const isCycleTarget = tEval.cycleTarget !== undefined;
+            const ringPct = isCycleTarget
+              ? (tEval.cycleProgressPct ?? 0)
+              : tEval.progressPct;
+            const underfundedAmt = BigInt(tEval.underfunded);
 
-            <dl className="space-y-1.5 border-t border-slate-100 pt-2.5 text-xs">
-              <div className="flex justify-between">
-                <dt className="text-slate-600">Total to Assign</dt>
-                <dd data-money="true" className="font-medium tabular-nums">
-                  {formatMoney(BigInt(tEval.totalToAssign), plan)}
-                </dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-600">Assigned So Far</dt>
-                <dd data-money="true" className="font-medium tabular-nums">
-                  {formatMoney(BigInt(tEval.assignedSoFar), plan)}
-                </dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="font-semibold text-slate-800">To Go</dt>
-                <dd data-money="true" className="font-bold tabular-nums">
-                  {formatMoney(BigInt(tEval.toGo), plan)}
-                </dd>
-              </div>
-            </dl>
+            let bannerClass =
+              "bg-emerald-50 text-emerald-900 border border-emerald-200/70";
+            let bannerText: React.ReactNode = "You've met your target!";
+            if (singleCategory.targetSnoozed) {
+              bannerClass =
+                "bg-slate-100 text-slate-700 border border-slate-200";
+              bannerText = `Snoozed for ${formatMonthShort(budget.monthKey)}`;
+            } else if (tEval.status === "overspent_cash") {
+              bannerClass =
+                "bg-rose-50 text-rose-900 border border-rose-200";
+              bannerText = (
+                <>
+                  Overspent by{" "}
+                  <strong data-money="true" className="tabular-nums">
+                    {formatMoney(absBigInt(BigInt(singleCategory.cashOverspent)), plan)}
+                  </strong>
+                </>
+              );
+            } else if (tEval.status === "overspent_credit") {
+              bannerClass =
+                "bg-amber-50 text-amber-900 border border-amber-200";
+              bannerText = (
+                <>
+                  Credit overspent by{" "}
+                  <strong data-money="true" className="tabular-nums">
+                    {formatMoney(absBigInt(BigInt(singleCategory.creditOverspent)), plan)}
+                  </strong>
+                </>
+              );
+            } else if (tEval.status === "underfunded") {
+              bannerClass =
+                "bg-amber-50 text-amber-900 border border-amber-200";
+              bannerText = (
+                <>
+                  Assign{" "}
+                  <strong data-money="true" className="tabular-nums">
+                    {formatMoney(underfundedAmt, plan)}
+                  </strong>{" "}
+                  more{isCycleTarget ? " this month to stay on track" : " to meet your target"}
+                </>
+              );
+            } else if (tEval.status === "on_track" && !tEval.isEventually) {
+              bannerClass =
+                "bg-emerald-50 text-emerald-900 border border-emerald-200/70";
+              bannerText = "You're on track to meet your target!";
+            } else if (tEval.status === "on_track" && tEval.isEventually) {
+              bannerClass =
+                "bg-teal-50 text-teal-900 border border-teal-200/70";
+              bannerText = (
+                <>
+                  <strong data-money="true" className="tabular-nums">
+                    {formatMoney(underfundedAmt, plan)}
+                  </strong>{" "}
+                  more to reach your goal
+                </>
+              );
+            }
 
-            <button
-              type="button"
-              onClick={() =>
-                onToggleSnooze(singleCategory.id, !singleCategory.targetSnoozed)
-              }
-              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <BellOff className="h-3.5 w-3.5" />
-              {singleCategory.targetSnoozed
-                ? "Unsnooze target"
-                : "Snooze target for this month (⇧Z)"}
-            </button>
-          </div>
+            return (
+              <div>
+                <div className="text-xs">
+                  <div className="font-semibold text-slate-900">
+                    {targetSummaryText}
+                  </div>
+                  <div className="mt-0.5 text-slate-500">
+                    {targetCadenceSubtitle}
+                  </div>
+                </div>
+
+                <div className="my-4 flex justify-center">
+                  <ProgressRing
+                    pct={ringPct}
+                    status={tEval.status}
+                    size="lg"
+                  />
+                </div>
+
+                <div
+                  className={`mb-4 rounded-xl px-3 py-2 text-center text-xs font-medium ${bannerClass}`}
+                >
+                  {bannerText}
+                </div>
+
+                {isCycleTarget ? (
+                  <dl className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <dt className="text-slate-600">
+                        {formattedDueDate
+                          ? `Needed by ${formattedDueDate}`
+                          : "Target Total"}
+                      </dt>
+                      <dd
+                        data-money="true"
+                        className="font-medium tabular-nums text-slate-900"
+                      >
+                        {formatMoney(BigInt(tEval.cycleTarget!), plan)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-slate-600">Funded</dt>
+                      <dd
+                        data-money="true"
+                        className="font-medium tabular-nums text-slate-900"
+                      >
+                        {formatMoney(BigInt(tEval.cycleFunded ?? "0"), plan)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between border-t border-slate-100 pt-2">
+                      <dt className="font-semibold text-slate-800">To Go</dt>
+                      <dd
+                        data-money="true"
+                        className="font-bold tabular-nums text-slate-900"
+                      >
+                        {formatMoney(BigInt(tEval.cycleToGo ?? "0"), plan)}
+                      </dd>
+                    </div>
+                    {underfundedAmt > 0n && !singleCategory.targetSnoozed && (
+                      <div className="flex justify-between pt-1 text-[11px] text-amber-700">
+                        <dt>Needed This Month</dt>
+                        <dd data-money="true" className="font-semibold tabular-nums">
+                          {formatMoney(underfundedAmt, plan)}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                ) : (
+                  <dl className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <dt className="text-slate-600">Total to Assign</dt>
+                      <dd
+                        data-money="true"
+                        className="font-medium tabular-nums text-slate-900"
+                      >
+                        {formatMoney(BigInt(tEval.totalToAssign), plan)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-slate-600">Assigned So Far</dt>
+                      <dd
+                        data-money="true"
+                        className="font-medium tabular-nums text-slate-900"
+                      >
+                        {formatMoney(BigInt(tEval.assignedSoFar), plan)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between border-t border-slate-100 pt-2">
+                      <dt className="font-semibold text-slate-800">To Go</dt>
+                      <dd
+                        data-money="true"
+                        className="font-bold tabular-nums text-slate-900"
+                      >
+                        {formatMoney(BigInt(tEval.toGo), plan)}
+                      </dd>
+                    </div>
+                  </dl>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setEditingTarget(true)}
+                  className="mt-3 flex w-full items-center justify-center rounded-lg bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-700 transition hover:bg-teal-100"
+                >
+                  Edit Target
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onToggleSnooze(
+                      singleCategory.id,
+                      !singleCategory.targetSnoozed,
+                    )
+                  }
+                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <BellOff className="h-3.5 w-3.5" />
+                  {singleCategory.targetSnoozed
+                    ? "Unsnooze target"
+                    : "Snooze target for this month (⇧Z)"}
+                </button>
+              </div>
+            );
+          })()
         )}
       </div>
 

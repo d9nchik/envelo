@@ -64,6 +64,24 @@ export interface TargetEvaluation {
   spentMilliunits: bigint; // >= 0n
   isEventually?: boolean;
   occurrencesInMonth?: number;
+  /** Full-cycle metrics for Yearly and multi-month Custom targets */
+  cycleTarget?: bigint;
+  cycleFunded?: bigint;
+  cycleToGo?: bigint;
+  cycleProgressPct?: number; // 0..100
+  cycleDueDate?: string | null;
+}
+
+function resolveActiveDueDate(
+  target: EngineTarget,
+  activeDueMonth: string,
+): string | null {
+  if (!target.dueDate) return null;
+  const m = /^\d{4}-\d{2}-(\d{2})$/.exec(target.dueDate);
+  const { year, month } = parseMonthKey(activeDueMonth);
+  const daysInActiveMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const day = m ? Math.min(Number(m[1]), daysInActiveMonth) : daysInActiveMonth;
+  return `${activeDueMonth}-${day.toString().padStart(2, "0")}`;
 }
 
 function ceilDivMilliunits(numerator: bigint, denominator: bigint): bigint {
@@ -173,6 +191,11 @@ export function evaluateCategoryTarget(
   let targetUnderfunded = 0n;
   let isEventually = false;
   let occurrencesInMonth: number | undefined;
+  let cycleTarget: bigint | undefined;
+  let cycleFunded: bigint | undefined;
+  let cycleToGo: bigint | undefined;
+  let cycleProgressPct: number | undefined;
+  let cycleDueDate: string | null | undefined;
 
   if (target) {
     const T = maxBigInt(0n, target.targetAmountMilliunits);
@@ -266,6 +289,9 @@ export function evaluateCategoryTarget(
           const priorAssigned = maxBigInt(0n, ctx?.assignedPriorInCycleMilliunits ?? 0n);
           const cycleCarry = maxBigInt(0n, ctx?.cycleStartCarryoverMilliunits ?? 0n);
 
+          cycleTarget = T;
+          cycleDueDate = resolveActiveDueDate(target, activeDueMonth);
+
           if (target.behavior === "balance") {
             const remaining = maxBigInt(
               0n,
@@ -273,21 +299,41 @@ export function evaluateCategoryTarget(
             );
             totalToAssign = ceilDivMilliunits(remaining, nMonths);
             targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+            cycleFunded = maxBigInt(0n, category.available);
           } else if (target.behavior === "refill") {
             const fundedPrior = priorAssigned + cycleCarry;
             const remaining = maxBigInt(0n, T - fundedPrior);
             totalToAssign = ceilDivMilliunits(remaining, nMonths);
             targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+            cycleFunded = maxBigInt(0n, fundedPrior + category.assigned);
           } else {
             const remaining = maxBigInt(0n, T - priorAssigned);
             totalToAssign = ceilDivMilliunits(remaining, nMonths);
             targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
+            cycleFunded = maxBigInt(0n, priorAssigned + category.assigned);
           }
+
+          cycleToGo = maxBigInt(0n, cycleTarget - cycleFunded);
+          cycleProgressPct =
+            cycleTarget === 0n
+              ? 100
+              : Number(minBigInt(100n, (cycleFunded * 100n) / cycleTarget));
           break;
         }
       }
     }
   }
+
+  const cycleFields =
+    cycleTarget !== undefined
+      ? {
+          cycleTarget,
+          cycleFunded: cycleFunded ?? 0n,
+          cycleToGo: cycleToGo ?? 0n,
+          cycleProgressPct: cycleProgressPct ?? 0,
+          cycleDueDate: cycleDueDate ?? null,
+        }
+      : {};
 
   if (category.cashOverspent < 0n) {
     const deficit = absBigInt(category.cashOverspent);
@@ -304,6 +350,7 @@ export function evaluateCategoryTarget(
       spentMilliunits,
       isEventually,
       occurrencesInMonth,
+      ...cycleFields,
     };
   }
 
@@ -322,6 +369,7 @@ export function evaluateCategoryTarget(
       spentMilliunits,
       isEventually,
       occurrencesInMonth,
+      ...cycleFields,
     };
   }
 
@@ -338,6 +386,7 @@ export function evaluateCategoryTarget(
       spentMilliunits,
       isEventually,
       occurrencesInMonth,
+      ...cycleFields,
     };
   }
 
@@ -391,7 +440,9 @@ export function evaluateCategoryTarget(
       ? isEventually && scheduledNeed === 0n
         ? "on_track"
         : "underfunded"
-      : "funded";
+      : cycleTarget !== undefined && cycleToGo !== undefined && cycleToGo > 0n
+        ? "on_track"
+        : "funded";
 
   return {
     hasTarget: true,
@@ -405,5 +456,6 @@ export function evaluateCategoryTarget(
     spentMilliunits,
     isEventually,
     occurrencesInMonth,
+    ...cycleFields,
   };
 }
