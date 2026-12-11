@@ -568,6 +568,52 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     return transactions.filter((t) => set.has(t.id));
   }, [transactions, selectedIds]);
 
+  // Apply the exact same column sort (`sortBy` + `sortDir`) to Scheduled Transactions as regular rows
+  const sortedScheduled = useMemo(() => {
+    const dir = sortDir === "asc" ? 1 : -1;
+    return [...scheduled].sort((a, b) => {
+      let cmp = 0;
+      switch (sortBy) {
+        case "account":
+          cmp = a.accountName.localeCompare(b.accountName);
+          break;
+        case "date":
+        case "cleared":
+          cmp = a.nextOccurrenceDate.localeCompare(b.nextOccurrenceDate);
+          break;
+        case "payee":
+          cmp = (a.payeeName ?? "").localeCompare(b.payeeName ?? "");
+          break;
+        case "category":
+          cmp = (a.categoryName ?? "").localeCompare(b.categoryName ?? "");
+          break;
+        case "memo":
+          cmp = a.memo.localeCompare(b.memo);
+          break;
+        case "outflow": {
+          const ao =
+            BigInt(a.amountMilliunits) < 0n ? -BigInt(a.amountMilliunits) : 0n;
+          const bo =
+            BigInt(b.amountMilliunits) < 0n ? -BigInt(b.amountMilliunits) : 0n;
+          cmp = ao < bo ? -1 : ao > bo ? 1 : 0;
+          break;
+        }
+        case "inflow": {
+          const ai =
+            BigInt(a.amountMilliunits) > 0n ? BigInt(a.amountMilliunits) : 0n;
+          const bi =
+            BigInt(b.amountMilliunits) > 0n ? BigInt(b.amountMilliunits) : 0n;
+          cmp = ai < bi ? -1 : ai > bi ? 1 : 0;
+          break;
+        }
+      }
+      if (cmp !== 0) return cmp * dir;
+      const dateTie = a.nextOccurrenceDate.localeCompare(b.nextOccurrenceDate);
+      if (dateTie !== 0) return dateTie * dir;
+      return a.id.localeCompare(b.id);
+    });
+  }, [scheduled, sortBy, sortDir]);
+
   const selectedTotalMilli = useMemo(
     () =>
       selectedRows.reduce((sum, t) => sum + BigInt(t.amountMilliunits), 0n),
@@ -3248,7 +3294,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
 
               {scheduledOpen && (
                 <div className="divide-y divide-blue-100 border-t border-blue-100">
-                  {scheduled.map((s) => {
+                  {sortedScheduled.map((s) => {
                     if (editingScheduledId === s.id) {
                       return (
                         <TransactionFormRow
