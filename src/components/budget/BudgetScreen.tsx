@@ -372,6 +372,42 @@ function CategoryEditPopover({
   );
 }
 
+function formatOrdinalDay(day: number): string {
+  const mod100 = day % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
+  switch (day % 10) {
+    case 1:
+      return `${day}st`;
+    case 2:
+      return `${day}nd`;
+    case 3:
+      return `${day}rd`;
+    default:
+      return `${day}th`;
+  }
+}
+
+function formatTargetDueSuffix(target: CategoryBudgetRowDTO["target"]): string {
+  if (!target) return "";
+  if (target.cadence === "monthly") {
+    if (target.isLastDayOfMonth) return "";
+    if (target.dayOfMonth && target.dayOfMonth >= 1 && target.dayOfMonth <= 31) {
+      return ` by the ${formatOrdinalDay(target.dayOfMonth)}`;
+    }
+    return "";
+  }
+  if (
+    (target.cadence === "yearly" ||
+      target.cadence === "custom" ||
+      target.behavior === "debt_payoff_by_date") &&
+    target.dueDate &&
+    /^\d{4}-\d{2}/.test(target.dueDate)
+  ) {
+    return ` by ${formatMonthShort(target.dueDate.slice(0, 7))}`;
+  }
+  return "";
+}
+
 function SortableCategoryRow({
   cat,
   plan,
@@ -473,38 +509,132 @@ function SortableCategoryRow({
     a11yIcon = <Check className="h-3 w-3 shrink-0" />;
   }
 
+  const spent = BigInt(tEval.spentMilliunits);
+  const underfundedAmt = BigInt(tEval.underfunded);
+  const isFutureRefill =
+    cat.target?.behavior === "refill" && budget.monthKey > currentMonthKey();
+  const dueSuffix = formatTargetDueSuffix(cat.target);
+
   let progressBarColor = "bg-emerald-400/75";
-  let statusSubtitle = "";
+  let statusSubtitle: React.ReactNode = null;
   if (cashOver < 0n) {
     progressBarColor = "bg-red-500";
-    statusSubtitle = `Overspent (${formatMoney(cashOver, plan)})`;
+    statusSubtitle = (
+      <>
+        Overspent{" "}
+        <span data-money="true" className="tabular-nums">
+          {formatMoney(absBigInt(cashOver), plan)}
+        </span>
+      </>
+    );
   } else if (creditOver < 0n) {
     progressBarColor = "bg-amber-500";
-    statusSubtitle = `Credit overspent (${formatMoney(creditOver, plan)})`;
+    statusSubtitle = (
+      <>
+        Credit overspent{" "}
+        <span data-money="true" className="tabular-nums">
+          {formatMoney(absBigInt(creditOver), plan)}
+        </span>
+      </>
+    );
   } else if (cat.targetSnoozed) {
     progressBarColor = "bg-slate-300";
     statusSubtitle = "Snoozed";
   } else if (tEval.hasTarget) {
     if (tEval.status === "funded") {
       progressBarColor = "bg-emerald-500";
-      statusSubtitle =
-        BigInt(tEval.spentMilliunits) > 0n
-          ? `Spent ${formatMoney(BigInt(tEval.spentMilliunits), plan)} of ${formatMoney(BigInt(tEval.totalToAssign), plan)}`
-          : "Funded";
+      if (spent > 0n && available <= 0n) {
+        statusSubtitle = "Fully Spent";
+      } else if (spent > 0n && available > 0n) {
+        statusSubtitle = (
+          <>
+            Spent{" "}
+            <span data-money="true" className="tabular-nums">
+              {formatMoney(spent, plan)}
+            </span>{" "}
+            of{" "}
+            <span data-money="true" className="tabular-nums">
+              {formatMoney(spent + available, plan)}
+            </span>
+          </>
+        );
+      } else {
+        statusSubtitle = "Funded";
+      }
     } else if (tEval.isEventually) {
       progressBarColor = "bg-teal-400";
-      statusSubtitle = `${formatMoney(BigInt(tEval.underfunded), plan)} more needed eventually`;
+      const hasProgress = available > 0n || spent > 0n || assigned > 0n;
+      statusSubtitle = (
+        <>
+          <span data-money="true" className="tabular-nums">
+            {formatMoney(underfundedAmt, plan)}
+          </span>{" "}
+          {hasProgress ? "more needed eventually" : "needed eventually"}
+        </>
+      );
     } else {
       progressBarColor = "bg-amber-400";
-      statusSubtitle = `${formatMoney(BigInt(tEval.underfunded), plan)} more needed`;
+      const hasProgress = isFutureRefill
+        ? assigned > 0n
+        : available > 0n || spent > 0n || assigned > 0n;
+      statusSubtitle = (
+        <>
+          <span data-money="true" className="tabular-nums">
+            {formatMoney(underfundedAmt, plan)}
+          </span>{" "}
+          {hasProgress ? "more needed" : "needed"}
+          {dueSuffix}
+        </>
+      );
     }
   } else if (BigInt(cat.scheduledOutflows) > 0n) {
-    progressBarColor =
-      BigInt(tEval.scheduledNeed) > 0n ? "bg-amber-400" : "bg-emerald-500";
-    statusSubtitle =
-      BigInt(tEval.scheduledNeed) > 0n
-        ? `${formatMoney(BigInt(tEval.scheduledNeed), plan)} needed for upcoming scheduled`
-        : "Upcoming scheduled funded";
+    const schedNeed = BigInt(tEval.scheduledNeed);
+    progressBarColor = schedNeed > 0n ? "bg-amber-400" : "bg-emerald-500";
+    if (schedNeed > 0n) {
+      const hasProgress = BigInt(tEval.assignedSoFar) > 0n;
+      statusSubtitle = (
+        <>
+          <span data-money="true" className="tabular-nums">
+            {formatMoney(schedNeed, plan)}
+          </span>{" "}
+          {hasProgress ? "more needed" : "needed"} for scheduled
+        </>
+      );
+    } else if (spent > 0n && available <= 0n) {
+      statusSubtitle = "Fully Spent";
+    } else if (spent > 0n && available > 0n) {
+      statusSubtitle = (
+        <>
+          Spent{" "}
+          <span data-money="true" className="tabular-nums">
+            {formatMoney(spent, plan)}
+          </span>{" "}
+          of{" "}
+          <span data-money="true" className="tabular-nums">
+            {formatMoney(spent + available, plan)}
+          </span>
+        </>
+      );
+    } else {
+      statusSubtitle = "Funded";
+    }
+  } else if (spent > 0n) {
+    if (available <= 0n) {
+      statusSubtitle = "Fully Spent";
+    } else {
+      statusSubtitle = (
+        <>
+          Spent{" "}
+          <span data-money="true" className="tabular-nums">
+            {formatMoney(spent, plan)}
+          </span>{" "}
+          of{" "}
+          <span data-money="true" className="tabular-nums">
+            {formatMoney(spent + available, plan)}
+          </span>
+        </>
+      );
+    }
   }
 
   return (
@@ -546,49 +676,56 @@ function SortableCategoryRow({
         )}
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            {!cat.isCreditCardPayment ? (
-              <CategoryEditPopover
-                cat={cat}
-                userGroups={userGroups}
-                onRename={onRenameDirect}
-                onMoveToGroup={onMoveToGroup}
-                onHide={onHide}
-                onDelete={onDelete}
-              >
-                <button
-                  type="button"
-                  onClick={(e) => e.stopPropagation()}
-                  title="Edit category"
-                  className="truncate text-left font-medium text-slate-900 underline-offset-2 hover:text-teal-700 hover:underline"
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {!cat.isCreditCardPayment ? (
+                <CategoryEditPopover
+                  cat={cat}
+                  userGroups={userGroups}
+                  onRename={onRenameDirect}
+                  onMoveToGroup={onMoveToGroup}
+                  onHide={onHide}
+                  onDelete={onDelete}
                 >
+                  <button
+                    type="button"
+                    onClick={(e) => e.stopPropagation()}
+                    title="Edit category"
+                    className="truncate text-left font-medium text-slate-900 underline-offset-2 hover:text-teal-700 hover:underline"
+                  >
+                    {cat.name}
+                  </button>
+                </CategoryEditPopover>
+              ) : (
+                <span className="truncate font-medium text-slate-900">
                   {cat.name}
-                </button>
-              </CategoryEditPopover>
-            ) : (
-              <span className="truncate font-medium text-slate-900">
-                {cat.name}
-              </span>
-            )}
-            {cat.note && (
-              <span title={cat.note} className="text-slate-400">
-                <StickyNote className="h-3.5 w-3.5" />
-              </span>
-            )}
-            {(cat.scheduledCount ?? 0) > 0 && (
-              <span
-                title={
-                  cat.scheduledItems
-                    ?.map(
-                      (si) =>
-                        `${si.date}: ${si.payeeName ?? "Scheduled"} (${formatMoney(BigInt(si.amountMilliunits), plan)})`,
-                    )
-                    .join("\n") ?? `${cat.scheduledCount} upcoming scheduled`
-                }
-                className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700"
-              >
-                <CalendarClock className="h-2.5 w-2.5" />
-                {cat.scheduledCount} upcoming
+                </span>
+              )}
+              {cat.note && (
+                <span title={cat.note} className="shrink-0 text-slate-400">
+                  <StickyNote className="h-3.5 w-3.5" />
+                </span>
+              )}
+              {(cat.scheduledCount ?? 0) > 0 && (
+                <span
+                  title={
+                    cat.scheduledItems
+                      ?.map(
+                        (si) =>
+                          `${si.date}: ${si.payeeName ?? "Scheduled"} (${formatMoney(BigInt(si.amountMilliunits), plan)})`,
+                      )
+                      .join("\n") ?? `${cat.scheduledCount} upcoming scheduled`
+                  }
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700"
+                >
+                  <CalendarClock className="h-2.5 w-2.5" />
+                  {cat.scheduledCount} upcoming
+                </span>
+              )}
+            </div>
+            {progressBarsOn && statusSubtitle && (
+              <span className="shrink-0 text-xs text-slate-500">
+                {statusSubtitle}
               </span>
             )}
           </div>
@@ -599,19 +736,14 @@ function SortableCategoryRow({
               cashOver < 0n ||
               creditOver < 0n ||
               available > 0n ||
-              BigInt(tEval.spentMilliunits) > 0n) &&
+              spent > 0n) &&
             (() => {
               // FR-094 / FR-136: YNAB-style dual-segment bar (hatched spent + solid remaining)
-              const spent = BigInt(tEval.spentMilliunits);
               const totalGoal = maxBigInt(
                 BigInt(tEval.totalToAssign),
                 BigInt(cat.scheduledOutflows),
               );
               const fundedAvail = maxBigInt(0n, available);
-              const underfundedAmt = BigInt(tEval.underfunded);
-              const isFutureRefill =
-                cat.target?.behavior === "refill" &&
-                budget.monthKey > currentMonthKey();
               const denom = maxBigInt(totalGoal, fundedAvail + spent);
 
               let spentPct = 0;
@@ -665,7 +797,7 @@ function SortableCategoryRow({
                       : "progress-striped-emerald";
 
               return (
-                <div className="mt-1">
+                <div className="mt-1.5">
                   <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
                     {spentPct > 0 && (
                       <div
@@ -680,11 +812,6 @@ function SortableCategoryRow({
                       />
                     )}
                   </div>
-                  {statusSubtitle && (
-                    <div className="mt-0.5 text-[11px] text-slate-500">
-                      {statusSubtitle}
-                    </div>
-                  )}
                 </div>
               );
             })()}
