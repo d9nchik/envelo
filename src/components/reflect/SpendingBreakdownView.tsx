@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 import type { PlanDTO } from "@/lib/types";
 import { formatDate, formatMoney } from "@/domain/formatting";
 import type { ReportDrilldownRequest } from "./ReportDrilldownModal";
@@ -23,6 +23,7 @@ export interface SpendingBreakdownDTO {
   byCategory: Array<{
     id: string;
     name: string;
+    groupId?: string;
     groupName?: string;
     totalMilliunits: string;
     percentage: number;
@@ -106,11 +107,50 @@ export function SpendingBreakdownView({
   onDrilldown?: DrilldownTrigger;
 }) {
   const [mode, setMode] = useState<"categories" | "groups">("categories");
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [showPositive, setShowPositive] = useState(true);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  const rows = mode === "categories" ? data.byCategory : data.byGroup;
-  const totalSpendingBigInt = BigInt(data.totalSpending);
+  const selectedGroup = useMemo(() => {
+    if (mode !== "groups" || !selectedGroupId) return null;
+    return data.byGroup.find((g) => g.id === selectedGroupId) ?? null;
+  }, [mode, selectedGroupId, data.byGroup]);
+
+  const isGroupDrillIn = selectedGroup !== null;
+  const isTopLevelGroups = mode === "groups" && !isGroupDrillIn;
+
+  const { rows, activeTotalSpending } = useMemo(() => {
+    if (selectedGroup) {
+      const groupCats = data.byCategory.filter(
+        (c) =>
+          (c.groupId && c.groupId === selectedGroup.id) ||
+          (!c.groupId && c.groupName === selectedGroup.name),
+      );
+      let groupTotal = 0n;
+      for (const c of groupCats) {
+        groupTotal += BigInt(c.totalMilliunits);
+      }
+      const normalized = groupCats.map((c) => {
+        const milli = BigInt(c.totalMilliunits);
+        return {
+          ...c,
+          percentage:
+            groupTotal > 0n
+              ? Number((milli * 10000n) / groupTotal) / 100
+              : 0,
+        };
+      });
+      return {
+        rows: normalized,
+        activeTotalSpending: groupTotal,
+      };
+    }
+
+    return {
+      rows: mode === "categories" ? data.byCategory : data.byGroup,
+      activeTotalSpending: BigInt(data.totalSpending),
+    };
+  }, [mode, selectedGroup, data.byCategory, data.byGroup, data.totalSpending]);
 
   const { slices, rowColorById, otherMemberIds } = useMemo(() => {
     const colorMap = new Map<string, string>();
@@ -143,12 +183,12 @@ export function SpendingBreakdownView({
         otherIds.add(r.id);
       }
       const otherPct =
-        totalSpendingBigInt > 0n
-          ? Number((otherTotal * 10000n) / totalSpendingBigInt) / 100
+        activeTotalSpending > 0n
+          ? Number((otherTotal * 10000n) / activeTotalSpending) / 100
           : 0;
       donutSlices.push({
         id: OTHER_SLICE_ID,
-        name: `All Other ${mode === "categories" ? "Categories" : "Groups"}`,
+        name: `All Other ${isTopLevelGroups ? "Groups" : "Categories"}`,
         value: Number(otherTotal) / 1000,
         milliunits: otherTotal,
         percentage: otherPct,
@@ -164,7 +204,7 @@ export function SpendingBreakdownView({
       rowColorById: colorMap,
       otherMemberIds: otherIds,
     };
-  }, [rows, totalSpendingBigInt, mode]);
+  }, [rows, activeTotalSpending, isTopLevelGroups]);
 
   // Resolve which donut slice should remain full-opacity when hovering either a slice or a list row
   const activeSliceId = useMemo(() => {
@@ -176,13 +216,16 @@ export function SpendingBreakdownView({
 
   // Resolve what to display inside the center of the donut
   const centerDisplay = useMemo(() => {
+    const unitSingular = isTopLevelGroups ? "group" : "category";
+    const unitPlural = isTopLevelGroups ? "groups" : "categories";
+
     if (!hoveredId) {
       return {
-        title: "Total Spending",
-        amount: totalSpendingBigInt,
+        title: selectedGroup ? selectedGroup.name : "Total Spending",
+        amount: activeTotalSpending,
         subtitle:
           rows.length > 0
-            ? `${rows.length} ${mode === "categories" ? (rows.length === 1 ? "category" : "categories") : rows.length === 1 ? "group" : "groups"}`
+            ? `${rows.length} ${rows.length === 1 ? unitSingular : unitPlural}`
             : null,
         isHovered: false,
       };
@@ -194,7 +237,7 @@ export function SpendingBreakdownView({
         return {
           title: otherSlice.name,
           amount: otherSlice.milliunits,
-          subtitle: `${formatDetailedPct(otherSlice.percentage)} · ${otherSlice.otherCount ?? 0} ${mode === "categories" ? "categories" : "groups"}`,
+          subtitle: `${formatDetailedPct(otherSlice.percentage)} · ${otherSlice.otherCount ?? 0} ${unitPlural}`,
           isHovered: true,
         };
       }
@@ -211,33 +254,31 @@ export function SpendingBreakdownView({
     }
 
     return {
-      title: "Total Spending",
-      amount: totalSpendingBigInt,
+      title: selectedGroup ? selectedGroup.name : "Total Spending",
+      amount: activeTotalSpending,
       subtitle: null,
       isHovered: false,
     };
-  }, [hoveredId, rows, slices, totalSpendingBigInt, mode]);
+  }, [hoveredId, rows, slices, activeTotalSpending, isTopLevelGroups, selectedGroup]);
 
   const topRow = rows[0] ?? null;
 
-  const triggerRowDrilldown = (row: { id: string; name: string }) => {
-    if (!onDrilldown) return;
-    if (mode === "categories") {
-      onDrilldown({
-        title: row.name,
-        subtitle: "Spending Breakdown — Category",
-        filterCategoryId: row.id,
-        kind: "expense",
-        registerSearchTerm: `category:"${row.name}"`,
-      });
-    } else {
-      onDrilldown({
-        title: row.name,
-        subtitle: "Spending Breakdown — Category Group",
-        filterGroupId: row.id,
-        kind: "expense",
-      });
+  const handleRowOrSliceClick = (row: { id: string; name: string }) => {
+    if (isTopLevelGroups) {
+      setHoveredId(null);
+      setSelectedGroupId(row.id);
+      return;
     }
+    if (!onDrilldown) return;
+    onDrilldown({
+      title: row.name,
+      subtitle: selectedGroup
+        ? `Spending Breakdown — ${selectedGroup.name}`
+        : "Spending Breakdown — Category",
+      filterCategoryId: row.id,
+      kind: "expense",
+      registerSearchTerm: `category:"${row.name}"`,
+    });
   };
 
   const largestOutflowLabel = data.largestOutflow
@@ -255,14 +296,38 @@ export function SpendingBreakdownView({
         <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <div className="text-xs font-medium text-slate-500">
-                Total Spending
-              </div>
+              {selectedGroup ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHoveredId(null);
+                      setSelectedGroupId(null);
+                    }}
+                    className="mb-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 -ml-1.5 text-xs font-semibold text-teal-700 transition hover:bg-teal-50"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    All Groups
+                  </button>
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="text-sm font-semibold text-slate-700">
+                      {selectedGroup.name}
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      ({formatDetailedPct(selectedGroup.percentage)} of total)
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <div className="text-xs font-medium text-slate-500">
+                  Total Spending
+                </div>
+              )}
               <div
                 data-money="true"
                 className="mt-0.5 text-2xl font-bold tracking-tight tabular-nums text-slate-900 sm:text-3xl"
               >
-                {formatMoney(totalSpendingBigInt, plan)}
+                {formatMoney(activeTotalSpending, plan)}
               </div>
             </div>
 
@@ -271,6 +336,7 @@ export function SpendingBreakdownView({
                 type="button"
                 onClick={() => {
                   setHoveredId(null);
+                  setSelectedGroupId(null);
                   setMode("categories");
                 }}
                 className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
@@ -285,6 +351,7 @@ export function SpendingBreakdownView({
                 type="button"
                 onClick={() => {
                   setHoveredId(null);
+                  setSelectedGroupId(null);
                   setMode("groups");
                 }}
                 className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
@@ -337,7 +404,7 @@ export function SpendingBreakdownView({
                         payload.id !== OTHER_SLICE_ID &&
                         payload.name
                       ) {
-                        triggerRowDrilldown({
+                        handleRowOrSliceClick({
                           id: payload.id,
                           name: payload.name,
                         });
@@ -406,7 +473,9 @@ export function SpendingBreakdownView({
                 </span>
               </div>
               <span className="text-[11px] text-slate-400">
-                Click any slice or item to inspect transactions
+                {isTopLevelGroups
+                  ? "Click any group to drill into its categories"
+                  : "Click any slice or item to inspect transactions"}
               </span>
             </div>
           )}
@@ -414,9 +483,33 @@ export function SpendingBreakdownView({
 
         {/* Right: Proportional Bar Breakdown Card */}
         <div className="flex max-h-[540px] flex-col rounded-2xl border border-slate-200 bg-white lg:col-span-5">
-          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 text-xs font-semibold text-slate-500">
-            <span>{mode === "categories" ? "Categories" : "Groups"}</span>
-            <span>Total Spending</span>
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5 text-xs font-semibold text-slate-500">
+            <span className="truncate">
+              {selectedGroup
+                ? selectedGroup.name
+                : isTopLevelGroups
+                  ? "Groups"
+                  : "Categories"}
+            </span>
+            <div className="flex shrink-0 items-center gap-3">
+              {selectedGroup && onDrilldown && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onDrilldown({
+                      title: selectedGroup.name,
+                      subtitle: "Spending Breakdown — Category Group",
+                      filterGroupId: selectedGroup.id,
+                      kind: "expense",
+                    })
+                  }
+                  className="font-semibold text-teal-700 hover:underline"
+                >
+                  View txns
+                </button>
+              )}
+              <span>Total Spending</span>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto px-2.5 py-2">
@@ -439,7 +532,7 @@ export function SpendingBreakdownView({
                       type="button"
                       onMouseEnter={() => setHoveredId(r.id)}
                       onMouseLeave={() => setHoveredId(null)}
-                      onClick={() => triggerRowDrilldown(r)}
+                      onClick={() => handleRowOrSliceClick(r)}
                       className={`group flex w-full flex-col gap-1.5 rounded-xl px-3 py-2.5 text-left transition ${
                         isRowHighlighted
                           ? "bg-teal-50/90"
@@ -448,13 +541,16 @@ export function SpendingBreakdownView({
                     >
                       <div className="flex items-baseline justify-between gap-3">
                         <span
-                          className={`truncate text-sm font-medium transition ${
+                          className={`flex min-w-0 items-center gap-1 truncate text-sm font-medium transition ${
                             isRowHighlighted
                               ? "text-teal-700"
                               : "text-slate-900 group-hover:text-teal-700"
                           }`}
                         >
-                          {r.name}
+                          <span className="truncate">{r.name}</span>
+                          {isTopLevelGroups && (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-teal-600" />
+                          )}
                         </span>
                         <span
                           data-money="true"
