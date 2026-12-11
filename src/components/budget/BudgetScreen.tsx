@@ -751,12 +751,6 @@ function SortableCategoryRow({
           </div>
 
           {progressBarsOn &&
-            (tEval.hasTarget ||
-              BigInt(cat.scheduledOutflows) > 0n ||
-              cashOver < 0n ||
-              creditOver < 0n ||
-              available > 0n ||
-              spent > 0n) &&
             (() => {
               // FR-094 / FR-136: YNAB-style dual-segment bar (hatched spent + solid remaining)
               const cycleTargetAmt = tEval.cycleTarget
