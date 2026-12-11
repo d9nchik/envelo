@@ -3,8 +3,10 @@ import { z } from "zod";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { hashPassword } from "@/lib/auth/password";
+import { assertRateLimit, getClientIp } from "@/lib/auth/rate-limit";
 import { getRegistrationStatus } from "@/lib/auth/registration";
 import { createSession } from "@/lib/auth/session";
+import { verifyTurnstileToken } from "@/lib/auth/turnstile";
 import { assertSameOrigin, handleRouteError, HttpError, jsonOk } from "@/lib/http";
 import { createPlan } from "@/server/services/plan.service";
 import { createSampleTestPlan } from "@/server/services/sample-plan.service";
@@ -14,11 +16,16 @@ const signupSchema = z.object({
   email: z.string().email("Please enter a valid email address"),
   password: z.string().min(8, "Password must be at least 8 characters"),
   displayName: z.string().min(1, "Name is required").max(80),
+  turnstileToken: z.string().max(4096).optional(),
 });
 
 export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
+    assertRateLimit(`signup:ip:${getClientIp(request)}`, {
+      maxRequests: 5,
+      windowMs: 15 * 60 * 1000,
+    });
     const status = await getRegistrationStatus();
     if (!status.allowed) {
       throw new HttpError(
@@ -31,6 +38,7 @@ export async function POST(request: Request) {
     }
 
     const body = signupSchema.parse(await request.json());
+    await verifyTurnstileToken(request, body.turnstileToken);
     const email = body.email.trim().toLowerCase();
     const passwordHash = await hashPassword(body.password);
 

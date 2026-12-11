@@ -1,10 +1,11 @@
 "use client";
 
-import React, { Suspense, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Wallet } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 
 function ResetPasswordInner() {
   const searchParams = useSearchParams();
@@ -12,9 +13,20 @@ function ResetPasswordInner() {
   const [token, setToken] = useState(initialToken);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    apiFetch<{ turnstileSiteKey?: string | null }>(
+      "/api/auth/registration-status",
+    )
+      .then((res) => setTurnstileSiteKey(res.turnstileSiteKey ?? null))
+      .catch(() => {});
+  }, []);
 
   const handleRequest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,15 +38,20 @@ function ResetPasswordInner() {
         "/api/auth/reset-password",
         {
           method: "POST",
-          body: JSON.stringify({ email }),
+          body: JSON.stringify({
+            email,
+            ...(turnstileToken ? { turnstileToken } : {}),
+          }),
         },
       );
       setMessage(res.message);
       if (res.devToken) {
         setToken(res.devToken);
       }
+      setTurnstileReset((v) => v + 1);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Request failed");
+      setTurnstileReset((v) => v + 1);
     } finally {
       setSubmitting(false);
     }
@@ -101,9 +118,14 @@ function ResetPasswordInner() {
                 placeholder="you@example.com"
               />
             </div>
+            <TurnstileWidget
+              siteKey={turnstileSiteKey}
+              resetSignal={turnstileReset}
+              onToken={setTurnstileToken}
+            />
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || Boolean(turnstileSiteKey && !turnstileToken)}
               className="w-full rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-60"
             >
               {submitting ? "Sending..." : "Request Reset Token"}

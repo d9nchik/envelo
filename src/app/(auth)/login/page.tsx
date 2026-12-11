@@ -11,6 +11,7 @@ import {
 import { Fingerprint, ShieldCheck, Wallet } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
 import { currentMonthKey } from "@/domain/formatting";
+import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -18,6 +19,8 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [totpStep, setTotpStep] = useState(false);
   const [totpCode, setTotpCode] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
@@ -25,13 +28,16 @@ export default function LoginPage() {
   const [regStatus, setRegStatus] = useState<{
     allowed: boolean;
     mode: "initial_setup" | "open" | "closed";
+    turnstileSiteKey?: string | null;
   } | null>(null);
 
   useEffect(() => {
     setSupportsPasskey(browserSupportsWebAuthn());
-    apiFetch<{ allowed: boolean; mode: "initial_setup" | "open" | "closed" }>(
-      "/api/auth/registration-status",
-    )
+    apiFetch<{
+      allowed: boolean;
+      mode: "initial_setup" | "open" | "closed";
+      turnstileSiteKey?: string | null;
+    }>("/api/auth/registration-status")
       .then(setRegStatus)
       .catch(() => {});
   }, []);
@@ -59,18 +65,21 @@ export default function LoginPage() {
           email,
           password,
           ...(totpStep ? { totpCode } : {}),
+          ...(turnstileToken ? { turnstileToken } : {}),
         }),
       });
 
       if (res.requiresTotp) {
         setTotpStep(true);
         setTotpCode("");
+        setTurnstileReset((v) => v + 1);
         return;
       }
 
       redirectAfterLogin(res.defaultPlanId);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Unable to sign in");
+      setTurnstileReset((v) => v + 1);
     } finally {
       setSubmitting(false);
     }
@@ -217,9 +226,19 @@ export default function LoginPage() {
             </div>
           )}
 
+          <TurnstileWidget
+            siteKey={regStatus?.turnstileSiteKey}
+            resetSignal={turnstileReset}
+            onToken={setTurnstileToken}
+          />
+
           <button
             type="submit"
-            disabled={submitting || passkeyBusy}
+            disabled={
+              submitting ||
+              passkeyBusy ||
+              Boolean(regStatus?.turnstileSiteKey && !turnstileToken)
+            }
             className="w-full rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-700 disabled:opacity-60"
           >
             {submitting

@@ -21,3 +21,21 @@ export async function verifyPassword(
     return false;
   }
 }
+
+let dummyHashPromise: Promise<string> | null = null;
+
+/**
+ * Performs a real Argon2id verification against a cached dummy hash so
+ * unknown-email logins have the same latency as wrong-password logins.
+ */
+export async function verifyDummyPassword(plainPassword: string): Promise<void> {
+  if (!dummyHashPromise) {
+    dummyHashPromise = hash("envelo-dummy-timing-shield-v1", ARGON2_OPTIONS);
+  }
+  try {
+    const dummyHash = await dummyHashPromise;
+    await verify(dummyHash, plainPassword, ARGON2_OPTIONS);
+  } catch {
+    // Ignore
+  }
+}

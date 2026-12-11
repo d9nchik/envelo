@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 import { db } from "@/db";
 import { userPasskeys, users } from "@/db/schema";
+import { assertRateLimit, getClientIp } from "@/lib/auth/rate-limit";
 import {
   resolveWebAuthnConfig,
   storeWebAuthnChallenge,
@@ -21,6 +22,10 @@ const loginOptsSchema = z
 export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
+    assertRateLimit(`passkey-opts:ip:${getClientIp(request)}`, {
+      maxRequests: 20,
+      windowMs: 15 * 60 * 1000,
+    });
     const raw = await request.json().catch(() => ({}));
     const body = loginOptsSchema.parse(raw);
     const { rpID } = resolveWebAuthnConfig(request);

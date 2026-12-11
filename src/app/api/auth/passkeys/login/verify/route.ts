@@ -7,6 +7,7 @@ import {
 } from "@simplewebauthn/server";
 import { db } from "@/db";
 import { userPasskeys, users } from "@/db/schema";
+import { assertRateLimit, getClientIp } from "@/lib/auth/rate-limit";
 import { createSession } from "@/lib/auth/session";
 import {
   consumeWebAuthnChallenge,
@@ -34,6 +35,10 @@ function extractChallengeFromClientData(clientDataJSON: string): string {
 export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
+    assertRateLimit(`passkey-verify:ip:${getClientIp(request)}`, {
+      maxRequests: 20,
+      windowMs: 15 * 60 * 1000,
+    });
     const body = (await request.json()) as {
       response?: AuthenticationResponseJSON;
     };

@@ -10,6 +10,16 @@ export const metadata: Metadata = {
   title: "Envelo — Zero-Based Envelope Budgeting",
   description:
     "Give every unit of money a job with deterministic zero-based envelope budgeting.",
+  robots: {
+    index: false,
+    follow: false,
+    nocache: true,
+    googleBot: {
+      index: false,
+      follow: false,
+      noimageindex: true,
+    },
+  },
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,

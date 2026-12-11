@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertRateLimit, getClientIp } from "@/lib/auth/rate-limit";
 import { createSession } from "@/lib/auth/session";
 import { assertSameOrigin, handleRouteError, HttpError, jsonOk } from "@/lib/http";
 import {
@@ -12,10 +13,14 @@ const redeemSchema = z.object({
 });
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ token: string }> },
 ) {
   try {
+    assertRateLimit(`invite-get:ip:${getClientIp(request)}`, {
+      maxRequests: 15,
+      windowMs: 15 * 60 * 1000,
+    });
     const { token } = await context.params;
     const invite = await validateUserInviteToken(token);
     if (!invite) {
@@ -33,6 +38,10 @@ export async function POST(
 ) {
   try {
     assertSameOrigin(request);
+    assertRateLimit(`invite-redeem:ip:${getClientIp(request)}`, {
+      maxRequests: 10,
+      windowMs: 15 * 60 * 1000,
+    });
     const { token } = await context.params;
     const body = redeemSchema.parse(await request.json());
     const result = await redeemUserInviteToken(token, body);

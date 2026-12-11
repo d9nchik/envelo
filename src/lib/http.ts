@@ -6,6 +6,7 @@ export class HttpError extends Error {
     public readonly status: number,
     message: string,
     public readonly code?: string,
+    public readonly headers?: Record<string, string>,
   ) {
     super(message);
     this.name = "HttpError";
@@ -26,7 +27,7 @@ export function handleRouteError(err: unknown) {
   if (err instanceof HttpError) {
     return NextResponse.json(
       { error: err.message, code: err.code },
-      { status: err.status },
+      { status: err.status, headers: err.headers },
     );
   }
   if (err instanceof ZodError) {

@@ -6,12 +6,15 @@ import { useRouter } from "next/navigation";
 import { Lock, Shield, Wallet } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
 import { currentMonthKey } from "@/domain/formatting";
+import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 
 export default function SignupPage() {
   const router = useRouter();
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [statusLoading, setStatusLoading] = useState(true);
@@ -20,6 +23,7 @@ export default function SignupPage() {
     mode: "initial_setup" | "open" | "closed";
     reason?: string;
     setupWindowSecondsRemaining?: number | null;
+    turnstileSiteKey?: string | null;
   } | null>(null);
 
   useEffect(() => {
@@ -28,6 +32,7 @@ export default function SignupPage() {
       mode: "initial_setup" | "open" | "closed";
       reason?: string;
       setupWindowSecondsRemaining?: number | null;
+      turnstileSiteKey?: string | null;
     }>("/api/auth/registration-status")
       .then(setRegStatus)
       .catch(() => setRegStatus({ allowed: false, mode: "closed" }))
@@ -41,12 +46,18 @@ export default function SignupPage() {
     try {
       const res = await apiFetch<{ defaultPlanId: string }>("/api/auth/signup", {
         method: "POST",
-        body: JSON.stringify({ displayName, email, password }),
+        body: JSON.stringify({
+          displayName,
+          email,
+          password,
+          ...(turnstileToken ? { turnstileToken } : {}),
+        }),
       });
       router.push(`/plans/${res.defaultPlanId}/budget/${currentMonthKey()}`);
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Unable to create account");
+      setTurnstileReset((v) => v + 1);
     } finally {
       setSubmitting(false);
     }
@@ -184,9 +195,18 @@ export default function SignupPage() {
                 />
               </div>
 
+              <TurnstileWidget
+                siteKey={regStatus?.turnstileSiteKey}
+                resetSignal={turnstileReset}
+                onToken={setTurnstileToken}
+              />
+
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={
+                  submitting ||
+                  Boolean(regStatus?.turnstileSiteKey && !turnstileToken)
+                }
                 className="w-full rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-700 disabled:opacity-60"
               >
                 {submitting
