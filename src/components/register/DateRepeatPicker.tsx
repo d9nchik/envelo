@@ -235,7 +235,9 @@ export function DateRepeatPicker({
                   type="button"
                   onClick={() => {
                     onDateChange(cell.iso);
-                    setOpen(false);
+                    const picked = parseIsoUtc(cell.iso);
+                    setViewYear(picked.getUTCFullYear());
+                    setViewMonth(picked.getUTCMonth());
                   }}
                   className={`rounded-md py-1.5 text-xs tabular-nums transition ${
                     isSelected
@@ -259,7 +261,9 @@ export function DateRepeatPicker({
               type="button"
               onClick={() => {
                 onDateChange(today);
-                setOpen(false);
+                const t = parseIsoUtc(today);
+                setViewYear(t.getUTCFullYear());
+                setViewMonth(t.getUTCMonth());
               }}
               className="font-semibold text-teal-700 hover:underline"
             >
