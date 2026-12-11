@@ -15,7 +15,7 @@ import type {
   PayeeOptionDTO,
   PlanDTO,
 } from "@/lib/types";
-import { formatMoney } from "@/domain/formatting";
+import { formatCategoryLabel, formatMoney } from "@/domain/formatting";
 import { apiFetch, ApiError } from "@/lib/client-api";
 
 type FlatOption =
@@ -170,7 +170,9 @@ export function CategoryCombobox({
       return transferPayees?.find((p) => p.id === pid)?.name ?? "Transfer";
     }
     const found = categories.find((c) => c.id === value);
-    return found ? found.name : "";
+    return found
+      ? formatCategoryLabel(found.groupName, found.name, found.isRta)
+      : "";
   }, [value, categories, transferPayees, rtaOption]);
 
   const selectedCat = useMemo(
@@ -565,7 +567,14 @@ export function CategoryCombobox({
                                 : "text-slate-700 hover:bg-slate-50"
                           }`}
                         >
-                          <span className="truncate">{c.name}</span>
+                          <span className="truncate">
+                            {c.name}
+                            {c.groupName ? (
+                              <span className="ml-1 font-normal text-slate-400">
+                                ({c.groupName})
+                              </span>
+                            ) : null}
+                          </span>
                           {renderBalancePill(c)}
                         </button>
                       );

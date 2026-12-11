@@ -1661,13 +1661,49 @@ export async function updateCategory(
     .limit(1);
   if (!cat) throw new HttpError(404, "Category not found");
 
+  let resolvedGroupId = input.groupId;
+  if (input.hidden === false && resolvedGroupId === undefined) {
+    const [curGroup] = await db
+      .select({ systemType: categoryGroups.systemType })
+      .from(categoryGroups)
+      .where(eq(categoryGroups.id, cat.groupId))
+      .limit(1);
+    if (curGroup?.systemType === "hidden") {
+      const [firstUserGroup] = await db
+        .select({ id: categoryGroups.id })
+        .from(categoryGroups)
+        .where(
+          and(
+            eq(categoryGroups.planId, planId),
+            eq(categoryGroups.isSystem, false),
+          ),
+        )
+        .orderBy(asc(categoryGroups.sortOrder), asc(categoryGroups.name))
+        .limit(1);
+      if (firstUserGroup) {
+        resolvedGroupId = firstUserGroup.id;
+      } else {
+        const [created] = await db
+          .insert(categoryGroups)
+          .values({
+            planId,
+            name: "Restored Categories",
+            isSystem: false,
+            sortOrder: 10,
+          })
+          .returning({ id: categoryGroups.id });
+        if (created) resolvedGroupId = created.id;
+      }
+    }
+  }
+
   const [updated] = await db
     .update(categories)
     .set({
       ...(input.name !== undefined ? { name: input.name.trim() } : {}),
       ...(input.note !== undefined ? { note: input.note } : {}),
       ...(input.hidden !== undefined ? { hidden: input.hidden } : {}),
-      ...(input.groupId !== undefined ? { groupId: input.groupId } : {}),
+      ...(resolvedGroupId !== undefined ? { groupId: resolvedGroupId } : {}),
     })
     .where(eq(categories.id, categoryId))
     .returning();

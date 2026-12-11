@@ -19,7 +19,10 @@ import {
   type DateFormatId,
 } from "@/domain/formatting";
 import type { PlanBackupSummary } from "@/domain/plan-backup";
-import type { YnabImportPreviewDTO } from "@/domain/ynab-import";
+import type {
+  YnabFutureTransactionsMode,
+  YnabImportPreviewDTO,
+} from "@/domain/ynab-import";
 import type { AccountGroup, AccountType, PlanDTO } from "@/lib/types";
 
 export type ImportRestoreTab = "backup" | "ynab";
@@ -70,6 +73,8 @@ export function ImportRestoreModal({
   const [ynabCurrency, setYnabCurrency] = useState("USD");
   const [ynabDateFormat, setYnabDateFormat] =
     useState<DateFormatId>("MM/DD/YYYY");
+  const [ynabFutureMode, setYnabFutureMode] =
+    useState<YnabFutureTransactionsMode>("scheduled");
   const [accountOverrides, setAccountOverrides] = useState<
     Record<string, { accountGroup: AccountGroup; accountType: AccountType }>
   >({});
@@ -83,6 +88,7 @@ export function ImportRestoreModal({
       setRestorePlanName("");
       setYnabPreview(null);
       setYnabPlanName("");
+      setYnabFutureMode("scheduled");
       setAccountOverrides({});
     }
   }, [open, initialTab]);
@@ -93,13 +99,17 @@ export function ImportRestoreModal({
     setError(null);
     setBackupSummary(null);
     setYnabPreview(null);
+    setYnabFutureMode("scheduled");
     setAccountOverrides({});
   };
 
   const runPreview = async (
     pickedFile: File,
     activeTab: ImportRestoreTab,
-    overrideDateFormat?: DateFormatId,
+    ynabOverrides?: {
+      dateFormat?: DateFormatId;
+      futureTransactionsMode?: YnabFutureTransactionsMode;
+    },
   ) => {
     setLoadingPreview(true);
     setError(null);
@@ -107,11 +117,8 @@ export function ImportRestoreModal({
       const form = new FormData();
       form.append("file", pickedFile);
       form.append("dryRun", "true");
-      if (activeTab === "ynab" && overrideDateFormat) {
-        form.append(
-          "options",
-          JSON.stringify({ dateFormat: overrideDateFormat }),
-        );
+      if (activeTab === "ynab" && ynabOverrides) {
+        form.append("options", JSON.stringify(ynabOverrides));
       }
 
       const url =
@@ -141,6 +148,7 @@ export function ImportRestoreModal({
         setYnabPlanName(json.preview.planName);
         setYnabCurrency(json.preview.currencyCode);
         setYnabDateFormat(json.preview.dateFormat);
+        setYnabFutureMode(json.preview.futureTransactionsMode);
         const initOverrides: Record<
           string,
           { accountGroup: AccountGroup; accountType: AccountType }
@@ -193,6 +201,7 @@ export function ImportRestoreModal({
             planName: ynabPlanName.trim() || undefined,
             currencyCode: ynabCurrency,
             dateFormat: ynabDateFormat,
+            futureTransactionsMode: ynabFutureMode,
             accountOverrides,
           }),
         );
@@ -367,10 +376,13 @@ export function ImportRestoreModal({
               <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
                 <span>
-                  Ready to import {ynabPreview.transactionCount} transactions (
-                  {ynabPreview.splitCount} splits, {ynabPreview.transferPairCount}{" "}
-                  paired transfers) and {ynabPreview.assignmentCount} monthly
-                  assignments
+                  Ready to import {ynabPreview.transactionCount} posted
+                  transactions ({ynabPreview.splitCount} splits,{" "}
+                  {ynabPreview.transferPairCount} paired transfers)
+                  {ynabPreview.scheduledCount > 0
+                    ? `, ${ynabPreview.scheduledCount} scheduled (future)`
+                    : ""}
+                  , and {ynabPreview.assignmentCount} monthly assignments
                   {ynabPreview.dateRange.minDate
                     ? ` (${ynabPreview.dateRange.minDate} – ${ynabPreview.dateRange.maxDate})`
                     : ""}
@@ -378,7 +390,7 @@ export function ImportRestoreModal({
                 </span>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
                     New Plan Name
@@ -408,7 +420,7 @@ export function ImportRestoreModal({
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
-                    CSV Date Format
+                    CSV/TSV Date Format
                   </label>
                   <select
                     value={ynabDateFormat}
@@ -416,7 +428,10 @@ export function ImportRestoreModal({
                       const nextFmt = e.target.value as DateFormatId;
                       setYnabDateFormat(nextFmt);
                       if (file) {
-                        void runPreview(file, "ynab", nextFmt);
+                        void runPreview(file, "ynab", {
+                          dateFormat: nextFmt,
+                          futureTransactionsMode: ynabFutureMode,
+                        });
                       }
                     }}
                     className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
@@ -428,12 +443,41 @@ export function ImportRestoreModal({
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Future / Scheduled Rows (after {ynabPreview.exportAsOfDate})
+                  </label>
+                  <select
+                    value={ynabFutureMode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as YnabFutureTransactionsMode;
+                      setYnabFutureMode(nextMode);
+                      if (file) {
+                        void runPreview(file, "ynab", {
+                          dateFormat: ynabDateFormat,
+                          futureTransactionsMode: nextMode,
+                        });
+                      }
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+                  >
+                    <option value="scheduled">
+                      Import as Scheduled Transactions (Recommended)
+                    </option>
+                    <option value="skip">Skip future rows</option>
+                    <option value="regular">Import as Regular Transactions</option>
+                  </select>
+                </div>
               </div>
 
-              <div className="grid grid-cols-4 gap-2 text-xs">
+              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
                 {[
                   ["Accounts", ynabPreview.accounts.length],
-                  ["Groups / Cats", `${ynabPreview.categoryGroupCount} / ${ynabPreview.categoryCount}`],
+                  [
+                    "Categories",
+                    `${ynabPreview.categoryCount}${ynabPreview.hiddenCategoryCount > 0 ? ` (+${ynabPreview.hiddenCategoryCount} hidden)` : ""}`,
+                  ],
+                  ["Scheduled", ynabPreview.scheduledCount],
                   ["Assignments", ynabPreview.assignmentCount],
                   ["Payees", ynabPreview.payeeCount],
                 ].map(([label, val]) => (

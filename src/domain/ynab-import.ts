@@ -1,11 +1,14 @@
 import { extractZipArchive } from "./zip";
 import { parseCsvGrid } from "./import-parsers";
-import type {
-  CurrencyPlacement,
-  DateFormatId,
-  NumberFormatId,
+import {
+  todayIsoDate,
+  type CurrencyPlacement,
+  type DateFormatId,
+  type NumberFormatId,
 } from "./formatting";
 import type { AccountGroup, AccountType, FlagColor } from "@/lib/types";
+
+export type YnabFutureTransactionsMode = "scheduled" | "skip" | "regular";
 
 export interface YnabAccountPreview {
   name: string;
@@ -59,10 +62,14 @@ export interface YnabParsedPlan {
   currencyPlacement: CurrencyPlacement;
   numberFormat: NumberFormatId;
   dateFormat: DateFormatId;
+  exportAsOfDate: string;
+  futureTransactionsMode: YnabFutureTransactionsMode;
   accounts: YnabAccountPreview[];
   categoryGroups: YnabCategoryGroupSpec[];
+  hiddenCategories: string[];
   assignments: YnabMonthlyAssignmentSpec[];
   transactions: YnabTransactionSpec[];
+  scheduledTransactions: YnabTransactionSpec[];
   splitCount: number;
   transferPairCount: number;
   payeeCount: number;
@@ -76,11 +83,15 @@ export interface YnabImportPreviewDTO {
   currencyPlacement: CurrencyPlacement;
   numberFormat: NumberFormatId;
   dateFormat: DateFormatId;
+  exportAsOfDate: string;
+  futureTransactionsMode: YnabFutureTransactionsMode;
   accounts: YnabAccountPreview[];
   categoryGroupCount: number;
   categoryCount: number;
+  hiddenCategoryCount: number;
   assignmentCount: number;
   transactionCount: number;
+  scheduledCount: number;
   splitCount: number;
   transferPairCount: number;
   payeeCount: number;
@@ -404,8 +415,7 @@ function isSystemGroupName(groupName: string): boolean {
   return (
     g === "inflow" ||
     g === "internal master category" ||
-    g === "credit card payments" ||
-    g === "hidden categories"
+    g === "credit card payments"
   );
 }
 
@@ -431,6 +441,8 @@ export function parseYnabExportZip(
     dateFormat?: DateFormatId;
     currencyCode?: string;
     planName?: string;
+    futureTransactionsMode?: YnabFutureTransactionsMode;
+    asOfDate?: string;
   },
 ): YnabParsedPlan {
   const entries = extractZipArchive(zipBytes);
@@ -483,8 +495,13 @@ export function parseYnabExportZip(
     );
   }
 
-  // Derive default plan name from filename prefix (e.g., "My Budget as of 2026-12-10 - Register.tsv")
+  // Derive default plan name & export cutoff date from filename prefix
+  // (e.g., "My Budget as of 2026-12-10 - Register.tsv")
   const refName = (planEntry ?? registerEntry)!.name.split("/").pop() ?? "YNAB Plan";
+  const asOfMatch = /\bas of (\d{4}-\d{2}-\d{2})\b/i.exec(refName);
+  const exportAsOfDate = overrides?.asOfDate ?? asOfMatch?.[1] ?? todayIsoDate();
+  const futureTransactionsMode: YnabFutureTransactionsMode =
+    overrides?.futureTransactionsMode ?? "scheduled";
   const derivedName =
     refName
       .replace(/\s*-\s*(?:Plan|Budget|Register)\.(?:csv|tsv)$/i, "")
@@ -555,8 +572,9 @@ export function parseYnabExportZip(
   const currencyCode = overrides?.currencyCode?.toUpperCase() || detectedCurrency.currencyCode;
   const dateFormat = overrides?.dateFormat ?? detectDateFormat(rawDates);
 
-  // Track Category Groups, Categories, Credit Card names from Plan.csv
+  // Track Category Groups, Categories, Hidden Categories, Credit Card names from Plan.csv
   const groupCategoriesMap = new Map<string, Set<string>>();
+  const hiddenCategoriesSet = new Set<string>();
   const ccAccountNameHints = new Set<string>();
   const assignments: YnabMonthlyAssignmentSpec[] = [];
 
@@ -566,6 +584,10 @@ export function parseYnabExportZip(
     if (!g || !c) return;
     if (g.toLowerCase() === "credit card payments") {
       ccAccountNameHints.add(c.toLowerCase());
+      return;
+    }
+    if (g.toLowerCase() === "hidden categories") {
+      hiddenCategoriesSet.add(c);
       return;
     }
     if (isSystemGroupName(g) || isRtaCategoryName(g, c)) return;
@@ -722,7 +744,6 @@ export function parseYnabExportZip(
 
   // Reassemble Split (1/N) .. Split (N/N) consecutive rows
   const transactions: YnabTransactionSpec[] = [];
-  let splitCount = 0;
   let seq = 0;
   let idx = 0;
 
@@ -786,7 +807,6 @@ export function parseYnabExportZip(
           subTransactions: subs,
           pairedTransferTempId: null,
         });
-        splitCount++;
         idx = j;
         continue;
       }
@@ -820,7 +840,6 @@ export function parseYnabExportZip(
 
   // Key: `${date}|${srcLower}|${dstLower}|${amountMilliunits}`
   const unmatchedTransferIndex = new Map<string, YnabTransactionSpec[]>();
-  let transferPairCount = 0;
 
   for (const tx of transactions) {
     if (tx.isSplit || !tx.transferTargetAccountName) continue;
@@ -841,7 +860,6 @@ export function parseYnabExportZip(
       const peer = bucket.shift()!;
       tx.pairedTransferTempId = peer.tempId;
       peer.pairedTransferTempId = tx.tempId;
-      transferPairCount++;
     } else {
       const ownKey = `${tx.date}|${tx.accountName.toLowerCase()}|${targetCanonical.toLowerCase()}|${tx.amountMilliunits.toString()}`;
       const list = unmatchedTransferIndex.get(ownKey) ?? [];
@@ -864,9 +882,75 @@ export function parseYnabExportZip(
     );
   }
 
+  // Partition upcoming future-dated uncleared rows (YNAB scheduled transactions)
+  // vs posted historical transactions.
+  const isFutureScheduled = (tx: YnabTransactionSpec) =>
+    tx.date > exportAsOfDate && tx.cleared === "uncleared";
+
+  let postedTransactions: YnabTransactionSpec[];
+  const scheduledTransactions: YnabTransactionSpec[] = [];
+
+  if (futureTransactionsMode === "regular") {
+    postedTransactions = transactions;
+  } else {
+    postedTransactions = [];
+    const futureRaw: YnabTransactionSpec[] = [];
+    for (const tx of transactions) {
+      if (isFutureScheduled(tx)) {
+        futureRaw.push(tx);
+      } else {
+        postedTransactions.push(tx);
+      }
+    }
+
+    // Break transfer link if one side ended up in futureRaw and the other in posted (rare)
+    const futureTempIds = new Set(futureRaw.map((t) => t.tempId));
+    for (const tx of postedTransactions) {
+      if (tx.pairedTransferTempId && futureTempIds.has(tx.pairedTransferTempId)) {
+        tx.pairedTransferTempId = null;
+      }
+    }
+
+    if (futureTransactionsMode === "scheduled") {
+      // Deduplicate reciprocal paired future transfers so we create ONE scheduled
+      // transfer (preferring the outflow / source account side) instead of duplicates.
+      const consumedFutureTransferIds = new Set<string>();
+      const futureById = new Map(futureRaw.map((t) => [t.tempId, t]));
+      for (const tx of futureRaw) {
+        if (consumedFutureTransferIds.has(tx.tempId)) continue;
+        if (tx.pairedTransferTempId && futureById.has(tx.pairedTransferTempId)) {
+          const peer = futureById.get(tx.pairedTransferTempId)!;
+          consumedFutureTransferIds.add(tx.tempId);
+          consumedFutureTransferIds.add(peer.tempId);
+          // Pick the outflow side (negative amount) as the scheduled item
+          const chosen = tx.amountMilliunits <= 0n ? tx : peer;
+          scheduledTransactions.push(chosen);
+        } else {
+          scheduledTransactions.push(tx);
+        }
+      }
+    }
+  }
+
+  // Recompute per-account posted balances & counts so preview matches real working balances
+  const postedBalanceByAcc = new Map<string, bigint>();
+  const postedCountByAcc = new Map<string, number>();
+  for (const tx of postedTransactions) {
+    postedBalanceByAcc.set(
+      tx.accountName,
+      (postedBalanceByAcc.get(tx.accountName) ?? 0n) + tx.amountMilliunits,
+    );
+    postedCountByAcc.set(
+      tx.accountName,
+      (postedCountByAcc.get(tx.accountName) ?? 0) + 1,
+    );
+  }
+
   // Infer account groups & types
   const accounts: YnabAccountPreview[] = Array.from(accountStats.entries()).map(
     ([name, st]) => {
+      const postedBal = postedBalanceByAcc.get(name) ?? 0n;
+      const postedCount = postedCountByAcc.get(name) ?? 0;
       let inferredGroup: AccountGroup = "cash";
       let inferredType: AccountType = "checking";
 
@@ -878,7 +962,7 @@ export function parseYnabExportZip(
         inferredType = "credit_card";
       } else if (!st.hasCategoryOrRta && st.txCount > 0) {
         inferredGroup = "tracking";
-        inferredType = st.netBalance < 0n ? "liability" : "asset";
+        inferredType = postedBal < 0n ? "liability" : "asset";
       } else if (/\b(savings|jar|deposit|reserve)\b/i.test(name)) {
         inferredGroup = "cash";
         inferredType = "savings";
@@ -891,8 +975,8 @@ export function parseYnabExportZip(
         name,
         inferredGroup,
         inferredType,
-        transactionCount: st.txCount,
-        netBalanceMilliunits: st.netBalance.toString(),
+        transactionCount: postedCount,
+        netBalanceMilliunits: postedBal.toString(),
       };
     },
   );
@@ -903,11 +987,12 @@ export function parseYnabExportZip(
     name,
     categories: Array.from(catSet),
   }));
+  const hiddenCategories = Array.from(hiddenCategoriesSet);
 
   const payeeSet = new Set<string>();
   let minDate: string | null = null;
   let maxDate: string | null = null;
-  for (const tx of transactions) {
+  for (const tx of postedTransactions) {
     if (!minDate || tx.date < minDate) minDate = tx.date;
     if (!maxDate || tx.date > maxDate) maxDate = tx.date;
     if (tx.payeeName) payeeSet.add(tx.payeeName);
@@ -915,6 +1000,17 @@ export function parseYnabExportZip(
       if (s.payeeName) payeeSet.add(s.payeeName);
     }
   }
+  for (const sTx of scheduledTransactions) {
+    if (sTx.payeeName) payeeSet.add(sTx.payeeName);
+    for (const s of sTx.subTransactions) {
+      if (s.payeeName) payeeSet.add(s.payeeName);
+    }
+  }
+
+  const postedSplitCount = postedTransactions.filter((t) => t.isSplit).length;
+  const postedTransferPairCount = Math.floor(
+    postedTransactions.filter((t) => t.pairedTransferTempId !== null).length / 2,
+  );
 
   return {
     planName: overrides?.planName?.trim() || derivedName,
@@ -922,12 +1018,16 @@ export function parseYnabExportZip(
     currencyPlacement: detectedCurrency.currencyPlacement,
     numberFormat: detectedCurrency.numberFormat,
     dateFormat,
+    exportAsOfDate,
+    futureTransactionsMode,
     accounts,
     categoryGroups,
+    hiddenCategories,
     assignments,
-    transactions,
-    splitCount,
-    transferPairCount,
+    transactions: postedTransactions,
+    scheduledTransactions,
+    splitCount: postedSplitCount,
+    transferPairCount: postedTransferPairCount,
     payeeCount: payeeSet.size,
     dateRange: { minDate, maxDate },
     warnings,
@@ -947,11 +1047,15 @@ export function toYnabImportPreviewDTO(
     currencyPlacement: parsed.currencyPlacement,
     numberFormat: parsed.numberFormat,
     dateFormat: parsed.dateFormat,
+    exportAsOfDate: parsed.exportAsOfDate,
+    futureTransactionsMode: parsed.futureTransactionsMode,
     accounts: parsed.accounts,
     categoryGroupCount: parsed.categoryGroups.length,
     categoryCount,
+    hiddenCategoryCount: parsed.hiddenCategories.length,
     assignmentCount: parsed.assignments.length,
     transactionCount: parsed.transactions.length,
+    scheduledCount: parsed.scheduledTransactions.length,
     splitCount: parsed.splitCount,
     transferPairCount: parsed.transferPairCount,
     payeeCount: parsed.payeeCount,

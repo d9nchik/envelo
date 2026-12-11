@@ -256,3 +256,23 @@ export function formatRelativeDaysAgo(isoTimestamp: string | Date | null): strin
   if (days === 1) return "Reconciled 1 day ago";
   return `Reconciled ${days} days ago`;
 }
+
+/**
+ * Formats a category display label in YNAB style (`Group: Category`, e.g. `🌭 Eating: 🥛 Vasya milk`),
+ * keeping system `Inflow: Ready to Assign` and already-prefixed labels clean without double-prefixing.
+ */
+export function formatCategoryLabel(
+  groupName: string | null | undefined,
+  categoryName: string,
+  isRta = false,
+): string {
+  if (isRta) return categoryName;
+  const g = groupName?.trim();
+  if (!g || g.toLowerCase() === "internal master category") {
+    return categoryName;
+  }
+  if (categoryName.toLowerCase().startsWith(`${g.toLowerCase()}:`)) {
+    return categoryName;
+  }
+  return `${g}: ${categoryName}`;
+}

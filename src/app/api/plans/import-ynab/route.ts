@@ -35,6 +35,7 @@ const ynabOptionsSchema = z
         "YYYY.MM.DD",
       ])
       .optional(),
+    futureTransactionsMode: z.enum(["scheduled", "skip", "regular"]).optional(),
     accountOverrides: z
       .record(
         z.string(),
@@ -93,6 +94,7 @@ export async function POST(request: Request) {
         planName: options?.planName,
         currencyCode: options?.currencyCode,
         dateFormat: options?.dateFormat,
+        futureTransactionsMode: options?.futureTransactionsMode,
       });
       return jsonOk({ preview });
     }

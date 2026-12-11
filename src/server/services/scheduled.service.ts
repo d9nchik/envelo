@@ -3,6 +3,7 @@ import { db } from "@/db";
 import {
   accounts,
   categories,
+  categoryGroups,
   payees,
   scheduledSubTransactions,
   scheduledTransactions,
@@ -13,7 +14,7 @@ import {
   advanceScheduledDate,
   type ScheduledFrequency,
 } from "@/domain/scheduled-dates";
-import { todayIsoDate } from "@/domain/formatting";
+import { formatCategoryLabel, todayIsoDate } from "@/domain/formatting";
 import type {
   FlagColor,
   ScheduledTransactionDTO,
@@ -25,9 +26,10 @@ export async function listScheduledTransactions(
   planId: string,
   accountId?: string,
 ): Promise<ScheduledTransactionDTO[]> {
-  const [accRows, catRows, payeeRows, schedRows, schedSubRows] =
+  const [accRows, groupRows, catRows, payeeRows, schedRows, schedSubRows] =
     await Promise.all([
       db.select().from(accounts).where(eq(accounts.planId, planId)),
+      db.select().from(categoryGroups).where(eq(categoryGroups.planId, planId)),
       db.select().from(categories).where(eq(categories.planId, planId)),
       db.select().from(payees).where(eq(payees.planId, planId)),
       accountId
@@ -53,7 +55,18 @@ export async function listScheduledTransactions(
     ]);
 
   const accMap = new Map(accRows.map((a) => [a.id, a]));
+  const groupNameMap = new Map(groupRows.map((g) => [g.id, g.name]));
   const catMap = new Map(catRows.map((c) => [c.id, c]));
+  const getCatDisplayName = (catId: string | null): string | null => {
+    if (!catId) return null;
+    const c = catMap.get(catId);
+    if (!c) return null;
+    return formatCategoryLabel(
+      groupNameMap.get(c.groupId),
+      c.name,
+      c.systemType === "rta_inflow",
+    );
+  };
   const payeeMap = new Map(payeeRows.map((p) => [p.id, p]));
   const subsBySched = new Map<string, SubTransactionDTO[]>();
   for (const sub of schedSubRows) {
@@ -61,7 +74,7 @@ export async function listScheduledTransactions(
     arr.push({
       id: sub.id,
       categoryId: sub.categoryId,
-      categoryName: sub.categoryId ? (catMap.get(sub.categoryId)?.name ?? null) : null,
+      categoryName: getCatDisplayName(sub.categoryId),
       payeeId: sub.payeeId,
       payeeName: sub.payeeId ? (payeeMap.get(sub.payeeId)?.name ?? null) : null,
       memo: sub.memo,
@@ -84,9 +97,7 @@ export async function listScheduledTransactions(
       categoryId: s.categoryId,
       categoryName: s.isSplit
         ? "Split (Multiple Categories)"
-        : s.categoryId
-          ? (catMap.get(s.categoryId)?.name ?? null)
-          : null,
+        : getCatDisplayName(s.categoryId),
       memo: s.memo,
       amountMilliunits: s.amountMilliunits.toString(),
       flagColor: s.flagColor,

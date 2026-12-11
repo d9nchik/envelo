@@ -3,6 +3,7 @@ import { db } from "@/db";
 import {
   accounts,
   categories,
+  categoryGroups,
   flagLabels,
   payees,
   subTransactions,
@@ -10,6 +11,7 @@ import {
   transactions,
 } from "@/db/schema";
 import { isOnBudgetAccount } from "@/domain/budget-engine";
+import { formatCategoryLabel } from "@/domain/formatting";
 import {
   isTransactionTriage,
   matchesRegisterSearch,
@@ -89,39 +91,59 @@ export async function listTransactions(
   triageCount: number;
   totalCount: number;
 }> {
-  const [accRows, catRows, payeeRows, txRows, subRows, attachmentRows, flagRows] =
-    await Promise.all([
-      db.select().from(accounts).where(eq(accounts.planId, planId)),
-      db.select().from(categories).where(eq(categories.planId, planId)),
-      db.select().from(payees).where(eq(payees.planId, planId)),
-      filter.accountId
-        ? db
-            .select()
-            .from(transactions)
-            .where(
-              and(
-                eq(transactions.planId, planId),
-                eq(transactions.accountId, filter.accountId),
-              ),
-            )
-        : db.select().from(transactions).where(eq(transactions.planId, planId)),
-      db
-        .select()
-        .from(subTransactions)
-        .where(eq(subTransactions.planId, planId)),
-      db
-        .select()
-        .from(transactionAttachments)
-        .where(eq(transactionAttachments.planId, planId))
-        .orderBy(asc(transactionAttachments.createdAt)),
-      db.select().from(flagLabels).where(eq(flagLabels.planId, planId)),
-    ]);
+  const [
+    accRows,
+    groupRows,
+    catRows,
+    payeeRows,
+    txRows,
+    subRows,
+    attachmentRows,
+    flagRows,
+  ] = await Promise.all([
+    db.select().from(accounts).where(eq(accounts.planId, planId)),
+    db.select().from(categoryGroups).where(eq(categoryGroups.planId, planId)),
+    db.select().from(categories).where(eq(categories.planId, planId)),
+    db.select().from(payees).where(eq(payees.planId, planId)),
+    filter.accountId
+      ? db
+          .select()
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.planId, planId),
+              eq(transactions.accountId, filter.accountId),
+            ),
+          )
+      : db.select().from(transactions).where(eq(transactions.planId, planId)),
+    db
+      .select()
+      .from(subTransactions)
+      .where(eq(subTransactions.planId, planId)),
+    db
+      .select()
+      .from(transactionAttachments)
+      .where(eq(transactionAttachments.planId, planId))
+      .orderBy(asc(transactionAttachments.createdAt)),
+    db.select().from(flagLabels).where(eq(flagLabels.planId, planId)),
+  ]);
 
   const accById = new Map(accRows.map((a) => [a.id, a]));
   const accOnBudgetById = new Map(
     accRows.map((a) => [a.id, isOnBudgetAccount(a.accountGroup)]),
   );
+  const groupNameById = new Map(groupRows.map((g) => [g.id, g.name]));
   const catById = new Map(catRows.map((c) => [c.id, c]));
+  const getCatDisplayName = (catId: string | null): string | null => {
+    if (!catId) return null;
+    const c = catById.get(catId);
+    if (!c) return null;
+    return formatCategoryLabel(
+      groupNameById.get(c.groupId),
+      c.name,
+      c.systemType === "rta_inflow",
+    );
+  };
   const rtaCategoryId =
     catRows.find((c) => c.systemType === "rta_inflow")?.id ?? null;
   const payeeById = new Map(payeeRows.map((p) => [p.id, p]));
@@ -193,14 +215,12 @@ export async function listTransactions(
     totalCount++;
 
     const payee = t.payeeId ? payeeById.get(t.payeeId) : undefined;
-    const cat = t.categoryId ? catById.get(t.categoryId) : undefined;
     const subs = (subsByTx.get(t.id) ?? []).map((s) => {
-      const sCat = s.categoryId ? catById.get(s.categoryId) : undefined;
       const sPayee = s.payeeId ? payeeById.get(s.payeeId) : undefined;
       return {
         id: s.id,
         categoryId: s.categoryId,
-        categoryName: sCat?.name ?? null,
+        categoryName: getCatDisplayName(s.categoryId),
         payeeId: s.payeeId,
         payeeName: sPayee?.name ?? null,
         memo: s.memo,
@@ -223,7 +243,7 @@ export async function listTransactions(
       categoryId: t.categoryId,
       categoryName: t.isSplit
         ? "Split (Multiple Categories)"
-        : (cat?.name ?? null),
+        : getCatDisplayName(t.categoryId),
       memo: t.memo,
       amountMilliunits: t.amountMilliunits.toString(),
       cleared: t.cleared,

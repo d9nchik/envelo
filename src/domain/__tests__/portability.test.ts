@@ -334,4 +334,66 @@ describe("Portability: ZIP Extractor, JSON Backup (FR-126) & YNAB ZIP Parser (FR
     expect(parsed.transactions[1]?.date).toBe("2026-11-05");
     expect(parsed.transactions[1]?.amountMilliunits).toBe(-3_200_250n);
   });
+
+  it("FR-116: preserves YNAB Hidden Categories and imports future uncleared rows as Scheduled Transactions (deduplicating future transfers)", () => {
+    const planTsv = [
+      "Month\tCategory Group/Category\tCategory Group\tCategory\tAssigned\tActivity\tAvailable",
+      "Nov 2026\tBills: Rent\tBills\tRent\t$1000.00\t-$1000.00\t$0.00",
+      "Nov 2026\tHidden Categories: Old Gym\tHidden Categories\tOld Gym\t$50.00\t-$50.00\t$0.00",
+    ].join("\r\n");
+
+    const registerTsv = [
+      "Account\tFlag\tDate\tPayee\tCategory Group/Category\tCategory Group\tCategory\tMemo\tOutflow\tInflow\tCleared",
+      "Checking\t\t11/01/2026\tEmployer\tInflow: Ready to Assign\tInflow\tReady to Assign\t\t$0.00\t$3000.00\tReconciled",
+      "Checking\t\t11/05/2026\tOld Gym LLC\tHidden Categories: Old Gym\tHidden Categories\tOld Gym\tFinal month\t$50.00\t$0.00\tCleared",
+      // Future uncleared bill (after export date 2026-12-10)
+      "Checking\t\t12/20/2026\tLandlord\tBills: Rent\tBills\tRent\tUpcoming rent\t$1000.00\t$0.00\tUncleared",
+      // Future uncleared reciprocal transfer Checking -> Savings
+      "Checking\t\t12/25/2026\tTransfer : Savings\t\t\t\tMonthly save\t$400.00\t$0.00\tUncleared",
+      "Savings\t\t12/25/2026\tTransfer : Checking\t\t\t\tMonthly save\t$0.00\t$400.00\tUncleared",
+    ].join("\r\n");
+
+    const zip = buildDeflateZip([
+      { name: "Budget as of 2026-12-10 - Plan.tsv", content: planTsv },
+      { name: "Budget as of 2026-12-10 - Register.tsv", content: registerTsv },
+    ]);
+
+    // Default mode: scheduled
+    const parsed = parseYnabExportZip(zip);
+    const preview = toYnabImportPreviewDTO(parsed);
+
+    expect(preview.exportAsOfDate).toBe("2026-12-10");
+    expect(parsed.hiddenCategories).toEqual(["Old Gym"]);
+    expect(preview.hiddenCategoryCount).toBe(1);
+    expect(preview.assignmentCount).toBe(2);
+
+    // Only 2 posted transactions (Nov paycheck + Nov hidden-category Old Gym)
+    expect(parsed.transactions).toHaveLength(2);
+    expect(parsed.transactions[1]?.categoryGroupName).toBe("Hidden Categories");
+    expect(parsed.transactions[1]?.categoryName).toBe("Old Gym");
+
+    // 2 scheduled items: upcoming Rent + deduplicated single transfer (outflow side on Checking)
+    expect(parsed.scheduledTransactions).toHaveLength(2);
+    expect(preview.scheduledCount).toBe(2);
+    const schedTransfer = parsed.scheduledTransactions.find(
+      (s) => s.transferTargetAccountName === "Savings",
+    );
+    expect(schedTransfer).toBeDefined();
+    expect(schedTransfer?.accountName).toBe("Checking");
+    expect(schedTransfer?.amountMilliunits).toBe(-400_000n);
+
+    // Account balance excludes future scheduled items: 3000 - 50 = 2950
+    const chkAcc = preview.accounts.find((a) => a.name === "Checking");
+    expect(chkAcc?.netBalanceMilliunits).toBe("2950000");
+
+    // Skip mode drops future items completely
+    const skipped = parseYnabExportZip(zip, { futureTransactionsMode: "skip" });
+    expect(skipped.transactions).toHaveLength(2);
+    expect(skipped.scheduledTransactions).toHaveLength(0);
+
+    // Regular mode keeps all 5 rows as posted transactions
+    const regular = parseYnabExportZip(zip, { futureTransactionsMode: "regular" });
+    expect(regular.transactions).toHaveLength(5);
+    expect(regular.scheduledTransactions).toHaveLength(0);
+  });
 });

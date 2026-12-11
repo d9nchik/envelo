@@ -9,12 +9,15 @@ import {
   payees,
   planMembers,
   plans,
+  scheduledSubTransactions,
+  scheduledTransactions,
   subTransactions,
   transactions,
 } from "@/db/schema";
 import {
   parseYnabExportZip,
   toYnabImportPreviewDTO,
+  type YnabFutureTransactionsMode,
   type YnabImportPreviewDTO,
   type YnabParsedPlan,
 } from "@/domain/ynab-import";
@@ -39,6 +42,7 @@ export interface YnabCommitOptions {
   currencyPlacement?: CurrencyPlacement;
   numberFormat?: NumberFormatId;
   dateFormat?: DateFormatId;
+  futureTransactionsMode?: YnabFutureTransactionsMode;
   accountOverrides?: Record<
     string,
     { accountGroup: AccountGroup; accountType: AccountType }
@@ -51,6 +55,7 @@ export function previewYnabExportZip(
     dateFormat?: DateFormatId;
     currencyCode?: string;
     planName?: string;
+    futureTransactionsMode?: YnabFutureTransactionsMode;
   },
 ): YnabImportPreviewDTO {
   try {
@@ -96,6 +101,7 @@ export async function commitYnabExportZip(
       planName: options?.planName,
       currencyCode: options?.currencyCode,
       dateFormat: options?.dateFormat,
+      futureTransactionsMode: options?.futureTransactionsMode,
     });
   } catch (err) {
     throw new HttpError(
@@ -218,6 +224,39 @@ export async function commitYnabExportZip(
     if (groupInserts.length > 0) {
       await tx.insert(categoryGroups).values(groupInserts);
     }
+
+    // Hidden Categories from YNAB ("Hidden Categories" group -> hidden: true categories)
+    if (parsed.hiddenCategories.length > 0) {
+      const hiddenGroupId = crypto.randomUUID();
+      await tx.insert(categoryGroups).values({
+        id: hiddenGroupId,
+        planId: plan.id,
+        name: "Hidden Categories",
+        isSystem: true,
+        systemType: "hidden",
+        sortOrder: 9999,
+      });
+
+      parsed.hiddenCategories.forEach((hName, hIdx) => {
+        const cid = crypto.randomUUID();
+        catInserts.push({
+          id: cid,
+          planId: plan.id,
+          groupId: hiddenGroupId,
+          name: hName,
+          hidden: true,
+          sortOrder: (hIdx + 1) * 10,
+        });
+        catByGroupAndName.set(
+          `hidden categories::${hName.toLowerCase()}`,
+          cid,
+        );
+        if (!catByNameFallback.has(hName.toLowerCase())) {
+          catByNameFallback.set(hName.toLowerCase(), cid);
+        }
+      });
+    }
+
     if (catInserts.length > 0) {
       await tx.insert(categories).values(catInserts);
     }
@@ -310,6 +349,12 @@ export async function commitYnabExportZip(
     for (const t of parsed.transactions) {
       if (t.payeeName) ensurePayee(t.payeeName);
       for (const s of t.subTransactions) {
+        if (s.payeeName) ensurePayee(s.payeeName);
+      }
+    }
+    for (const st of parsed.scheduledTransactions) {
+      if (st.payeeName) ensurePayee(st.payeeName);
+      for (const s of st.subTransactions) {
         if (s.payeeName) ensurePayee(s.payeeName);
       }
     }
@@ -456,6 +501,78 @@ export async function commitYnabExportZip(
       const CHUNK = 500;
       for (let i = 0; i < subInserts.length; i += CHUNK) {
         await tx.insert(subTransactions).values(subInserts.slice(i, i + CHUNK));
+      }
+    }
+
+    // Future / Scheduled transactions (parsed when futureTransactionsMode === "scheduled")
+    if (parsed.scheduledTransactions.length > 0) {
+      const schedInserts: Array<typeof scheduledTransactions.$inferInsert> = [];
+      const schedSubInserts: Array<typeof scheduledSubTransactions.$inferInsert> = [];
+
+      for (const st of parsed.scheduledTransactions) {
+        const accId = accountIdByName.get(st.accountName);
+        if (!accId) continue;
+
+        const schedId = crypto.randomUUID();
+        let payeeId: string | null = null;
+        if (st.transferTargetAccountName) {
+          payeeId =
+            transferPayeeIdByAccName.get(st.transferTargetAccountName) ?? null;
+        } else if (st.payeeName) {
+          payeeId = ensurePayee(st.payeeName);
+        }
+
+        const isSplit = st.isSplit && st.subTransactions.length > 0;
+        const categoryId = isSplit
+          ? null
+          : resolveCategoryId(st.categoryGroupName, st.categoryName);
+
+        schedInserts.push({
+          id: schedId,
+          planId: plan.id,
+          accountId: accId,
+          nextOccurrenceDate: st.date,
+          frequency: "never",
+          payeeId,
+          categoryId,
+          memo: st.memo,
+          amountMilliunits: st.amountMilliunits,
+          flagColor: st.flagColor,
+          isSplit,
+        });
+
+        if (isSplit) {
+          for (const s of st.subTransactions) {
+            const subPayeeId = s.transferTargetAccountName
+              ? (transferPayeeIdByAccName.get(s.transferTargetAccountName) ?? null)
+              : ensurePayee(s.payeeName);
+            schedSubInserts.push({
+              planId: plan.id,
+              scheduledTransactionId: schedId,
+              categoryId: resolveCategoryId(s.categoryGroupName, s.categoryName),
+              payeeId: subPayeeId,
+              memo: s.memo,
+              amountMilliunits: s.amountMilliunits,
+            });
+          }
+        }
+      }
+
+      if (schedInserts.length > 0) {
+        const CHUNK = 500;
+        for (let i = 0; i < schedInserts.length; i += CHUNK) {
+          await tx
+            .insert(scheduledTransactions)
+            .values(schedInserts.slice(i, i + CHUNK));
+        }
+      }
+      if (schedSubInserts.length > 0) {
+        const CHUNK = 500;
+        for (let i = 0; i < schedSubInserts.length; i += CHUNK) {
+          await tx
+            .insert(scheduledSubTransactions)
+            .values(schedSubInserts.slice(i, i + CHUNK));
+        }
       }
     }
 
