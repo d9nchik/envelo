@@ -1640,37 +1640,80 @@ export function BudgetInspector({
                   <span className="block font-medium text-slate-700">
                     Target Behavior
                   </span>
-                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 p-2 hover:bg-slate-50">
+                  <label
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition ${
+                      behavior === "set_aside"
+                        ? "border-teal-500 bg-teal-50/40"
+                        : "border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
                     <input
                       type="radio"
                       name="target-behavior"
                       checked={behavior === "set_aside"}
                       onChange={() => setBehavior("set_aside")}
+                      className="mt-0.5 shrink-0"
                     />
-                    <span>
-                      Set aside another {formatMoney(targetAmount, plan)}
-                    </span>
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900">
+                        Set aside another {formatMoney(targetAmount, plan)}
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                        Adds new money regardless of current balance or
+                        spending. Best for bills &amp; sinking funds.
+                      </p>
+                    </div>
                   </label>
-                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 p-2 hover:bg-slate-50">
+                  <label
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition ${
+                      behavior === "refill"
+                        ? "border-teal-500 bg-teal-50/40"
+                        : "border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
                     <input
                       type="radio"
                       name="target-behavior"
                       checked={behavior === "refill"}
                       onChange={() => setBehavior("refill")}
+                      className="mt-0.5 shrink-0"
                     />
-                    <span>Refill up to {formatMoney(targetAmount, plan)}</span>
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900">
+                        Refill up to {formatMoney(targetAmount, plan)}
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                        Counts leftover balance and tops up to the cap; spending
+                        won&apos;t increase it. Best for groceries &amp; spending
+                        caps.
+                      </p>
+                    </div>
                   </label>
                   {cadence === "custom" && (
-                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 p-2 hover:bg-slate-50">
+                    <label
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition ${
+                        behavior === "balance"
+                          ? "border-teal-500 bg-teal-50/40"
+                          : "border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
                       <input
                         type="radio"
                         name="target-behavior"
                         checked={behavior === "balance"}
                         onChange={() => setBehavior("balance")}
+                        className="mt-0.5 shrink-0"
                       />
-                      <span>
-                        Have a balance of {formatMoney(targetAmount, plan)}
-                      </span>
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-900">
+                          Have a balance of {formatMoney(targetAmount, plan)}
+                        </div>
+                        <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                          Keeps this balance untouched; any spending must be
+                          replaced. Best for emergency funds &amp; lump-sum
+                          goals.
+                        </p>
+                      </div>
                     </label>
                   )}
                 </div>
