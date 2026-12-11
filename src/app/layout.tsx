@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
+import { AppUpdateBanner } from "@/components/shell/AppUpdateBanner";
 import { PwaRegister } from "@/components/shell/PwaRegister";
 import { UiFeedbackProvider } from "@/components/ui/UiFeedbackProvider";
 
@@ -42,6 +43,7 @@ export default function RootLayout({
     <html lang="en" className={inter.variable}>
       <body className="font-sans antialiased">
         <PwaRegister />
+        <AppUpdateBanner />
         <UiFeedbackProvider>{children}</UiFeedbackProvider>
       </body>
     </html>

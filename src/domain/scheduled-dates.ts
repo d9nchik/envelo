@@ -150,6 +150,34 @@ export function getOccurrencesInMonth(
 }
 
 /**
+ * Counts how many unentered occurrences of a scheduled transaction fall within the
+ * inclusive month range `[fromMonthKey, toMonthKeyInclusive]` starting from `nextOccurrenceDate`.
+ * Used to reserve already-earmarked future available funds for earlier scheduled bills.
+ */
+export function countOccurrencesInMonthRange(
+  nextOccurrenceDate: string,
+  frequency: ScheduledFrequency,
+  fromMonthKey: string,
+  toMonthKeyInclusive: string,
+): number {
+  if (fromMonthKey > toMonthKeyInclusive) return 0;
+  let count = 0;
+  let cursor: string | null = nextOccurrenceDate;
+  let guard = 0;
+  const maxMonthEnd = `${toMonthKeyInclusive}-31`;
+
+  while (cursor && cursor <= maxMonthEnd && guard < 1500) {
+    guard++;
+    const mk = dateToMonthKey(cursor);
+    if (mk >= fromMonthKey && mk <= toMonthKeyInclusive) {
+      count++;
+    }
+    cursor = advanceScheduledDate(cursor, frequency);
+  }
+  return count;
+}
+
+/**
  * Computes the inclusive number of months from `fromMonthKey` to `toMonthKey`.
  */
 export function monthsBetweenInclusive(

@@ -40,6 +40,10 @@ export type TargetStatus =
 export interface TargetEvalContext {
   /** Sum of upcoming unentered scheduled outflows in this category during viewedMonth (>= 0n) */
   scheduledOutflowsMilliunits?: bigint;
+  /** Sum of upcoming unentered scheduled outflows in earlier months [currentMonth..viewedMonth-1] (>= 0n) */
+  priorScheduledOutflowsMilliunits?: bigint;
+  /** Whether viewedMonth is strictly after the current calendar month (YNAB ignores Refill carryover in future months) */
+  isFutureMonth?: boolean;
   /** Total assigned in earlier months of the current target cycle (for yearly/custom set_aside) */
   assignedPriorInCycleMilliunits?: bigint;
   /** Carryover at start of target cycle (for yearly/custom refill) */
@@ -148,10 +152,19 @@ export function evaluateCategoryTarget(
 ): TargetEvaluation {
   const spentMilliunits = category.activity < 0n ? absBigInt(category.activity) : 0n;
   const scheduledOutflows = maxBigInt(0n, ctx?.scheduledOutflowsMilliunits ?? 0n);
+  const priorScheduledOutflows = maxBigInt(
+    0n,
+    ctx?.priorScheduledOutflowsMilliunits ?? 0n,
+  );
+  const availableAfterPriorScheduled =
+    category.available > 0n
+      ? maxBigInt(0n, category.available - priorScheduledOutflows)
+      : category.available;
   const scheduledNeed =
     scheduledOutflows > 0n
-      ? maxBigInt(0n, scheduledOutflows - category.available)
+      ? maxBigInt(0n, scheduledOutflows - availableAfterPriorScheduled)
       : 0n;
+  const refillCarryover = ctx?.isFutureMonth ? 0n : category.carryover;
 
   // Compute raw target monthly requirement first so Weekly/Yearly/Custom targets
   // report accurate totalToAssign & underfunded even when overspent or snoozed.
@@ -208,7 +221,7 @@ export function evaluateCategoryTarget(
           occurrencesInMonth = k;
           const monthlyNeed = T * BigInt(k);
           if (target.behavior === "refill") {
-            totalToAssign = maxBigInt(0n, monthlyNeed - category.carryover);
+            totalToAssign = maxBigInt(0n, monthlyNeed - refillCarryover);
           } else {
             totalToAssign = monthlyNeed;
           }
@@ -218,7 +231,7 @@ export function evaluateCategoryTarget(
 
         case "monthly": {
           if (target.behavior === "refill") {
-            totalToAssign = maxBigInt(0n, T - category.carryover);
+            totalToAssign = maxBigInt(0n, T - refillCarryover);
           } else {
             totalToAssign = T;
           }
@@ -238,7 +251,7 @@ export function evaluateCategoryTarget(
               assignedSoFar = maxBigInt(0n, category.available);
               targetUnderfunded = maxBigInt(0n, T - category.available);
             } else if (target.behavior === "refill") {
-              totalToAssign = maxBigInt(0n, T - category.carryover);
+              totalToAssign = maxBigInt(0n, T - refillCarryover);
               targetUnderfunded = maxBigInt(0n, totalToAssign - assignedSoFar);
             } else {
               totalToAssign = T;
@@ -331,20 +344,21 @@ export function evaluateCategoryTarget(
   // No explicit target — still honor scheduled outflows (FR-047)
   if (!target) {
     if (scheduledOutflows > 0n) {
+      const fundedTowardScheduled = maxBigInt(0n, availableAfterPriorScheduled);
       const progressPct =
         scheduledOutflows === 0n
           ? 100
           : Number(
               minBigInt(
                 100n,
-                (maxBigInt(0n, category.available) * 100n) / scheduledOutflows,
+                (fundedTowardScheduled * 100n) / scheduledOutflows,
               ),
             );
       return {
         hasTarget: false,
         status: scheduledNeed > 0n ? "underfunded" : "funded",
         totalToAssign: scheduledOutflows,
-        assignedSoFar: maxBigInt(0n, category.available),
+        assignedSoFar: fundedTowardScheduled,
         toGo: scheduledNeed,
         underfunded: scheduledNeed,
         scheduledNeed,

@@ -608,6 +608,10 @@ function SortableCategoryRow({
                 BigInt(cat.scheduledOutflows),
               );
               const fundedAvail = maxBigInt(0n, available);
+              const underfundedAmt = BigInt(tEval.underfunded);
+              const isFutureRefill =
+                cat.target?.behavior === "refill" &&
+                budget.monthKey > currentMonthKey();
               const denom = maxBigInt(totalGoal, fundedAvail + spent);
 
               let spentPct = 0;
@@ -615,6 +619,33 @@ function SortableCategoryRow({
               if (cashOver < 0n || creditOver < 0n) {
                 spentPct = 100;
                 remainingPct = 0;
+              } else if (
+                tEval.status === "underfunded" &&
+                (isFutureRefill || !tEval.hasTarget)
+              ) {
+                const effGoal = maxBigInt(totalGoal, underfundedAmt);
+                if (effGoal > 0n) {
+                  spentPct = Math.min(100, Number((spent * 100n) / effGoal));
+                  const effFunded = maxBigInt(0n, effGoal - underfundedAmt);
+                  const totalFundedPct = Math.min(
+                    100,
+                    Number((effFunded * 100n) / effGoal),
+                  );
+                  remainingPct = Math.max(0, totalFundedPct - spentPct);
+                }
+              } else if (tEval.status === "underfunded" && underfundedAmt > 0n) {
+                const effDenom = maxBigInt(
+                  totalGoal,
+                  fundedAvail + spent + underfundedAmt,
+                );
+                if (effDenom > 0n) {
+                  spentPct = Math.min(100, Number((spent * 100n) / effDenom));
+                  const totalFundedPct = Math.min(
+                    100,
+                    Number(((spent + fundedAvail) * 100n) / effDenom),
+                  );
+                  remainingPct = Math.max(0, totalFundedPct - spentPct);
+                }
               } else if (denom > 0n) {
                 spentPct = Math.min(100, Number((spent * 100n) / denom));
                 const totalFundedPct = Math.min(

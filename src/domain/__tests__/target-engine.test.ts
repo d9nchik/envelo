@@ -4,6 +4,7 @@ import {
   resolveTargetCycleStartMonth,
   type EngineTarget,
 } from "../target-engine";
+import { countOccurrencesInMonthRange } from "../scheduled-dates";
 import type { CategoryMonthComputed } from "../budget-engine";
 
 const M = (n: number) => BigInt(n * 1000);
@@ -180,5 +181,92 @@ describe("target engine (FR-042, FR-045)", () => {
     );
     expect(evRefill.totalToAssign).toBe(M(60));
     expect(evRefill.underfunded).toBe(M(20));
+  });
+
+  it("ignores unspent carryover for Refill Up To targets in future months (YNAB parity)", () => {
+    // Carryover 318.27 > target 90.00, assigned 0 in Apr 2027 (future month)
+    const futureRefill: EngineTarget = {
+      ...monthlyRefill,
+      targetAmountMilliunits: M(90),
+    };
+    const cat = makeCat({
+      monthKey: "2027-04",
+      carryover: 318_270n,
+      assigned: 0n,
+      available: 318_270n,
+    });
+
+    // Current month: carryover covers refill -> funded
+    const evCurrent = evaluateCategoryTarget(cat, futureRefill, {
+      isFutureMonth: false,
+    });
+    expect(evCurrent.status).toBe("funded");
+    expect(evCurrent.underfunded).toBe(0n);
+
+    // Future month: carryover is NOT credited -> underfunded by full 90.00
+    const evFuture = evaluateCategoryTarget(cat, futureRefill, {
+      isFutureMonth: true,
+    });
+    expect(evFuture.status).toBe("underfunded");
+    expect(evFuture.totalToAssign).toBe(M(90));
+    expect(evFuture.underfunded).toBe(M(90));
+    expect(evFuture.progressPct).toBe(0);
+
+    // Once full 90.00 is assigned in the future month -> funded
+    const evFutureFunded = evaluateCategoryTarget(
+      makeCat({
+        monthKey: "2027-04",
+        carryover: 318_270n,
+        assigned: M(90),
+        available: 408_270n,
+      }),
+      futureRefill,
+      { isFutureMonth: true },
+    );
+    expect(evFutureFunded.status).toBe("funded");
+    expect(evFutureFunded.underfunded).toBe(0n);
+  });
+
+  it("reserves prior unentered scheduled outflows before crediting available in future months", () => {
+    // Monthly $50 scheduled bill starting Jan 2027; Jan..Mar funded ($150 available), viewing Apr 2027
+    expect(
+      countOccurrencesInMonthRange("2027-01-10", "monthly", "2026-12", "2027-03"),
+    ).toBe(3);
+
+    const aprCat = makeCat({
+      monthKey: "2027-04",
+      carryover: M(150),
+      assigned: 0n,
+      available: M(150),
+    });
+
+    const ev = evaluateCategoryTarget(aprCat, null, {
+      scheduledOutflowsMilliunits: M(50),
+      priorScheduledOutflowsMilliunits: M(150),
+      isFutureMonth: true,
+    });
+    expect(ev.status).toBe("underfunded");
+    expect(ev.scheduledNeed).toBe(M(50));
+    expect(ev.underfunded).toBe(M(50));
+    expect(ev.progressPct).toBe(0);
+
+    // Genuine surplus beyond prior scheduled bills still covers Apr
+    const evBuffer = evaluateCategoryTarget(
+      makeCat({
+        monthKey: "2027-04",
+        carryover: M(200),
+        assigned: 0n,
+        available: M(200),
+      }),
+      null,
+      {
+        scheduledOutflowsMilliunits: M(50),
+        priorScheduledOutflowsMilliunits: M(150),
+        isFutureMonth: true,
+      },
+    );
+    expect(evBuffer.status).toBe("funded");
+    expect(evBuffer.scheduledNeed).toBe(0n);
+    expect(evBuffer.progressPct).toBe(100);
   });
 });

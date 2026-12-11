@@ -39,7 +39,10 @@ import {
   todayIsoDate,
 } from "@/domain/formatting";
 import { computeDaysOfBuffering } from "@/domain/reports-engine";
-import { getOccurrencesInMonth } from "@/domain/scheduled-dates";
+import {
+  countOccurrencesInMonthRange,
+  getOccurrencesInMonth,
+} from "@/domain/scheduled-dates";
 import { absBigInt, maxBigInt, minBigInt } from "@/domain/milliunits";
 import type {
   AutoAssignStrategy,
@@ -216,6 +219,10 @@ export async function getBudgetMonthView(
     viewedMonth: nextMonthKey,
   });
 
+  const nowMonthKey = currentMonthKey();
+  const isFutureViewedMonth = monthKey > nowMonthKey;
+  const isFutureNextMonth = nextMonthKey > nowMonthKey;
+
   const computeCycleContext = (
     catId: string,
     target: (typeof targetRows)[number] | null | undefined,
@@ -233,9 +240,10 @@ export async function getBudgetMonthView(
       if (cycleStart && a.monthKey < cycleStart) continue;
       assignedPrior += a.assignedMilliunits;
     }
-    const cycleCarry = cycleStart
-      ? (carryoverMap[catId]?.[cycleStart] ?? 0n)
-      : 0n;
+    const cycleCarry =
+      cycleStart && cycleStart <= nowMonthKey
+        ? (carryoverMap[catId]?.[cycleStart] ?? 0n)
+        : 0n;
     return {
       assignedPriorInCycleMilliunits: maxBigInt(0n, assignedPrior),
       cycleStartCarryoverMilliunits: maxBigInt(0n, cycleCarry),
@@ -254,14 +262,22 @@ export async function getBudgetMonthView(
 
   const scheduledOutflowsThisMonth = new Map<string, bigint>();
   const scheduledOutflowsNextMonth = new Map<string, bigint>();
+  const priorScheduledOutflowsThisMonth = new Map<string, bigint>();
+  const priorScheduledOutflowsNextMonth = new Map<string, bigint>();
   const scheduledCountThisMonth = new Map<string, number>();
   const scheduledItemsThisMonth = new Map<string, CategoryScheduledItemDTO[]>();
+  const priorEndForViewedMonth = isFutureViewedMonth
+    ? addMonths(monthKey, -1)
+    : null;
+  const priorEndForNextMonth = isFutureNextMonth ? monthKey : null;
 
   const recordSchedLeaf = (
     catId: string | null,
     amountMilli: bigint,
     curOcc: string[],
     nxtOcc: string[],
+    priorCurCount: number,
+    priorNxtCount: number,
     schedId: string,
     payeeName: string | null,
   ) => {
@@ -298,6 +314,22 @@ export async function getBudgetMonthView(
           outflow * BigInt(nxtOcc.length),
       );
     }
+    if (priorCurCount > 0 && amountMilli < 0n) {
+      const outflow = absBigInt(amountMilli);
+      priorScheduledOutflowsThisMonth.set(
+        catId,
+        (priorScheduledOutflowsThisMonth.get(catId) ?? 0n) +
+          outflow * BigInt(priorCurCount),
+      );
+    }
+    if (priorNxtCount > 0 && amountMilli < 0n) {
+      const outflow = absBigInt(amountMilli);
+      priorScheduledOutflowsNextMonth.set(
+        catId,
+        (priorScheduledOutflowsNextMonth.get(catId) ?? 0n) +
+          outflow * BigInt(priorNxtCount),
+      );
+    }
   };
 
   for (const s of schedRows) {
@@ -311,7 +343,30 @@ export async function getBudgetMonthView(
       s.frequency,
       nextMonthKey,
     );
-    if (curOcc.length === 0 && nxtOcc.length === 0) continue;
+    const priorCurCount = priorEndForViewedMonth
+      ? countOccurrencesInMonthRange(
+          s.nextOccurrenceDate,
+          s.frequency,
+          nowMonthKey,
+          priorEndForViewedMonth,
+        )
+      : 0;
+    const priorNxtCount = priorEndForNextMonth
+      ? countOccurrencesInMonthRange(
+          s.nextOccurrenceDate,
+          s.frequency,
+          nowMonthKey,
+          priorEndForNextMonth,
+        )
+      : 0;
+    if (
+      curOcc.length === 0 &&
+      nxtOcc.length === 0 &&
+      priorCurCount === 0 &&
+      priorNxtCount === 0
+    ) {
+      continue;
+    }
     const pName = s.payeeId ? (payeeNameById.get(s.payeeId) ?? null) : null;
     if (s.isSplit) {
       for (const sub of schedSubsBySchedId.get(s.id) ?? []) {
@@ -320,12 +375,23 @@ export async function getBudgetMonthView(
           sub.amountMilliunits,
           curOcc,
           nxtOcc,
+          priorCurCount,
+          priorNxtCount,
           s.id,
           pName,
         );
       }
     } else {
-      recordSchedLeaf(s.categoryId, s.amountMilliunits, curOcc, nxtOcc, s.id, pName);
+      recordSchedLeaf(
+        s.categoryId,
+        s.amountMilliunits,
+        curOcc,
+        nxtOcc,
+        priorCurCount,
+        priorNxtCount,
+        s.id,
+        pName,
+      );
     }
   }
 
@@ -468,6 +534,9 @@ export async function getBudgetMonthView(
 
     const targetEval = evaluateCategoryTarget(comp, target, {
       scheduledOutflowsMilliunits: schedOut,
+      priorScheduledOutflowsMilliunits:
+        priorScheduledOutflowsThisMonth.get(cat.id) ?? 0n,
+      isFutureMonth: isFutureViewedMonth,
       debtBalanceMilliunits: debtBalanceForTarget,
       ...computeCycleContext(
         cat.id,
@@ -625,6 +694,9 @@ export async function getBudgetMonthView(
         }
         const nxtEval = evaluateCategoryTarget(nxtComp, target, {
           scheduledOutflowsMilliunits: schedNextMonth,
+          priorScheduledOutflowsMilliunits:
+            priorScheduledOutflowsNextMonth.get(cat.id) ?? 0n,
+          isFutureMonth: isFutureNextMonth,
           debtBalanceMilliunits: nxtDebtBalance,
           ...computeCycleContext(
             cat.id,
