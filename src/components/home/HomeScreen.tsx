@@ -30,7 +30,11 @@ import {
 import { absBigInt } from "@/domain/milliunits";
 import { apiFetch } from "@/lib/client-api";
 
-export function HomeScreen() {
+export function HomeScreen({
+  initialBudget,
+}: {
+  initialBudget?: BudgetMonthViewDTO;
+} = {}) {
   const {
     plan,
     accounts,
@@ -39,9 +43,11 @@ export function HomeScreen() {
     setPlanSwitcherOpen,
   } = usePlan();
 
-  const curMonth = currentMonthKey();
-  const [budget, setBudget] = useState<BudgetMonthViewDTO | null>(null);
-  const [loading, setLoading] = useState(true);
+  const curMonth = initialBudget?.monthKey ?? currentMonthKey();
+  const [budget, setBudget] = useState<BudgetMonthViewDTO | null>(
+    initialBudget ?? null,
+  );
+  const [loading, setLoading] = useState(!initialBudget);
 
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [summaryOpen, setSummaryOpen] = useState(true);
@@ -80,11 +86,19 @@ export function HomeScreen() {
   );
 
   useEffect(() => {
+    // Skip redundant client fetch on initial mount when server provided initialBudget
+    if (initialBudget && dataVersion === 0) {
+      setBudget(initialBudget);
+      setLoading(false);
+      return;
+    }
     let active = true;
-    setLoading(true);
-    apiFetch<BudgetMonthViewDTO>(`/api/plans/${plan.id}/budget/${curMonth}`)
+    setLoading((prev) => prev && !budget);
+    apiFetch<{ budget: BudgetMonthViewDTO }>(
+      `/api/plans/${plan.id}/budget/${curMonth}`,
+    )
       .then((res) => {
-        if (active) setBudget(res);
+        if (active && res?.budget) setBudget(res.budget);
       })
       .catch(() => {})
       .finally(() => {
@@ -93,10 +107,11 @@ export function HomeScreen() {
     return () => {
       active = false;
     };
-  }, [plan.id, curMonth, dataVersion]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan.id, curMonth, dataVersion, initialBudget]);
 
   const allCategories = useMemo<CategoryBudgetRowDTO[]>(() => {
-    if (!budget) return [];
+    if (!budget?.groups) return [];
     return budget.groups.flatMap((g) => g.categories);
   }, [budget]);
 
