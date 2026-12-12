@@ -41,6 +41,7 @@ import {
   Plus,
   Settings,
   Shield,
+  Smartphone,
   Sparkles,
   Star,
   UserCog,
@@ -49,6 +50,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { usePlan } from "./PlanProvider";
+import { usePwaInstall } from "./PwaInstallPrompt";
 import { currentMonthKey, formatMoney } from "@/domain/formatting";
 import type { PlanDTO, SidebarAccountDTO } from "@/lib/types";
 import { apiFetch } from "@/lib/client-api";
@@ -187,6 +189,7 @@ export function AppSidebar({
   } = usePlan();
   const pathname = usePathname();
   const router = useRouter();
+  const { canInstall, triggerInstall } = usePwaInstall();
 
   const [collapsed, setCollapsed] = useState(false);
 
@@ -665,6 +668,19 @@ export function AppSidebar({
                 <Wallet className="h-3.5 w-3.5 text-slate-500" />
                 View All Plans
               </DropdownMenu.Item>
+
+              {canInstall && (
+                <DropdownMenu.Item
+                  onSelect={() => {
+                    onNavigate?.();
+                    void triggerInstall();
+                  }}
+                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-teal-700 outline-none hover:bg-teal-50"
+                >
+                  <Smartphone className="h-3.5 w-3.5 text-teal-600" />
+                  Install App
+                </DropdownMenu.Item>
+              )}
 
               <DropdownMenu.Separator className="my-1 h-px bg-slate-200" />
 

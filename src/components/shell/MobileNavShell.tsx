@@ -23,6 +23,7 @@ import {
   Plus,
   Settings,
   Shield,
+  Smartphone,
   Sparkles,
   UserCog,
   UserPlus,
@@ -31,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import { usePlan } from "./PlanProvider";
+import { usePwaInstall } from "./PwaInstallPrompt";
 import { AppSidebar } from "./AppSidebar";
 import { currentMonthKey } from "@/domain/formatting";
 import { apiFetch } from "@/lib/client-api";
@@ -319,6 +321,7 @@ export function MobileMoreMenu({
   } = usePlan();
   const router = useRouter();
   const pathname = usePathname();
+  const { canInstall, triggerInstall } = usePwaInstall();
 
   const handleLogout = async () => {
     await apiFetch("/api/auth/logout", { method: "POST" });
@@ -360,6 +363,16 @@ export function MobileMoreMenu({
             <FolderOpen className="h-4 w-4 text-slate-500" />
             Switch / Open Plan
           </DropdownMenu.Item>
+
+          {canInstall && (
+            <DropdownMenu.Item
+              onSelect={() => void triggerInstall()}
+              className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-teal-700 outline-none hover:bg-teal-50"
+            >
+              <Smartphone className="h-4 w-4 text-teal-600" />
+              Install App
+            </DropdownMenu.Item>
+          )}
 
           <DropdownMenu.Item
             onSelect={toggleHideAmounts}

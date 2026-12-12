@@ -22,6 +22,7 @@ import {
 import type { BudgetMonthViewDTO, CategoryBudgetRowDTO } from "@/lib/types";
 import { usePlan } from "@/components/shell/PlanProvider";
 import { MobileMoreMenu } from "@/components/shell/MobileNavShell";
+import { PwaInstallCard } from "@/components/shell/PwaInstallPrompt";
 import {
   currentMonthKey,
   formatMoney,
@@ -333,6 +334,9 @@ export function HomeScreen({
 
       {/* Main Content Cards */}
       <div className="safe-pb-nav mx-auto w-full max-w-5xl flex-1 space-y-4 px-4 pt-4 md:grid md:grid-cols-2 md:items-start md:gap-5 md:space-y-0 md:px-8 md:pt-6 lg:pb-10">
+        {/* Dismissible Install App Card (auto-hides once installed as PWA) */}
+        <PwaInstallCard />
+
         {/* Pinned Categories Card */}
         <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs">
           <div className="flex items-center justify-between gap-2">

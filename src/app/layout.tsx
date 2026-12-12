@@ -3,6 +3,7 @@ import { Inter } from "next/font/google";
 import "./globals.css";
 import { AppUpdateBanner } from "@/components/shell/AppUpdateBanner";
 import { PwaRegister } from "@/components/shell/PwaRegister";
+import { PwaInstallProvider } from "@/components/shell/PwaInstallPrompt";
 import { UiFeedbackProvider } from "@/components/ui/UiFeedbackProvider";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
@@ -57,7 +58,9 @@ export default function RootLayout({
       <body className="font-sans antialiased">
         <PwaRegister />
         <AppUpdateBanner />
-        <UiFeedbackProvider>{children}</UiFeedbackProvider>
+        <PwaInstallProvider>
+          <UiFeedbackProvider>{children}</UiFeedbackProvider>
+        </PwaInstallProvider>
       </body>
     </html>
   );
