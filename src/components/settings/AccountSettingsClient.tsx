@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import type { AuthUser } from "@/lib/auth/session";
 import type { PlanDTO } from "@/lib/types";
-import { apiFetch } from "@/lib/client-api";
+import { performClientLogout } from "@/lib/offline/logout";
 import { ProfilePasswordPanel } from "./ProfilePasswordPanel";
 import { TwoFactorPanel } from "./TwoFactorPanel";
 import { PasskeysPanel } from "./PasskeysPanel";
@@ -74,7 +74,7 @@ export function AccountSettingsClient({
   };
 
   const handleLogout = async () => {
-    await apiFetch("/api/auth/logout", { method: "POST" });
+    await performClientLogout();
     router.push("/login");
     router.refresh();
   };

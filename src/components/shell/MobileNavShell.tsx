@@ -34,8 +34,11 @@ import {
 import { usePlan } from "./PlanProvider";
 import { usePwaInstall } from "./PwaInstallPrompt";
 import { AppSidebar } from "./AppSidebar";
+import { OfflineStatusPill } from "./OfflineStatusPill";
+import { useOfflineSync } from "./OfflineSyncProvider";
 import { currentMonthKey } from "@/domain/formatting";
 import { apiFetch } from "@/lib/client-api";
+import { performClientLogout } from "@/lib/offline/logout";
 
 /**
  * Floating iOS-inspired 5-tab glass navigation capsule + floating "+ Transaction" pill.
@@ -43,10 +46,13 @@ import { apiFetch } from "@/lib/client-api";
  */
 export function MobileBottomNav() {
   const { plan, accounts, openQuickAdd, mobileNavHidden } = usePlan();
+  const { isOnline, outboxItems } = useOfflineSync();
   const pathname = usePathname();
   const curMonth = currentMonthKey();
 
   if (mobileNavHidden) return null;
+
+  const showOfflinePill = !isOnline || outboxItems.length > 0;
 
   const isHome = pathname === `/plans/${plan.id}/home`;
   const isPlan = pathname.includes("/budget/");
@@ -112,18 +118,23 @@ export function MobileBottomNav() {
       className="pointer-events-none fixed right-0 bottom-0 left-0 z-40 flex flex-col items-center px-3 lg:hidden"
       style={{ paddingBottom: "max(0.625rem, env(safe-area-inset-bottom))" }}
     >
-      {/* Floating "+ Transaction" pill above the tab bar */}
-      {showQuickAddPill && (
-        <div className="mb-2.5 flex w-full max-w-lg justify-end">
-          <button
-            type="button"
-            onClick={openQuickAdd}
-            aria-label="Add Transaction"
-            className="glass-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 px-4 py-2.5 text-sm font-semibold text-slate-900 shadow-[0_6px_22px_rgba(15,23,42,0.14)] transition active:scale-95 hover:border-teal-400 hover:text-teal-700"
-          >
-            <Plus className="h-4 w-4 stroke-[2.5] text-teal-600" />
-            <span>Transaction</span>
-          </button>
+      {/* Floating Offline status & "+ Transaction" pill above the tab bar */}
+      {(showQuickAddPill || showOfflinePill) && (
+        <div className="mb-2.5 flex w-full max-w-lg items-center justify-between gap-2">
+          <div>
+            <OfflineStatusPill variant="mobile" />
+          </div>
+          {showQuickAddPill && (
+            <button
+              type="button"
+              onClick={openQuickAdd}
+              aria-label="Add Transaction"
+              className="glass-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 px-4 py-2.5 text-sm font-semibold text-slate-900 shadow-[0_6px_22px_rgba(15,23,42,0.14)] transition active:scale-95 hover:border-teal-400 hover:text-teal-700"
+            >
+              <Plus className="h-4 w-4 stroke-[2.5] text-teal-600" />
+              <span>Transaction</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -324,7 +335,7 @@ export function MobileMoreMenu({
   const { canInstall, triggerInstall } = usePwaInstall();
 
   const handleLogout = async () => {
-    await apiFetch("/api/auth/logout", { method: "POST" });
+    await performClientLogout();
     router.push("/login");
     router.refresh();
   };

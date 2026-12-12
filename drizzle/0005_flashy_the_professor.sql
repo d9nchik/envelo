@@ -1,0 +1,2 @@
+ALTER TABLE "transactions" ADD COLUMN "client_mutation_id" uuid;--> statement-breakpoint
+CREATE UNIQUE INDEX "transactions_plan_client_mutation_uidx" ON "transactions" USING btree ("plan_id","client_mutation_id");

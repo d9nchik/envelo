@@ -7,6 +7,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { flagColorEnum, plans } from "./plans";
@@ -109,6 +110,7 @@ export const transactions = pgTable(
     transferTransactionId: uuid("transfer_transaction_id"),
     transferSubTransactionId: uuid("transfer_sub_transaction_id"),
     importId: text("import_id"),
+    clientMutationId: uuid("client_mutation_id"),
     matchedTransactionId: uuid("matched_transaction_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -118,6 +120,10 @@ export const transactions = pgTable(
     index("transactions_account_date_idx").on(table.accountId, table.date),
     index("transactions_plan_cat_date_idx").on(table.planId, table.categoryId, table.date),
     index("transactions_account_import_idx").on(table.accountId, table.importId),
+    uniqueIndex("transactions_plan_client_mutation_uidx").on(
+      table.planId,
+      table.clientMutationId,
+    ),
   ],
 );
 

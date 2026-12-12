@@ -51,9 +51,11 @@ import {
 } from "lucide-react";
 import { usePlan } from "./PlanProvider";
 import { usePwaInstall } from "./PwaInstallPrompt";
+import { OfflineStatusPill } from "./OfflineStatusPill";
 import { currentMonthKey, formatMoney } from "@/domain/formatting";
 import type { PlanDTO, SidebarAccountDTO } from "@/lib/types";
 import { apiFetch } from "@/lib/client-api";
+import { performClientLogout } from "@/lib/offline/logout";
 
 function SortableSidebarAccountRow({
   acc,
@@ -289,7 +291,7 @@ export function AppSidebar({
   };
 
   const handleLogout = async () => {
-    await apiFetch("/api/auth/logout", { method: "POST" });
+    await performClientLogout();
     router.push("/login");
     router.refresh();
   };
@@ -835,6 +837,9 @@ export function AppSidebar({
           );
         })}
       </div>
+
+      {/* Offline & Pending Sync Indicator */}
+      <OfflineStatusPill variant="sidebar" />
 
       {/* Footer Actions */}
       <div className="flex items-center justify-between border-t border-slate-800 px-3 py-2.5">

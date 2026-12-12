@@ -27,6 +27,7 @@ import {
   type NumberFormatId,
 } from "@/domain/formatting";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { performClientLogout } from "@/lib/offline/logout";
 import { useConfirm } from "@/components/ui/UiFeedbackProvider";
 import { ImportRestoreModal } from "./ImportRestoreModal";
 
@@ -118,7 +119,7 @@ export function PlansDirectoryClient({
   };
 
   const handleLogout = async () => {
-    await apiFetch("/api/auth/logout", { method: "POST" });
+    await performClientLogout();
     router.push("/login");
     router.refresh();
   };

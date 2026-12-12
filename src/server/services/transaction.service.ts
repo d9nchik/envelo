@@ -355,6 +355,9 @@ export interface SaveTransactionInput {
   isSplit?: boolean;
   subTransactions?: SubTransactionInput[];
   confirmReconciledEdit?: boolean;
+  clientMutationId?: string | null;
+  rejectClosedAccount?: boolean;
+  expectedTransferAccountId?: string | null;
 }
 
 export interface DeletedPeerClearedInfo {
@@ -420,215 +423,372 @@ async function getTransferPayeeForAccount(
   return p?.id ?? null;
 }
 
+function isClientMutationUniqueViolation(err: unknown): boolean {
+  const check = (obj: unknown): boolean => {
+    if (!obj || typeof obj !== "object") return false;
+    const rec = obj as { code?: unknown; constraint?: unknown };
+    return (
+      rec.code === "23505" &&
+      (rec.constraint === "transactions_plan_client_mutation_uidx" ||
+        rec.constraint === undefined)
+    );
+  };
+  if (check(err)) return true;
+  if (err && typeof err === "object" && "cause" in err) {
+    return check((err as { cause?: unknown }).cause);
+  }
+  return false;
+}
+
+async function assertCategoryExists(
+  tx: DbTx,
+  planId: string,
+  categoryId: string | null | undefined,
+): Promise<void> {
+  if (!categoryId) return;
+  const [cat] = await tx
+    .select({ id: categories.id })
+    .from(categories)
+    .where(and(eq(categories.id, categoryId), eq(categories.planId, planId)))
+    .limit(1);
+  if (!cat) {
+    throw new HttpError(
+      409,
+      "Category no longer exists",
+      "CATEGORY_NOT_FOUND",
+    );
+  }
+}
+
 export async function createTransaction(
   planId: string,
   input: SaveTransactionInput,
-): Promise<{ id: string }> {
-  return db.transaction(async (tx) => {
-    const [srcAcc] = await tx
-      .select()
-      .from(accounts)
-      .where(and(eq(accounts.id, input.accountId), eq(accounts.planId, planId)))
-      .limit(1);
-    if (!srcAcc) throw new HttpError(404, "Account not found");
+): Promise<{ id: string; deduplicated?: boolean }> {
+  const clientMutationId = input.clientMutationId ?? null;
 
-    const srcOnBudget = isOnBudgetAccount(srcAcc.accountGroup);
-    const isSplit = Boolean(
-      input.isSplit && input.subTransactions && input.subTransactions.length > 0,
-    );
-
-    if (isSplit) {
-      const sum = input.subTransactions!.reduce(
-        (acc, s) => acc + s.amountMilliunits,
-        0n,
-      );
-      if (sum !== input.amountMilliunits) {
-        throw new HttpError(
-          400,
-          "Split sub-transactions must sum to the parent transaction amount",
-          "SPLIT_SUM_MISMATCH",
-        );
-      }
-    }
-
-    const resolvedPayee = await resolvePayee(
-      tx,
-      planId,
-      input.payeeId,
-      input.payeeName,
-    );
-
-    // Single (non-split) Transfer between accounts (FR-062)
-    if (!isSplit && resolvedPayee?.isTransferPayee && resolvedPayee.transferAccountId) {
-      const dstAccountId = resolvedPayee.transferAccountId;
-      if (dstAccountId === srcAcc.id) {
-        throw new HttpError(400, "Cannot transfer to the same account");
+  try {
+    return await db.transaction(async (tx) => {
+      if (clientMutationId) {
+        const [existing] = await tx
+          .select({ id: transactions.id })
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.planId, planId),
+              eq(transactions.clientMutationId, clientMutationId),
+            ),
+          )
+          .limit(1);
+        if (existing) {
+          return { id: existing.id, deduplicated: true };
+        }
       }
 
-      const [dstAcc] = await tx
+      const [srcAcc] = await tx
         .select()
         .from(accounts)
-        .where(and(eq(accounts.id, dstAccountId), eq(accounts.planId, planId)))
+        .where(and(eq(accounts.id, input.accountId), eq(accounts.planId, planId)))
         .limit(1);
-      if (!dstAcc) throw new HttpError(404, "Destination account not found");
+      if (!srcAcc) {
+        throw new HttpError(404, "Account not found", "ACCOUNT_NOT_FOUND");
+      }
+      if (input.rejectClosedAccount && srcAcc.closed) {
+        throw new HttpError(
+          409,
+          "This account was closed while you were offline",
+          "ACCOUNT_CLOSED",
+        );
+      }
 
-      const dstOnBudget = isOnBudgetAccount(dstAcc.accountGroup);
-      const needsCategory = srcOnBudget !== dstOnBudget;
-      const srcCategoryId = needsCategory && srcOnBudget ? (input.categoryId ?? null) : null;
-      const dstCategoryId = needsCategory && dstOnBudget ? (input.categoryId ?? null) : null;
+      const srcOnBudget = isOnBudgetAccount(srcAcc.accountGroup);
+      const isSplit = Boolean(
+        input.isSplit && input.subTransactions && input.subTransactions.length > 0,
+      );
 
-      const reversePayeeId = await getTransferPayeeForAccount(tx, planId, srcAcc.id);
+      if (isSplit) {
+        const sum = input.subTransactions!.reduce(
+          (acc, s) => acc + s.amountMilliunits,
+          0n,
+        );
+        if (sum !== input.amountMilliunits) {
+          throw new HttpError(
+            400,
+            "Split sub-transactions must sum to the parent transaction amount",
+            "SPLIT_SUM_MISMATCH",
+          );
+        }
+      }
 
-      const [srcTx] = await tx
+      let resolvedPayee = await resolvePayee(
+        tx,
+        planId,
+        input.payeeId,
+        input.payeeName,
+      );
+
+      // Guard offline transfers so a deleted destination account never degrades into a plain payee
+      if (!isSplit && input.expectedTransferAccountId) {
+        const [dstAcc] = await tx
+          .select()
+          .from(accounts)
+          .where(
+            and(
+              eq(accounts.id, input.expectedTransferAccountId),
+              eq(accounts.planId, planId),
+            ),
+          )
+          .limit(1);
+        if (!dstAcc) {
+          throw new HttpError(
+            404,
+            "Destination account not found",
+            "DESTINATION_ACCOUNT_NOT_FOUND",
+          );
+        }
+        if (input.rejectClosedAccount && dstAcc.closed) {
+          throw new HttpError(
+            409,
+            "Destination account was closed while you were offline",
+            "DESTINATION_ACCOUNT_CLOSED",
+          );
+        }
+        if (
+          !resolvedPayee?.isTransferPayee ||
+          resolvedPayee.transferAccountId !== dstAcc.id
+        ) {
+          const [transferPayee] = await tx
+            .select()
+            .from(payees)
+            .where(
+              and(
+                eq(payees.planId, planId),
+                eq(payees.transferAccountId, dstAcc.id),
+                eq(payees.isTransferPayee, true),
+              ),
+            )
+            .limit(1);
+          if (!transferPayee) {
+            throw new HttpError(
+              404,
+              "Destination account not found",
+              "DESTINATION_ACCOUNT_NOT_FOUND",
+            );
+          }
+          resolvedPayee = transferPayee;
+        }
+      }
+
+      // Single (non-split) Transfer between accounts (FR-062)
+      if (!isSplit && resolvedPayee?.isTransferPayee && resolvedPayee.transferAccountId) {
+        const dstAccountId = resolvedPayee.transferAccountId;
+        if (dstAccountId === srcAcc.id) {
+          throw new HttpError(400, "Cannot transfer to the same account");
+        }
+
+        const [dstAcc] = await tx
+          .select()
+          .from(accounts)
+          .where(and(eq(accounts.id, dstAccountId), eq(accounts.planId, planId)))
+          .limit(1);
+        if (!dstAcc) {
+          throw new HttpError(
+            404,
+            "Destination account not found",
+            "DESTINATION_ACCOUNT_NOT_FOUND",
+          );
+        }
+        if (input.rejectClosedAccount && dstAcc.closed) {
+          throw new HttpError(
+            409,
+            "Destination account was closed while you were offline",
+            "DESTINATION_ACCOUNT_CLOSED",
+          );
+        }
+
+        const dstOnBudget = isOnBudgetAccount(dstAcc.accountGroup);
+        const needsCategory = srcOnBudget !== dstOnBudget;
+        const srcCategoryId = needsCategory && srcOnBudget ? (input.categoryId ?? null) : null;
+        const dstCategoryId = needsCategory && dstOnBudget ? (input.categoryId ?? null) : null;
+        if (needsCategory) {
+          await assertCategoryExists(tx, planId, input.categoryId);
+        }
+
+        const reversePayeeId = await getTransferPayeeForAccount(tx, planId, srcAcc.id);
+
+        const [srcTx] = await tx
+          .insert(transactions)
+          .values({
+            planId,
+            accountId: srcAcc.id,
+            date: input.date,
+            payeeId: resolvedPayee.id,
+            categoryId: srcCategoryId,
+            memo: input.memo ?? "",
+            amountMilliunits: input.amountMilliunits,
+            cleared: input.cleared ?? "uncleared",
+            approved: input.approved ?? true,
+            flagColor: input.flagColor ?? null,
+            isSplit: false,
+            clientMutationId,
+          })
+          .returning();
+
+        const [dstTx] = await tx
+          .insert(transactions)
+          .values({
+            planId,
+            accountId: dstAcc.id,
+            date: input.date,
+            payeeId: reversePayeeId,
+            categoryId: dstCategoryId,
+            memo: input.memo ?? "",
+            amountMilliunits: -input.amountMilliunits,
+            cleared: input.peerCleared ?? "uncleared",
+            approved: true,
+            flagColor: input.flagColor ?? null,
+            isSplit: false,
+            transferTransactionId: srcTx!.id,
+          })
+          .returning();
+
+        await tx
+          .update(transactions)
+          .set({ transferTransactionId: dstTx!.id })
+          .where(eq(transactions.id, srcTx!.id));
+
+        return { id: srcTx!.id };
+      }
+
+      const resolvedCategoryId =
+        isSplit || !srcOnBudget ? null : (input.categoryId ?? null);
+      await assertCategoryExists(tx, planId, resolvedCategoryId);
+
+      // Standard or Split transaction
+      const [created] = await tx
         .insert(transactions)
         .values({
           planId,
           accountId: srcAcc.id,
           date: input.date,
-          payeeId: resolvedPayee.id,
-          categoryId: srcCategoryId,
+          payeeId: resolvedPayee?.id ?? null,
+          categoryId: resolvedCategoryId,
           memo: input.memo ?? "",
           amountMilliunits: input.amountMilliunits,
           cleared: input.cleared ?? "uncleared",
           approved: input.approved ?? true,
           flagColor: input.flagColor ?? null,
-          isSplit: false,
+          isSplit,
+          clientMutationId,
         })
         .returning();
 
-      const [dstTx] = await tx
-        .insert(transactions)
-        .values({
-          planId,
-          accountId: dstAcc.id,
-          date: input.date,
-          payeeId: reversePayeeId,
-          categoryId: dstCategoryId,
-          memo: input.memo ?? "",
-          amountMilliunits: -input.amountMilliunits,
-          cleared: input.peerCleared ?? "uncleared",
-          approved: true,
-          flagColor: input.flagColor ?? null,
-          isSplit: false,
-          transferTransactionId: srcTx!.id,
-        })
-        .returning();
+      if (isSplit && input.subTransactions) {
+        const reversePayeeId = await getTransferPayeeForAccount(tx, planId, srcAcc.id);
 
-      await tx
-        .update(transactions)
-        .set({ transferTransactionId: dstTx!.id })
-        .where(eq(transactions.id, srcTx!.id));
+        for (const sub of input.subTransactions) {
+          const subPayee = await resolvePayee(
+            tx,
+            planId,
+            sub.payeeId,
+            sub.payeeName,
+          );
 
-      return { id: srcTx!.id };
-    }
+          let peerTxId: string | null = null;
+          let subCategoryId: string | null = srcOnBudget
+            ? (sub.categoryId ?? null)
+            : null;
 
-    // Standard or Split transaction
-    const [created] = await tx
-      .insert(transactions)
-      .values({
-        planId,
-        accountId: srcAcc.id,
-        date: input.date,
-        payeeId: resolvedPayee?.id ?? null,
-        categoryId: isSplit || !srcOnBudget ? null : (input.categoryId ?? null),
-        memo: input.memo ?? "",
-        amountMilliunits: input.amountMilliunits,
-        cleared: input.cleared ?? "uncleared",
-        approved: input.approved ?? true,
-        flagColor: input.flagColor ?? null,
-        isSplit,
-      })
-      .returning();
+          if (subPayee?.isTransferPayee && subPayee.transferAccountId) {
+            if (subPayee.transferAccountId === srcAcc.id) {
+              throw new HttpError(400, "Cannot transfer split row to the same account");
+            }
+            const [dstAcc] = await tx
+              .select()
+              .from(accounts)
+              .where(
+                and(
+                  eq(accounts.id, subPayee.transferAccountId),
+                  eq(accounts.planId, planId),
+                ),
+              )
+              .limit(1);
 
-    if (isSplit && input.subTransactions) {
-      const reversePayeeId = await getTransferPayeeForAccount(tx, planId, srcAcc.id);
+            if (dstAcc) {
+              const dstOnBudget = isOnBudgetAccount(dstAcc.accountGroup);
+              const bothOnBudget = srcOnBudget && dstOnBudget;
+              if (bothOnBudget) subCategoryId = null;
 
-      for (const sub of input.subTransactions) {
-        const subPayee = await resolvePayee(
-          tx,
-          planId,
-          sub.payeeId,
-          sub.payeeName,
-        );
+              const [insertedSub] = await tx
+                .insert(subTransactions)
+                .values({
+                  planId,
+                  transactionId: created!.id,
+                  categoryId: subCategoryId,
+                  payeeId: subPayee.id,
+                  memo: sub.memo ?? "",
+                  amountMilliunits: sub.amountMilliunits,
+                })
+                .returning();
 
-        let peerTxId: string | null = null;
-        let subCategoryId: string | null = srcOnBudget
-          ? (sub.categoryId ?? null)
-          : null;
+              const [dstTx] = await tx
+                .insert(transactions)
+                .values({
+                  planId,
+                  accountId: dstAcc.id,
+                  date: input.date,
+                  payeeId: reversePayeeId,
+                  categoryId: !srcOnBudget && dstOnBudget ? (sub.categoryId ?? null) : null,
+                  memo: sub.memo || input.memo || "",
+                  amountMilliunits: -sub.amountMilliunits,
+                  cleared: sub.peerCleared ?? "uncleared",
+                  approved: true,
+                  isSplit: false,
+                  transferTransactionId: created!.id,
+                  transferSubTransactionId: insertedSub!.id,
+                })
+                .returning();
 
-        if (subPayee?.isTransferPayee && subPayee.transferAccountId) {
-          if (subPayee.transferAccountId === srcAcc.id) {
-            throw new HttpError(400, "Cannot transfer split row to the same account");
+              peerTxId = dstTx!.id;
+              await tx
+                .update(subTransactions)
+                .set({ transferTransactionId: peerTxId })
+                .where(eq(subTransactions.id, insertedSub!.id));
+              continue;
+            }
           }
-          const [dstAcc] = await tx
-            .select()
-            .from(accounts)
-            .where(
-              and(
-                eq(accounts.id, subPayee.transferAccountId),
-                eq(accounts.planId, planId),
-              ),
-            )
-            .limit(1);
 
-          if (dstAcc) {
-            const dstOnBudget = isOnBudgetAccount(dstAcc.accountGroup);
-            const bothOnBudget = srcOnBudget && dstOnBudget;
-            if (bothOnBudget) subCategoryId = null;
-
-            const [insertedSub] = await tx
-              .insert(subTransactions)
-              .values({
-                planId,
-                transactionId: created!.id,
-                categoryId: subCategoryId,
-                payeeId: subPayee.id,
-                memo: sub.memo ?? "",
-                amountMilliunits: sub.amountMilliunits,
-              })
-              .returning();
-
-            const [dstTx] = await tx
-              .insert(transactions)
-              .values({
-                planId,
-                accountId: dstAcc.id,
-                date: input.date,
-                payeeId: reversePayeeId,
-                categoryId: !srcOnBudget && dstOnBudget ? (sub.categoryId ?? null) : null,
-                memo: sub.memo || input.memo || "",
-                amountMilliunits: -sub.amountMilliunits,
-                cleared: sub.peerCleared ?? "uncleared",
-                approved: true,
-                isSplit: false,
-                transferTransactionId: created!.id,
-                transferSubTransactionId: insertedSub!.id,
-              })
-              .returning();
-
-            peerTxId = dstTx!.id;
-            await tx
-              .update(subTransactions)
-              .set({ transferTransactionId: peerTxId })
-              .where(eq(subTransactions.id, insertedSub!.id));
-            continue;
-          }
+          await tx.insert(subTransactions).values({
+            planId,
+            transactionId: created!.id,
+            categoryId: subCategoryId,
+            payeeId: subPayee?.id ?? null,
+            memo: sub.memo ?? "",
+            amountMilliunits: sub.amountMilliunits,
+            transferTransactionId: peerTxId,
+          });
         }
+      }
 
-        await tx.insert(subTransactions).values({
-          planId,
-          transactionId: created!.id,
-          categoryId: subCategoryId,
-          payeeId: subPayee?.id ?? null,
-          memo: sub.memo ?? "",
-          amountMilliunits: sub.amountMilliunits,
-          transferTransactionId: peerTxId,
-        });
+      return { id: created!.id };
+    });
+  } catch (err) {
+    if (clientMutationId && isClientMutationUniqueViolation(err)) {
+      const [existing] = await db
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.planId, planId),
+            eq(transactions.clientMutationId, clientMutationId),
+          ),
+        )
+        .limit(1);
+      if (existing) {
+        return { id: existing.id, deduplicated: true };
       }
     }
-
-    return { id: created!.id };
-  });
+    throw err;
+  }
 }
 
 async function cleanupPairedTransfers(

@@ -35,6 +35,9 @@ const createTxSchema = z.object({
     .optional(),
   isSplit: z.boolean().optional(),
   subTransactions: z.array(subTxSchema).optional(),
+  clientMutationId: z.string().uuid().nullable().optional(),
+  rejectClosedAccount: z.boolean().optional(),
+  expectedTransferAccountId: z.string().uuid().nullable().optional(),
 });
 
 export async function GET(
@@ -83,7 +86,7 @@ export async function POST(
         amountMilliunits: parseMilliunits(s.amountMilliunits),
       })),
     });
-    return jsonOk(created, 201);
+    return jsonOk(created, created.deduplicated ? 200 : 201);
   } catch (err) {
     return handleRouteError(err);
   }

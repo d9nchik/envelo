@@ -6,26 +6,50 @@
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#020617" media="(prefers-color-scheme: dark)" />
-    <title>Offline — Envelo</title>
+    <meta
+      name="theme-color"
+      content="#f8fafc"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#020617"
+      media="(prefers-color-scheme: dark)"
+    />
+    <title>Offline Quick Add — Envelo</title>
     <style>
       :root {
         --bg: #f8fafc;
         --card: #ffffff;
+        --subtle: #f1f5f9;
         --border: #e2e8f0;
         --text: #0f172a;
         --muted: #64748b;
         --accent: #0d9488;
         --accent-hover: #0f766e;
+        --amber-bg: #fffbeb;
+        --amber-border: #fde68a;
+        --amber-text: #92400e;
+        --green-bg: #ecfdf5;
+        --green-border: #a7f3d0;
+        --green-text: #065f46;
+        --rose-text: #be123c;
       }
       @media (prefers-color-scheme: dark) {
         :root {
           --bg: #020617;
           --card: #0f172a;
+          --subtle: #1e293b;
           --border: #1e293b;
           --text: #f1f5f9;
           --muted: #94a3b8;
+          --amber-bg: #291d06;
+          --amber-border: #78350f;
+          --amber-text: #fde68a;
+          --green-bg: #052e23;
+          --green-border: #065f46;
+          --green-text: #a7f3d0;
+          --rose-text: #fda4af;
         }
       }
       * {
@@ -39,68 +63,1033 @@
           Roboto, sans-serif;
         background: var(--bg);
         color: var(--text);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: max(1.5rem, env(safe-area-inset-top)) 1.25rem
-          max(1.5rem, env(safe-area-inset-bottom));
         -webkit-font-smoothing: antialiased;
       }
-      .card {
+      body {
+        padding: max(1rem, env(safe-area-inset-top)) 1rem
+          max(1.5rem, env(safe-area-inset-bottom));
+        display: flex;
+        justify-content: center;
+      }
+      .shell {
         width: 100%;
-        max-width: 24rem;
+        max-width: 28rem;
+      }
+      .card {
         background: var(--card);
         border: 1px solid var(--border);
         border-radius: 1.5rem;
-        padding: 2rem 1.5rem;
-        text-align: center;
+        padding: 1.5rem;
         box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
       }
+      .center {
+        text-align: center;
+      }
       .logo {
-        width: 4rem;
-        height: 4rem;
-        margin: 0 auto 1.25rem;
-        border-radius: 1rem;
+        width: 3.5rem;
+        height: 3.5rem;
+        margin: 0 auto 1rem;
+        border-radius: 0.9rem;
         display: block;
       }
-      h1 {
-        margin: 0 0 0.5rem;
-        font-size: 1.25rem;
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        margin-bottom: 1rem;
+      }
+      .header-logo {
+        width: 2.5rem;
+        height: 2.5rem;
+        border-radius: 0.75rem;
+        flex-shrink: 0;
+      }
+      .title {
+        margin: 0;
+        font-size: 1.05rem;
         font-weight: 800;
         letter-spacing: -0.02em;
       }
-      p {
-        margin: 0 0 1.5rem;
-        font-size: 0.875rem;
-        line-height: 1.5;
+      .subtitle {
+        margin: 0.15rem 0 0;
+        font-size: 0.75rem;
         color: var(--muted);
       }
-      button {
+      .banner {
+        border-radius: 1rem;
+        padding: 0.7rem 0.9rem;
+        font-size: 0.78rem;
+        line-height: 1.4;
+        margin-bottom: 1rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+      }
+      .banner-amber {
+        background: var(--amber-bg);
+        border: 1px solid var(--amber-border);
+        color: var(--amber-text);
+      }
+      .banner-green {
+        background: var(--green-bg);
+        border: 1px solid var(--green-border);
+        color: var(--green-text);
+      }
+      .pill-switch {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.25rem;
+        background: var(--subtle);
+        border: 1px solid var(--border);
+        border-radius: 9999px;
+        padding: 0.25rem;
+        margin-bottom: 1rem;
+      }
+      .pill-btn {
+        border: 0;
+        border-radius: 9999px;
+        padding: 0.55rem 0.75rem;
+        font-size: 0.82rem;
+        font-weight: 700;
+        cursor: pointer;
+        background: transparent;
+        color: var(--muted);
+      }
+      .pill-btn.active-outflow {
+        background: #0f172a;
+        color: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        .pill-btn.active-outflow {
+          background: var(--accent);
+        }
+      }
+      .pill-btn.active-inflow {
+        background: #059669;
+        color: #ffffff;
+      }
+      .amount-wrap {
+        display: flex;
+        align-items: baseline;
+        justify-content: center;
+        gap: 0.35rem;
+        margin-bottom: 1rem;
+      }
+      .currency-sym {
+        font-size: 1.5rem;
+        font-weight: 700;
+        color: var(--muted);
+      }
+      .amount-input {
+        width: 11rem;
+        border: 0;
+        border-bottom: 2px solid var(--border);
+        background: transparent;
+        color: var(--text);
+        font-size: 2.1rem;
+        font-weight: 800;
+        text-align: center;
+        padding: 0.2rem 0.25rem;
+        outline: none;
+        font-variant-numeric: tabular-nums;
+      }
+      .amount-input:focus {
+        border-bottom-color: var(--accent);
+      }
+      .field {
+        margin-bottom: 0.8rem;
+      }
+      .field label {
+        display: block;
+        font-size: 0.72rem;
+        font-weight: 700;
+        color: var(--muted);
+        margin-bottom: 0.3rem;
+      }
+      .field input[type="text"],
+      .field input[type="date"],
+      .field select {
+        width: 100%;
+        border: 1px solid var(--border);
+        border-radius: 0.75rem;
+        background: var(--card);
+        color: var(--text);
+        font-size: 0.9rem;
+        padding: 0.6rem 0.75rem;
+        outline: none;
+      }
+      .field input:focus,
+      .field select:focus {
+        border-color: var(--accent);
+      }
+      .row-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.65rem;
+      }
+      .toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0.5rem 0 0.9rem;
+        font-size: 0.85rem;
+        font-weight: 600;
+      }
+      .primary-btn {
         width: 100%;
         border: 0;
         border-radius: 9999px;
         background: var(--accent);
         color: #ffffff;
-        font-size: 0.9375rem;
+        font-size: 0.94rem;
         font-weight: 700;
-        padding: 0.875rem 1.25rem;
+        padding: 0.85rem 1.25rem;
         cursor: pointer;
       }
-      button:active {
+      .primary-btn:hover {
         background: var(--accent-hover);
-        transform: scale(0.99);
+      }
+      .primary-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .secondary-btn {
+        border: 1px solid var(--border);
+        border-radius: 9999px;
+        background: var(--card);
+        color: var(--text);
+        font-size: 0.78rem;
+        font-weight: 700;
+        padding: 0.45rem 0.85rem;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .queue-section {
+        margin-top: 1.25rem;
+      }
+      .queue-title {
+        font-size: 0.75rem;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--muted);
+        margin: 0 0 0.6rem 0.25rem;
+      }
+      .queue-item {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 1rem;
+        padding: 0.75rem 0.9rem;
+        margin-bottom: 0.55rem;
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.75rem;
+      }
+      .queue-payee {
+        font-size: 0.88rem;
+        font-weight: 700;
+      }
+      .queue-meta {
+        font-size: 0.74rem;
+        color: var(--muted);
+        margin-top: 0.15rem;
+      }
+      .queue-amt {
+        font-size: 0.88rem;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+      }
+      .remove-btn {
+        margin-top: 0.25rem;
+        border: 0;
+        background: transparent;
+        color: var(--rose-text);
+        font-size: 0.72rem;
+        font-weight: 700;
+        cursor: pointer;
+        padding: 0;
+      }
+      .status-toast {
+        margin-top: 0.75rem;
+        border-radius: 0.75rem;
+        padding: 0.55rem 0.8rem;
+        font-size: 0.8rem;
+        font-weight: 600;
+        text-align: center;
+      }
+      .hidden {
+        display: none !important;
       }
     </style>
   </head>
   <body>
-    <main class="card">
-      <img src="/icon-192.png" alt="Envelo" class="logo" />
-      <h1>You&rsquo;re offline</h1>
-      <p>
-        Envelo needs a connection to sync your latest budget balances and
-        transactions. Reconnect and try again.
-      </p>
-      <button type="button" onclick="window.location.reload()">Try Again</button>
+    <main class="shell">
+      <!-- Fallback card when no cached plan exists yet -->
+      <section id="fallback-view" class="card center">
+        <img src="/icon-192.png" alt="Envelo" class="logo" />
+        <h1 class="title" style="font-size: 1.25rem; margin-bottom: 0.5rem">
+          You&rsquo;re offline
+        </h1>
+        <p style="margin: 0 0 1.4rem; font-size: 0.875rem; line-height: 1.5; color: var(--muted)">
+          Connect to Envelo once while signed in to cache your accounts,
+          categories, and payees for offline expense logging.
+        </p>
+        <button type="button" class="primary-btn" onclick="window.location.reload()">
+          Try Again
+        </button>
+      </section>
+
+      <!-- Self-contained Offline Quick Add view -->
+      <section id="offline-app" class="hidden">
+        <div id="online-banner" class="banner banner-green hidden">
+          <span><strong>Back online!</strong> Open Envelo to sync your queued entries.</span>
+          <button type="button" id="open-envelo-btn" class="secondary-btn">
+            Open &amp; Sync
+          </button>
+        </div>
+
+        <div class="card">
+          <div class="header">
+            <img src="/icon-192.png" alt="Envelo" class="header-logo" />
+            <div style="min-width: 0; flex: 1">
+              <h1 id="plan-title" class="title">Envelo Offline</h1>
+              <p id="cache-age" class="subtitle">Offline Quick Add</p>
+            </div>
+            <button type="button" id="retry-conn-btn" class="secondary-btn">
+              Reconnect
+            </button>
+          </div>
+
+          <div class="banner banner-amber">
+            <span>
+              Expenses saved here are stored securely on this device and sync
+              automatically once you reconnect.
+            </span>
+          </div>
+
+          <form id="tx-form" autocomplete="off">
+            <div class="pill-switch">
+              <button
+                type="button"
+                id="btn-outflow"
+                class="pill-btn active-outflow"
+              >
+                &minus; Spending
+              </button>
+              <button type="button" id="btn-inflow" class="pill-btn">
+                + Inflow
+              </button>
+            </div>
+
+            <div class="amount-wrap">
+              <span id="sym-before" class="currency-sym">$</span>
+              <input
+                id="amount-input"
+                class="amount-input"
+                type="text"
+                inputmode="decimal"
+                placeholder="0.00"
+                aria-label="Transaction Amount"
+                required
+              />
+              <span id="sym-after" class="currency-sym hidden">$</span>
+            </div>
+
+            <div class="field">
+              <label for="payee-input">Payee</label>
+              <input
+                id="payee-input"
+                type="text"
+                list="payee-list"
+                placeholder="Coffee Shop, Groceries..."
+              />
+              <datalist id="payee-list"></datalist>
+            </div>
+
+            <div id="category-field" class="field">
+              <label for="category-select">Category</label>
+              <select id="category-select"></select>
+            </div>
+
+            <div class="row-2">
+              <div class="field">
+                <label for="account-select">Account</label>
+                <select id="account-select" required></select>
+              </div>
+              <div class="field">
+                <label for="date-input">Date</label>
+                <input id="date-input" type="date" required />
+              </div>
+            </div>
+
+            <div class="row-2">
+              <div class="field">
+                <label for="memo-input">Memo</label>
+                <input
+                  id="memo-input"
+                  type="text"
+                  placeholder="Optional note..."
+                />
+              </div>
+              <div class="field">
+                <label for="flag-select">Flag</label>
+                <select id="flag-select"></select>
+              </div>
+            </div>
+
+            <label class="toggle-row" for="cleared-checkbox">
+              <span>Mark as Cleared</span>
+              <input id="cleared-checkbox" type="checkbox" checked />
+            </label>
+
+            <button type="submit" id="save-btn" class="primary-btn">
+              Save to Offline Queue
+            </button>
+
+            <div id="form-feedback" class="status-toast hidden"></div>
+          </form>
+        </div>
+
+        <div id="queue-section" class="queue-section hidden">
+          <h2 id="queue-heading" class="queue-title">Queued for Sync</h2>
+          <div id="queue-list"></div>
+        </div>
+      </section>
     </main>
+
+    <script>
+      (function () {
+        var DB_NAME = "envelo-offline";
+        var DB_VERSION = 1;
+        var STORE_META = "meta";
+        var STORE_PLAN_CACHE = "planCache";
+        var STORE_OUTBOX = "outbox";
+        var SYNC_TAG = "envelo-tx-outbox";
+        var CURRENCY_SYMBOLS = {
+          USD: "$",
+          EUR: "€",
+          GBP: "£",
+          CAD: "CA$",
+          AUD: "A$",
+          JPY: "¥",
+          CHF: "CHF",
+          UAH: "₴",
+          PLN: "zł",
+          SEK: "kr",
+          NOK: "kr",
+          DKK: "kr",
+          INR: "₹",
+          BRL: "R$",
+          MXN: "MX$",
+          NZD: "NZ$",
+          SGD: "S$",
+          HKD: "HK$",
+          CZK: "Kč",
+          TRY: "₺",
+          ZAR: "R",
+        };
+
+        var state = {
+          db: null,
+          context: null,
+          cache: null,
+          flow: "outflow",
+        };
+
+        function randomUuid() {
+          if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+            return crypto.randomUUID();
+          }
+          return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+            var r = (Math.random() * 16) | 0;
+            var v = c === "x" ? r : (r & 0x3) | 0x8;
+            return v.toString(16);
+          });
+        }
+
+        function todayIso() {
+          var d = new Date();
+          var y = d.getFullYear();
+          var m = String(d.getMonth() + 1).padStart(2, "0");
+          var day = String(d.getDate()).padStart(2, "0");
+          return y + "-" + m + "-" + day;
+        }
+
+        function currentMonthKey() {
+          return todayIso().slice(0, 7);
+        }
+
+        function relativeAge(iso) {
+          if (!iso) return "recently";
+          var ts = Date.parse(iso);
+          if (isNaN(ts)) return "recently";
+          var sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+          if (sec < 45) return "just now";
+          var min = Math.floor(sec / 60);
+          if (min < 60) return min + "m ago";
+          var hr = Math.floor(min / 60);
+          if (hr < 24) return hr + "h ago";
+          return Math.floor(hr / 24) + "d ago";
+        }
+
+        function currencySymbol(code) {
+          return CURRENCY_SYMBOLS[code] || code || "$";
+        }
+
+        function formatMilli(milliStr, plan) {
+          var n = BigInt(milliStr || "0");
+          var neg = n < 0n;
+          var abs = neg ? -n : n;
+          var units = abs / 1000n;
+          var cents = (abs % 1000n) / 10n;
+          var sym = currencySymbol(plan.currencyCode);
+          var num = units.toString() + "." + cents.toString().padStart(2, "0");
+          var formatted =
+            plan.currencyPlacement === "after" ? num + " " + sym : sym + num;
+          return neg ? "-" + formatted : formatted;
+        }
+
+        function parseAmountToMilli(raw) {
+          var cleaned = String(raw || "")
+            .trim()
+            .replace(/[^\d.,]/g, "");
+          if (!cleaned) return 0n;
+          var lastDot = cleaned.lastIndexOf(".");
+          var lastComma = cleaned.lastIndexOf(",");
+          var decSep = "";
+          if (lastDot !== -1 && lastComma !== -1) {
+            decSep = lastDot > lastComma ? "." : ",";
+          } else if (lastComma !== -1) {
+            var afterComma = cleaned.slice(lastComma + 1);
+            decSep = afterComma.length <= 2 ? "," : "";
+          } else if (lastDot !== -1) {
+            decSep = ".";
+          }
+
+          var intPart = cleaned;
+          var fracPart = "";
+          if (decSep) {
+            var idx = cleaned.lastIndexOf(decSep);
+            intPart = cleaned.slice(0, idx).replace(/[.,]/g, "");
+            fracPart = cleaned.slice(idx + 1).replace(/[.,]/g, "");
+          } else {
+            intPart = cleaned.replace(/[.,]/g, "");
+          }
+          if (!intPart && !fracPart) return 0n;
+          var whole = BigInt(intPart || "0");
+          var fracPadded = (fracPart + "000").slice(0, 3);
+          return whole * 1000n + BigInt(fracPadded);
+        }
+
+        function openDb() {
+          return new Promise(function (resolve, reject) {
+            if (!window.indexedDB) {
+              reject(new Error("IndexedDB unavailable"));
+              return;
+            }
+            var req = window.indexedDB.open(DB_NAME, DB_VERSION);
+            req.onupgradeneeded = function () {
+              var db = req.result;
+              if (!db.objectStoreNames.contains(STORE_META)) {
+                db.createObjectStore(STORE_META, { keyPath: "key" });
+              }
+              if (!db.objectStoreNames.contains(STORE_PLAN_CACHE)) {
+                db.createObjectStore(STORE_PLAN_CACHE, {
+                  keyPath: ["userId", "planId"],
+                });
+              }
+              if (!db.objectStoreNames.contains(STORE_OUTBOX)) {
+                var ob = db.createObjectStore(STORE_OUTBOX, {
+                  keyPath: "clientMutationId",
+                });
+                ob.createIndex("by_user_plan", ["userId", "planId"], {
+                  unique: false,
+                });
+                ob.createIndex("by_status", "status", { unique: false });
+                ob.createIndex("by_created_at", "createdAt", { unique: false });
+              }
+            };
+            req.onsuccess = function () {
+              resolve(req.result);
+            };
+            req.onerror = function () {
+              reject(req.error || new Error("IndexedDB open failed"));
+            };
+          });
+        }
+
+        function idbGet(db, storeName, key) {
+          return new Promise(function (resolve, reject) {
+            var tx = db.transaction(storeName, "readonly");
+            var req = tx.objectStore(storeName).get(key);
+            req.onsuccess = function () {
+              resolve(req.result || null);
+            };
+            req.onerror = function () {
+              reject(req.error);
+            };
+          });
+        }
+
+        function idbGetAll(db, storeName) {
+          return new Promise(function (resolve, reject) {
+            var tx = db.transaction(storeName, "readonly");
+            var req = tx.objectStore(storeName).getAll();
+            req.onsuccess = function () {
+              resolve(req.result || []);
+            };
+            req.onerror = function () {
+              reject(req.error);
+            };
+          });
+        }
+
+        function idbPut(db, storeName, value) {
+          return new Promise(function (resolve, reject) {
+            var tx = db.transaction(storeName, "readwrite");
+            tx.objectStore(storeName).put(value);
+            tx.oncomplete = function () {
+              resolve();
+            };
+            tx.onerror = function () {
+              reject(tx.error);
+            };
+          });
+        }
+
+        function idbDelete(db, storeName, key) {
+          return new Promise(function (resolve, reject) {
+            var tx = db.transaction(storeName, "readwrite");
+            tx.objectStore(storeName).delete(key);
+            tx.oncomplete = function () {
+              resolve();
+            };
+            tx.onerror = function () {
+              reject(tx.error);
+            };
+          });
+        }
+
+        function findMatchedPayee(nameText, accountId) {
+          var lower = String(nameText || "").trim().toLowerCase();
+          if (!lower || !state.cache) return null;
+          var payees = state.cache.payees || [];
+          for (var i = 0; i < payees.length; i++) {
+            var p = payees[i];
+            if (
+              p.name.toLowerCase() === lower &&
+              p.transferAccountId !== accountId
+            ) {
+              return p;
+            }
+          }
+          return null;
+        }
+
+        function updateCategoryVisibility() {
+          var accountSelect = document.getElementById("account-select");
+          var payeeInput = document.getElementById("payee-input");
+          var catField = document.getElementById("category-field");
+          var catSelect = document.getElementById("category-select");
+          var accId = accountSelect.value;
+          var accounts = state.cache.accounts || [];
+          var srcAcc = accounts.find(function (a) {
+            return a.id === accId;
+          });
+          var srcOnBudget = srcAcc ? Boolean(srcAcc.onBudget) : true;
+          var matched = findMatchedPayee(payeeInput.value, accId);
+          var dstAcc =
+            matched && matched.isTransferPayee && matched.transferAccountId
+              ? accounts.find(function (a) {
+                  return a.id === matched.transferAccountId;
+                })
+              : null;
+          var bothOnBudgetTransfer = Boolean(
+            matched && matched.isTransferPayee && srcOnBudget && dstAcc && dstAcc.onBudget,
+          );
+          var hideCat = !srcOnBudget || bothOnBudgetTransfer;
+          catField.classList.toggle("hidden", hideCat);
+          if (hideCat) {
+            catSelect.value = "";
+          } else if (matched && !catSelect.value) {
+            var suggested =
+              matched.effectiveAutoCategoryId !== undefined
+                ? matched.effectiveAutoCategoryId
+                : matched.autoCategoryId;
+            if (suggested) catSelect.value = suggested;
+          }
+        }
+
+        function renderQueue() {
+          idbGetAll(state.db, STORE_OUTBOX).then(function (all) {
+            var items = all
+              .filter(function (i) {
+                return i.userId === state.context.userId;
+              })
+              .sort(function (a, b) {
+                return b.createdAt.localeCompare(a.createdAt);
+              });
+            var section = document.getElementById("queue-section");
+            var list = document.getElementById("queue-list");
+            var heading = document.getElementById("queue-heading");
+            list.innerHTML = "";
+            if (items.length === 0) {
+              section.classList.add("hidden");
+              return;
+            }
+            section.classList.remove("hidden");
+            heading.textContent = "Queued for Sync (" + items.length + ")";
+            items.forEach(function (item) {
+              var row = document.createElement("div");
+              row.className = "queue-item";
+
+              var left = document.createElement("div");
+              var payee = document.createElement("div");
+              payee.className = "queue-payee";
+              payee.textContent =
+                (item.display && item.display.payeeLabel) || "No Payee";
+              var meta = document.createElement("div");
+              meta.className = "queue-meta";
+              var parts = [
+                (item.display && item.display.accountName) || "Account",
+              ];
+              if (item.display && item.display.categoryLabel) {
+                parts.push(item.display.categoryLabel);
+              }
+              parts.push(item.payload.date);
+              meta.textContent = parts.join(" · ");
+              left.appendChild(payee);
+              left.appendChild(meta);
+
+              var right = document.createElement("div");
+              right.style.textAlign = "right";
+              var amt = document.createElement("div");
+              amt.className = "queue-amt";
+              amt.textContent = formatMilli(
+                item.payload.amountMilliunits,
+                state.cache.plan,
+              );
+              var rm = document.createElement("button");
+              rm.type = "button";
+              rm.className = "remove-btn";
+              rm.textContent = "Remove";
+              rm.addEventListener("click", function () {
+                idbDelete(state.db, STORE_OUTBOX, item.clientMutationId).then(
+                  renderQueue,
+                );
+              });
+              right.appendChild(amt);
+              right.appendChild(rm);
+
+              row.appendChild(left);
+              row.appendChild(right);
+              list.appendChild(row);
+            });
+          });
+        }
+
+        function showFeedback(text, isError) {
+          var el = document.getElementById("form-feedback");
+          el.textContent = text;
+          el.className =
+            "status-toast " + (isError ? "banner-amber" : "banner-green");
+          el.classList.remove("hidden");
+          setTimeout(function () {
+            el.classList.add("hidden");
+          }, 3500);
+        }
+
+        function checkOnlineAndRevealBanner() {
+          fetch("/api/health", { cache: "no-store" })
+            .then(function (res) {
+              if (res.ok) {
+                document
+                  .getElementById("online-banner")
+                  .classList.remove("hidden");
+              }
+            })
+            .catch(function () {});
+        }
+
+        function hydrateApp() {
+          var plan = state.cache.plan;
+          var accounts = (state.cache.accounts || []).filter(function (a) {
+            return !a.closed;
+          });
+          if (accounts.length === 0) return false;
+
+          document.getElementById("fallback-view").classList.add("hidden");
+          document.getElementById("offline-app").classList.remove("hidden");
+
+          document.getElementById("plan-title").textContent =
+            plan.name || "Envelo Offline";
+          document.getElementById("cache-age").textContent =
+            "Offline Quick Add · Balances cached " +
+            relativeAge(state.cache.cachedAt);
+
+          var sym = currencySymbol(plan.currencyCode);
+          var symBefore = document.getElementById("sym-before");
+          var symAfter = document.getElementById("sym-after");
+          symBefore.textContent = sym;
+          symAfter.textContent = sym;
+          symBefore.classList.toggle("hidden", plan.currencyPlacement === "after");
+          symAfter.classList.toggle("hidden", plan.currencyPlacement !== "after");
+
+          // Populate accounts
+          var accSel = document.getElementById("account-select");
+          accSel.innerHTML = "";
+          accounts.forEach(function (acc) {
+            var opt = document.createElement("option");
+            opt.value = acc.id;
+            opt.textContent = acc.name;
+            accSel.appendChild(opt);
+          });
+
+          // Populate payees datalist
+          var payeeList = document.getElementById("payee-list");
+          payeeList.innerHTML = "";
+          (state.cache.payees || []).forEach(function (p) {
+            var opt = document.createElement("option");
+            opt.value = p.name;
+            payeeList.appendChild(opt);
+          });
+
+          // Populate categories grouped by groupName with cached available balances
+          var catSel = document.getElementById("category-select");
+          catSel.innerHTML = "";
+          var emptyOpt = document.createElement("option");
+          emptyOpt.value = "";
+          emptyOpt.textContent = "Category Needed (Uncategorized)";
+          catSel.appendChild(emptyOpt);
+
+          var groups = {};
+          var groupOrder = [];
+          (state.cache.categories || []).forEach(function (c) {
+            if (c.isCreditCardPayment || c.hidden) return;
+            var gName = c.isRta ? "Inflow" : c.groupName || "Categories";
+            if (!groups[gName]) {
+              groups[gName] = [];
+              groupOrder.push(gName);
+            }
+            groups[gName].push(c);
+          });
+          groupOrder.forEach(function (gName) {
+            var og = document.createElement("optgroup");
+            og.label = gName;
+            groups[gName].forEach(function (c) {
+              var opt = document.createElement("option");
+              opt.value = c.id;
+              var bal =
+                c.availableMilliunits !== undefined
+                  ? " (" + formatMilli(c.availableMilliunits, plan) + ")"
+                  : "";
+              opt.textContent = c.name + bal;
+              og.appendChild(opt);
+            });
+            catSel.appendChild(og);
+          });
+
+          // Populate flags
+          var flagSel = document.getElementById("flag-select");
+          flagSel.innerHTML = "";
+          var noneOpt = document.createElement("option");
+          noneOpt.value = "";
+          noneOpt.textContent = "None";
+          flagSel.appendChild(noneOpt);
+          var flagLabels = state.cache.flagLabels || {};
+          ["red", "orange", "yellow", "green", "blue", "purple"].forEach(
+            function (fc) {
+              var opt = document.createElement("option");
+              opt.value = fc;
+              opt.textContent = flagLabels[fc] || fc;
+              flagSel.appendChild(opt);
+            },
+          );
+
+          document.getElementById("date-input").value = todayIso();
+
+          // Wire events
+          var btnOut = document.getElementById("btn-outflow");
+          var btnIn = document.getElementById("btn-inflow");
+          btnOut.addEventListener("click", function () {
+            state.flow = "outflow";
+            btnOut.className = "pill-btn active-outflow";
+            btnIn.className = "pill-btn";
+          });
+          btnIn.addEventListener("click", function () {
+            state.flow = "inflow";
+            btnIn.className = "pill-btn active-inflow";
+            btnOut.className = "pill-btn";
+          });
+
+          accSel.addEventListener("change", updateCategoryVisibility);
+          document
+            .getElementById("payee-input")
+            .addEventListener("change", updateCategoryVisibility);
+          document
+            .getElementById("payee-input")
+            .addEventListener("blur", updateCategoryVisibility);
+
+          document
+            .getElementById("open-envelo-btn")
+            .addEventListener("click", function () {
+              window.location.href =
+                "/plans/" +
+                encodeURIComponent(state.context.planId) +
+                "/budget/" +
+                currentMonthKey();
+            });
+          document
+            .getElementById("retry-conn-btn")
+            .addEventListener("click", function () {
+              fetch("/api/health", { cache: "no-store" })
+                .then(function (res) {
+                  if (res.ok) {
+                    window.location.href =
+                      "/plans/" +
+                      encodeURIComponent(state.context.planId) +
+                      "/budget/" +
+                      currentMonthKey();
+                  } else {
+                    showFeedback("Still offline — stay right here to log expenses.", true);
+                  }
+                })
+                .catch(function () {
+                  showFeedback("Still offline — stay right here to log expenses.", true);
+                });
+            });
+
+          document
+            .getElementById("tx-form")
+            .addEventListener("submit", function (e) {
+              e.preventDefault();
+              var amountInput = document.getElementById("amount-input");
+              var amountMilli = parseAmountToMilli(amountInput.value);
+              if (amountMilli <= 0n) {
+                showFeedback("Please enter a valid amount.", true);
+                return;
+              }
+              var signed = state.flow === "outflow" ? -amountMilli : amountMilli;
+              var accId = accSel.value;
+              var accObj = accounts.find(function (a) {
+                return a.id === accId;
+              });
+              var payeeText = document.getElementById("payee-input").value.trim();
+              var matched = findMatchedPayee(payeeText, accId);
+              var isTransfer = Boolean(
+                matched && matched.isTransferPayee && matched.transferAccountId,
+              );
+              var catFieldHidden = document
+                .getElementById("category-field")
+                .classList.contains("hidden");
+              var catId = catFieldHidden ? null : catSel.value || null;
+              var catObj = catId
+                ? (state.cache.categories || []).find(function (c) {
+                    return c.id === catId;
+                  })
+                : null;
+              var nowIso = new Date().toISOString();
+              var item = {
+                clientMutationId: randomUuid(),
+                userId: state.context.userId,
+                planId: state.context.planId,
+                planName: plan.name || state.context.planName || "Budget",
+                payload: {
+                  accountId: accId,
+                  date: document.getElementById("date-input").value || todayIso(),
+                  payeeId: matched ? matched.id : null,
+                  payeeName: isTransfer
+                    ? null
+                    : matched
+                      ? matched.name
+                      : payeeText || null,
+                  expectedTransferAccountId: isTransfer
+                    ? matched.transferAccountId
+                    : null,
+                  categoryId: catId,
+                  memo: document.getElementById("memo-input").value.trim(),
+                  amountMilliunits: signed.toString(),
+                  cleared: document.getElementById("cleared-checkbox").checked
+                    ? "cleared"
+                    : "uncleared",
+                  flagColor: flagSel.value || null,
+                },
+                display: {
+                  accountName: accObj ? accObj.name : "Account",
+                  categoryLabel: catObj
+                    ? catObj.isRta
+                      ? catObj.name
+                      : (catObj.groupName ? catObj.groupName + ": " : "") +
+                        catObj.name
+                    : null,
+                  payeeLabel: matched ? matched.name : payeeText || null,
+                },
+                status: "pending",
+                conflictCode: null,
+                errorMessage: null,
+                attempts: 0,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              };
+
+              idbPut(state.db, STORE_OUTBOX, item)
+                .then(function () {
+                  amountInput.value = "";
+                  document.getElementById("payee-input").value = "";
+                  document.getElementById("memo-input").value = "";
+                  catSel.value = "";
+                  flagSel.value = "";
+                  updateCategoryVisibility();
+                  renderQueue();
+                  showFeedback("Saved offline — will sync once reconnected.", false);
+
+                  if ("serviceWorker" in navigator) {
+                    navigator.serviceWorker.ready
+                      .then(function (reg) {
+                        if (reg.sync && typeof reg.sync.register === "function") {
+                          return reg.sync.register(SYNC_TAG);
+                        }
+                      })
+                      .catch(function () {});
+                  }
+                })
+                .catch(function () {
+                  showFeedback("Could not save to local storage.", true);
+                });
+            });
+
+          updateCategoryVisibility();
+          renderQueue();
+
+          window.addEventListener("online", checkOnlineAndRevealBanner);
+          if (navigator.onLine) {
+            checkOnlineAndRevealBanner();
+          }
+          return true;
+        }
+
+        openDb()
+          .then(function (db) {
+            state.db = db;
+            return idbGet(db, STORE_META, "activeContext");
+          })
+          .then(function (ctx) {
+            if (!ctx || !ctx.userId || !ctx.planId) return null;
+            state.context = ctx;
+            return idbGet(state.db, STORE_PLAN_CACHE, [ctx.userId, ctx.planId]);
+          })
+          .then(function (cache) {
+            if (!cache) return;
+            state.cache = cache;
+            hydrateApp();
+          })
+          .catch(function () {
+            // Keep default fallback card visible
+          });
+      })();
+    </script>
   </body>
 </html>

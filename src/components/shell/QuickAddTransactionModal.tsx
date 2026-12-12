@@ -7,6 +7,7 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  CloudOff,
   Flag,
   Landmark,
   LayoutGrid,
@@ -23,14 +24,18 @@ import {
   type PlanDTO,
   type SidebarAccountDTO,
 } from "@/lib/types";
-import { todayIsoDate } from "@/domain/formatting";
+import { formatCategoryLabel, todayIsoDate } from "@/domain/formatting";
 import { getCurrencyInfo } from "@/domain/currencies";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { CategoryCombobox } from "@/components/register/CategoryCombobox";
 import { PayeeCombobox } from "@/components/register/PayeeCombobox";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { formatRelativeCacheAge } from "@/lib/offline/types";
+import { isNetworkError } from "@/lib/offline/sync";
+import { useToast } from "@/components/ui/UiFeedbackProvider";
 import { FLAG_COLOR_STYLES } from "./EditFlagsModal";
 import { usePlan } from "./PlanProvider";
+import { useOfflineSync } from "./OfflineSyncProvider";
 
 export interface QuickAddCreatedPayload {
   accountId: string;
@@ -61,6 +66,15 @@ export function QuickAddTransactionModal({
   ) => Promise<void>;
 }) {
   const { flagLabels } = usePlan();
+  const {
+    isOnline,
+    lastCachedAt,
+    getCachedPlanData,
+    saveFreshPlanCache,
+    queueQuickAddTransaction,
+    discardOutboxItem,
+  } = useOfflineSync();
+  const { toast } = useToast();
   const openAccounts = accounts.filter((a) => !a.closed);
   const currency = getCurrencyInfo(plan.currencyCode);
 
@@ -76,12 +90,15 @@ export function QuickAddTransactionModal({
   const [flagColor, setFlagColor] = useState<FlagColor | null>(null);
   const [categories, setCategories] = useState<CategoryOptionDTO[]>([]);
   const [payees, setPayees] = useState<PayeeOptionDTO[]>([]);
+  const [cachedAt, setCachedAt] = useState<string | null>(lastCachedAt);
+  const [usingCachedData, setUsingCachedData] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // FR-140: Reset all form state on open (including flow, categoryId, cleared, payeeId)
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setError(null);
     setFlow("outflow");
     setAmountMilli(0n);
@@ -92,23 +109,47 @@ export function QuickAddTransactionModal({
     setDate(todayIsoDate());
     setCleared("cleared");
     setFlagColor(null);
+    setUsingCachedData(!isOnline);
     const validAccount = openAccounts.some((a) => a.id === accountId);
     if ((!accountId || !validAccount) && openAccounts[0]) {
       setAccountId(openAccounts[0].id);
     }
 
-    Promise.all([
-      apiFetch<{ categories: CategoryOptionDTO[] }>(
-        `/api/plans/${plan.id}/categories?includeBalances=true`,
-      ),
-      apiFetch<{ payees: PayeeOptionDTO[] }>(`/api/plans/${plan.id}/payees`),
-    ])
-      .then(([cRes, pRes]) => {
-        setCategories(cRes.categories);
-        setPayees(pRes.payees);
-      })
-      .catch(() => {});
-  }, [open, plan.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    // 1. Immediately hydrate from IndexedDB cache so offline / flaky mobile opens instantaneously
+    void getCachedPlanData().then((cached) => {
+      if (cancelled || !cached) return;
+      setCategories((prev) => (prev.length === 0 ? cached.categories : prev));
+      setPayees((prev) => (prev.length === 0 ? cached.payees : prev));
+      setCachedAt(cached.cachedAt);
+    });
+
+    // 2. Refresh from network when online and persist updated snapshot
+    if (isOnline) {
+      Promise.all([
+        apiFetch<{ categories: CategoryOptionDTO[] }>(
+          `/api/plans/${plan.id}/categories?includeBalances=true`,
+        ),
+        apiFetch<{ payees: PayeeOptionDTO[] }>(`/api/plans/${plan.id}/payees`),
+      ])
+        .then(([cRes, pRes]) => {
+          if (cancelled) return;
+          setCategories(cRes.categories);
+          setPayees(pRes.payees);
+          setUsingCachedData(false);
+          setCachedAt(new Date().toISOString());
+          void saveFreshPlanCache(cRes.categories, pRes.payees);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setUsingCachedData(true);
+          }
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, plan.id, isOnline]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selectedAccount = openAccounts.find((a) => a.id === accountId);
   const isOnBudgetSource = selectedAccount?.onBudget ?? true;
@@ -133,29 +174,99 @@ export function QuickAddTransactionModal({
     if (!accountId || amountMilli <= 0n) return;
     setSaving(true);
     setError(null);
+
+    const signed = flow === "outflow" ? -amountMilli : amountMilli;
+    const isTransfer = Boolean(
+      matchedPayee?.isTransferPayee && matchedPayee.transferAccountId,
+    );
+    const clientMutationId = crypto.randomUUID();
+    const resolvedCategoryId = hideCategory ? null : categoryId || null;
+    const payload: QuickAddCreatedPayload = {
+      accountId,
+      date,
+      payeeId: matchedPayee?.id ?? null,
+      payeeName: matchedPayee ? null : payeeName.trim() || null,
+      categoryId: resolvedCategoryId,
+      memo: memo.trim(),
+      amountMilliunits: signed.toString(),
+      cleared,
+      flagColor,
+    };
+
+    const enqueueLocally = async () => {
+      const selectedCat = resolvedCategoryId
+        ? categories.find((c) => c.id === resolvedCategoryId)
+        : undefined;
+      await queueQuickAddTransaction({
+        clientMutationId,
+        payload: {
+          ...payload,
+          // Preserve fallback payee name for non-transfer payees in case the payee is deleted/merged offline
+          payeeName: isTransfer
+            ? null
+            : matchedPayee?.name ?? (payeeName.trim() || null),
+          expectedTransferAccountId: isTransfer
+            ? (matchedPayee?.transferAccountId ?? null)
+            : null,
+        },
+        display: {
+          accountName: selectedAccount?.name ?? "Account",
+          categoryLabel: selectedCat
+            ? formatCategoryLabel(
+                selectedCat.groupName,
+                selectedCat.name,
+                selectedCat.isRta,
+              )
+            : null,
+          payeeLabel: matchedPayee?.name ?? (payeeName.trim() || null),
+        },
+      });
+      toast({
+        tone: "info",
+        title: "Saved offline",
+        description: "Will sync automatically once you reconnect.",
+        onUndo: async () => {
+          await discardOutboxItem(clientMutationId);
+        },
+      });
+      onOpenChange(false);
+    };
+
     try {
-      const signed = flow === "outflow" ? -amountMilli : amountMilli;
-      const payload: QuickAddCreatedPayload = {
-        accountId,
-        date,
-        payeeId: matchedPayee?.id ?? null,
-        payeeName: matchedPayee ? null : payeeName.trim() || null,
-        categoryId: hideCategory ? null : categoryId || null,
-        memo: memo.trim(),
-        amountMilliunits: signed.toString(),
-        cleared,
-        flagColor,
-      };
+      const browserOffline =
+        !isOnline || (typeof navigator !== "undefined" && !navigator.onLine);
+      if (browserOffline) {
+        await enqueueLocally();
+        return;
+      }
+
       const created = await apiFetch<{ id: string }>(
         `/api/plans/${plan.id}/transactions`,
         {
           method: "POST",
-          body: JSON.stringify(payload),
+          body: JSON.stringify({
+            ...payload,
+            clientMutationId,
+            expectedTransferAccountId: isTransfer
+              ? (matchedPayee?.transferAccountId ?? null)
+              : null,
+          }),
         },
       );
       await onCreated(created.id, payload);
       onOpenChange(false);
     } catch (err) {
+      if (isNetworkError(err)) {
+        try {
+          await enqueueLocally();
+          return;
+        } catch {
+          setError(
+            "You appear to be offline and local offline storage is unavailable.",
+          );
+          return;
+        }
+      }
       setError(
         err instanceof ApiError ? err.message : "Failed to save transaction",
       );
@@ -263,6 +374,18 @@ export function QuickAddTransactionModal({
               className="flex min-h-0 flex-1 flex-col"
             >
               <div className="flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
+                {(!isOnline || usingCachedData) && (
+                  <div className="flex items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    <CloudOff className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>
+                      Offline mode
+                      {cachedAt
+                        ? ` · Balances cached ${formatRelativeCacheAge(cachedAt)}`
+                        : " · Transactions will queue and sync once reconnected"}
+                    </span>
+                  </div>
+                )}
+
                 {error && (
                   <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
                     {error}
@@ -336,14 +459,19 @@ export function QuickAddTransactionModal({
                           categories={categories}
                           value={categoryId}
                           onChange={setCategoryId}
-                          onCategoryCreated={async () => {
-                            const cRes = await apiFetch<{
-                              categories: CategoryOptionDTO[];
-                            }>(
-                              `/api/plans/${plan.id}/categories?includeBalances=true`,
-                            );
-                            setCategories(cRes.categories);
-                          }}
+                          onCategoryCreated={
+                            isOnline
+                              ? async () => {
+                                  const cRes = await apiFetch<{
+                                    categories: CategoryOptionDTO[];
+                                  }>(
+                                    `/api/plans/${plan.id}/categories?includeBalances=true`,
+                                  );
+                                  setCategories(cRes.categories);
+                                  void saveFreshPlanCache(cRes.categories, payees);
+                                }
+                              : undefined
+                          }
                           placeholder="Category Needed"
                         />
                       </div>
@@ -520,7 +648,11 @@ export function QuickAddTransactionModal({
                   className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-teal-600 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-teal-700 active:scale-[0.99] disabled:opacity-45 md:w-auto md:px-8"
                 >
                   <Check className="h-4 w-4 stroke-[2.5]" />
-                  {saving ? "Saving..." : "Save Transaction"}
+                  {saving
+                    ? "Saving..."
+                    : !isOnline
+                      ? "Save Offline"
+                      : "Save Transaction"}
                 </button>
               </div>
             </form>
