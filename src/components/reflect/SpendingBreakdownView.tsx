@@ -292,8 +292,8 @@ export function SpendingBreakdownView({
     <div className="space-y-5">
       {/* Main YNAB-style Donut + Proportional Bar Breakdown */}
       <div className="grid gap-5 lg:grid-cols-12">
-        {/* Left: Large Donut Card */}
-        <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7">
+        {/* Left: Large Donut Card (desktop/iPad) + Horizontal Stacked Bar (iPhone, mirrors IMG_1374) */}
+        <div className="flex flex-col rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs sm:rounded-2xl sm:p-6 lg:col-span-7">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               {selectedGroup ? (
@@ -366,11 +366,30 @@ export function SpendingBreakdownView({
           </div>
 
           {slices.length === 0 ? (
-            <div className="flex h-80 flex-1 items-center justify-center text-sm text-slate-400">
+            <div className="flex h-48 flex-1 items-center justify-center text-sm text-slate-400 sm:h-80">
               No spending in the selected range.
             </div>
           ) : (
-            <div className="relative my-2 h-[340px] w-full flex-1 sm:h-[400px]">
+            <>
+              {/* Mobile iOS-style Horizontal Stacked Breakdown Bar (mirrors IMG_1374) */}
+              <div className="mt-4 mb-2 sm:hidden">
+                <div className="flex h-8 w-full gap-0.5 overflow-hidden rounded-xl bg-slate-100">
+                  {slices.map((entry) => (
+                    <div
+                      key={entry.id}
+                      style={{
+                        width: `${Math.max(1.5, entry.percentage)}%`,
+                        backgroundColor: entry.color,
+                      }}
+                      title={`${entry.name}: ${formatShortPct(entry.percentage)}`}
+                      className="h-full first:rounded-l-xl last:rounded-r-xl"
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {/* Tablet & Desktop Interactive Donut Chart (sm+) */}
+              <div className="relative my-2 hidden h-[340px] w-full flex-1 sm:block sm:h-[400px]">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
@@ -448,6 +467,7 @@ export function SpendingBreakdownView({
                 )}
               </div>
             </div>
+            </>
           )}
 
           {/* Subtle footer summary */}
@@ -482,7 +502,7 @@ export function SpendingBreakdownView({
         </div>
 
         {/* Right: Proportional Bar Breakdown Card */}
-        <div className="flex max-h-[540px] flex-col rounded-2xl border border-slate-200 bg-white lg:col-span-5">
+        <div className="flex flex-col rounded-3xl border border-slate-200/80 bg-white shadow-2xs sm:rounded-2xl lg:col-span-5 lg:max-h-[540px]">
           <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5 text-xs font-semibold text-slate-500">
             <span className="truncate">
               {selectedGroup

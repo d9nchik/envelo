@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   CreditCard,
+  EyeOff,
   Landmark,
   Sparkles,
   Target as TargetIcon,
@@ -321,6 +322,9 @@ export function BudgetInspector({
   onRunAutoAssign,
   onToggleSnooze,
   onPlanUpdated,
+  onOpenActivity,
+  onHideCategory,
+  onDeleteCategory,
 }: {
   plan: PlanDTO;
   accounts: SidebarAccountDTO[];
@@ -342,6 +346,9 @@ export function BudgetInspector({
   ) => Promise<void>;
   onToggleSnooze: (categoryId: string, snoozed: boolean) => Promise<void>;
   onPlanUpdated: () => Promise<void>;
+  onOpenActivity?: (cat: CategoryBudgetRowDTO) => void;
+  onHideCategory?: (cat: CategoryBudgetRowDTO) => void;
+  onDeleteCategory?: (cat: CategoryBudgetRowDTO) => void;
 }) {
   const { refreshAccounts, pushCommand, bumpDataVersion } = usePlan();
   const singleCategory =
@@ -619,14 +626,17 @@ export function BudgetInspector({
       return (
         <div className="fixed inset-0 z-50 flex flex-col justify-end md:flex-row md:justify-end">
           <div
-            className="fixed inset-0 bg-slate-950/45 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px]"
             onClick={onClose}
           />
           <aside
             aria-label="Budget Inspector"
-            className="relative z-10 flex max-h-[85dvh] w-full flex-col overflow-y-auto rounded-t-2xl border-t border-slate-200 bg-slate-50 p-4 pb-10 shadow-2xl md:h-full md:max-h-none md:w-88 md:rounded-none md:border-t-0 md:border-l"
+            className="relative z-10 flex max-h-[88dvh] w-full flex-col overflow-y-auto rounded-t-3xl border-t border-slate-200 bg-slate-50 p-4 shadow-2xl md:h-full md:max-h-none md:w-96 md:rounded-none md:border-t-0 md:border-l"
+            style={{
+              paddingBottom: "max(2rem, env(safe-area-inset-bottom))",
+            }}
           >
-            <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-slate-300 md:hidden" />
+            <div className="mx-auto mb-2.5 h-1 w-10 shrink-0 rounded-full bg-slate-300 md:hidden" />
             {inner}
           </aside>
         </div>
@@ -1274,6 +1284,23 @@ export function BudgetInspector({
                 {formatMoney(BigInt(singleCategory.creditActivity), plan)}
               </dd>
             </div>
+            {onOpenActivity && (
+              <div className="border-t border-slate-100 pt-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenActivity(singleCategory)}
+                  className="flex w-full items-center justify-between rounded-lg bg-slate-50 px-2.5 py-2 text-xs font-semibold text-teal-700 transition hover:bg-teal-50"
+                >
+                  <span>Activity in {formatMonthShort(budget.monthKey)}</span>
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <span data-money="true">
+                      {formatMoney(BigInt(singleCategory.activity), plan)}
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </span>
+                </button>
+              </div>
+            )}
             {BigInt(singleCategory.scheduledOutflows) > 0n && (
               <div className="flex justify-between border-t border-slate-100 pt-1.5 text-amber-700">
                 <dt>
@@ -2018,6 +2045,40 @@ export function BudgetInspector({
           className="w-full rounded-lg border border-slate-200 p-2 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
         />
       </div>
+
+      {/* Category Actions in Mobile/Tablet Sheet (mirrors IMG_1362) */}
+      {mode === "drawer" &&
+        !singleCategory.isCreditCardPayment &&
+        (onHideCategory || onDeleteCategory) && (
+          <div className="mt-4 space-y-2">
+            {onHideCategory && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose?.();
+                  onHideCategory(singleCategory);
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-full border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-700 shadow-2xs transition hover:bg-slate-50"
+              >
+                <EyeOff className="h-3.5 w-3.5 text-slate-500" />
+                Hide Category
+              </button>
+            )}
+            {onDeleteCategory && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose?.();
+                  onDeleteCategory(singleCategory);
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-full border border-rose-200 bg-rose-50/70 py-2.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Category
+              </button>
+            )}
+          </div>
+        )}
     </>,
   );
 }

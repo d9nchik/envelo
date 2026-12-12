@@ -19,6 +19,8 @@ export function MoveMoneyPopover({
   readyToAssign,
   plan,
   onMove,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
   children,
 }: {
   category: CategoryBudgetRowDTO;
@@ -30,6 +32,8 @@ export function MoveMoneyPopover({
     targetCategoryId: string | null;
     amountMilliunits: bigint;
   }) => Promise<void>;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: React.ReactNode;
 }) {
   const available = BigInt(category.available);
@@ -37,7 +41,12 @@ export function MoveMoneyPopover({
   const deficit = isCoverMode ? absBigInt(available) : 0n;
   const defaultAmount = isCoverMode ? deficit : available;
 
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen !== undefined ? controlledOpen : internalOpen;
+  const setOpen = (next: boolean) => {
+    if (controlledOnOpenChange) controlledOnOpenChange(next);
+    else setInternalOpen(next);
+  };
   const [amount, setAmount] = useState<bigint>(defaultAmount);
   const [counterparty, setCounterparty] = useState<string>("__rta__");
   const [submitting, setSubmitting] = useState(false);

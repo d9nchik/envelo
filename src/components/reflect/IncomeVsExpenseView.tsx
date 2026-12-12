@@ -121,22 +121,22 @@ export function IncomeVsExpenseView({
         )}
       </div>
 
-      <div className="max-h-[calc(100vh-16rem)] overflow-auto rounded-2xl border border-slate-200 bg-white shadow-xs">
+      <div className="max-h-[65dvh] overflow-auto rounded-2xl border border-slate-200 bg-white shadow-xs lg:max-h-[calc(100vh-16rem)]">
         <table className="w-full border-collapse text-left text-xs">
           <thead className="sticky top-0 z-20 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             <tr className="border-b border-slate-200">
-              <th className="sticky left-0 z-30 min-w-[200px] bg-slate-50 px-4 py-3">
+              <th className="sticky left-0 z-30 min-w-[135px] bg-slate-50 px-2.5 py-3 sm:min-w-[200px] sm:px-4">
                 Category / Payee
               </th>
               {data.months.map((m) => (
-                <th key={m} className="min-w-[105px] px-3 py-3 text-right">
+                <th key={m} className="min-w-[92px] px-2.5 py-3 text-right sm:min-w-[105px] sm:px-3">
                   {formatMonthShort(m)}
                 </th>
               ))}
-              <th className="min-w-[110px] border-l border-slate-200 px-3 py-3 text-right">
+              <th className="min-w-[96px] border-l border-slate-200 px-2.5 py-3 text-right sm:min-w-[110px] sm:px-3">
                 Average
               </th>
-              <th className="min-w-[110px] px-4 py-3 text-right">Total</th>
+              <th className="min-w-[96px] px-3 py-3 text-right sm:min-w-[110px] sm:px-4">Total</th>
             </tr>
           </thead>
 

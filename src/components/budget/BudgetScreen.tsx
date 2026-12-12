@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Popover from "@radix-ui/react-popover";
 import {
   DndContext,
@@ -36,6 +37,7 @@ import {
   ChevronRight,
   CreditCard,
   EyeOff,
+  Filter,
   FolderInput,
   GripVertical,
   History,
@@ -79,7 +81,9 @@ import { apiFetch, ApiError } from "@/lib/client-api";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { CategoryCombobox } from "@/components/register/CategoryCombobox";
 import { BudgetInspector } from "./BudgetInspector";
+import { MobileBudgetList } from "./MobileBudgetList";
 import { MoveMoneyPopover } from "./MoveMoneyPopover";
+import { MobileMoreMenu } from "@/components/shell/MobileNavShell";
 import { ActivityModal } from "./ActivityModal";
 import { RecentMovesModal } from "./RecentMovesModal";
 import { FocusedViewsModal } from "./FocusedViewsModal";
@@ -675,7 +679,7 @@ function SortableCategoryRow({
         e.stopPropagation();
         onRowClick(e);
       }}
-      className={`group grid grid-cols-[minmax(220px,1fr)_130px_120px_140px] items-center border-b border-slate-100 px-3 py-2 text-sm transition ${
+      className={`group grid grid-cols-[minmax(160px,1fr)_105px_95px_118px] items-center border-b border-slate-100 px-3 py-2 text-sm transition xl:grid-cols-[minmax(220px,1fr)_130px_120px_140px] ${
         checked ? "bg-teal-50/80" : "bg-white hover:bg-slate-50/80"
       }`}
     >
@@ -1053,8 +1057,27 @@ export function BudgetScreen({
   const [searchQuery, setSearchQuery] = useState("");
   const [hiddenOpen, setHiddenOpen] = useState(false);
 
-  // FR-085: Responsive Inspector panel (collapsible on lg/xl, drawer/sheet on <lg)
+  // FR-085: Responsive Inspector panel (collapsible docked on xl+, drawer/sheet on <xl)
   const [inspectorDockedOpen, setInspectorDockedOpen] = useState(true);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileMonthSheetOpen, setMobileMonthSheetOpen] = useState(false);
+  const [mobileRtaSheetOpen, setMobileRtaSheetOpen] = useState(false);
+
+  // Honor ?view= query param (e.g., from Home screen Cover / Underfunded links)
+  useEffect(() => {
+    const viewParam = searchParams.get("view");
+    if (
+      viewParam === "all" ||
+      viewParam === "overspent" ||
+      viewParam === "snoozed" ||
+      viewParam === "underfunded" ||
+      viewParam === "overfunded" ||
+      viewParam === "money_available"
+    ) {
+      setActiveView(viewParam);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     const cid = searchParams.get("categoryId");
@@ -2230,10 +2253,322 @@ export function BudgetScreen({
     activeView,
   ]);
 
+  const totalUnderfundedNeeded = autoAssignHeaderPreviews[0]?.amount ?? 0n;
+
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      {/* Top Header Banner */}
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-white px-5 py-3">
+    <div className="flex h-full flex-col overflow-hidden bg-slate-50 md:bg-white">
+      {/* iOS-Inspired Compact Mobile Plan Header (<768px, mirrors IMG_1352 & IMG_1358) */}
+      <header className="safe-pt shrink-0 border-b border-slate-200/80 bg-slate-50 px-3 pb-2.5 md:hidden">
+        {/* Top Control Strip */}
+        <div className="flex items-center justify-between gap-2">
+          {/* Left Capsule: Filter + Search (+ Undo when available) */}
+          <div className="inline-flex items-center rounded-full border border-slate-200 bg-white p-0.5 shadow-2xs">
+            <button
+              type="button"
+              aria-label="Toggle category views"
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              className={`flex h-8 w-9 items-center justify-center rounded-full transition ${
+                mobileFiltersOpen || activeView !== "all"
+                  ? "bg-teal-600 text-white"
+                  : "text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              <Filter className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Search categories"
+              onClick={() => setMobileSearchOpen((v) => !v)}
+              className={`flex h-8 w-9 items-center justify-center rounded-full transition ${
+                mobileSearchOpen || searchQuery.trim()
+                  ? "bg-teal-600 text-white"
+                  : "text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              <Search className="h-4 w-4" />
+            </button>
+            {canUndo && (
+              <button
+                type="button"
+                aria-label="Undo"
+                disabled={undoBusy}
+                onClick={undo}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              >
+                <Undo2 className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Center Month Picker + Underfunded Subtitle */}
+          <div className="flex min-w-0 flex-col items-center">
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => navigateToMonth(prevMonth)}
+                aria-label="Previous Month"
+                className="rounded-full p-1 text-slate-500 active:bg-slate-200"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileMonthSheetOpen(true)}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-base font-extrabold tracking-tight text-slate-900 active:bg-slate-200"
+              >
+                <span>{formatMonthShort(budget.monthKey)}</span>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+              </button>
+              <button
+                type="button"
+                disabled={!canGoNext}
+                onClick={() => navigateToMonth(nextMonth)}
+                aria-label="Next Month"
+                className="rounded-full p-1 text-slate-500 active:bg-slate-200 disabled:opacity-30"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+            {totalUnderfundedNeeded > 0n && (
+              <span
+                data-money="true"
+                className="text-[11px] font-medium tabular-nums text-slate-500"
+              >
+                {formatMoney(totalUnderfundedNeeded, plan)} needed
+              </span>
+            )}
+          </div>
+
+          {/* Right Overflow Menu */}
+          <MobileMoreMenu
+            extraItems={
+              <>
+                <DropdownMenu.Item
+                  onSelect={() => setAddingGroup(true)}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                >
+                  <Plus className="h-4 w-4 text-teal-600" />
+                  Add Category Group
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={() => setProgressBarsOn(!progressBarsOn)}
+                  className="flex cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                >
+                  <span>Progress Bars</span>
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+                    {progressBarsOn ? "On" : "Off"}
+                  </span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={() => setRecentMovesOpen(true)}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                >
+                  <History className="h-4 w-4 text-slate-500" />
+                  Recent Moves
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={() => setViewsModalOpen(true)}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                >
+                  <SlidersHorizontal className="h-4 w-4 text-slate-500" />
+                  Focused Views Menu
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={handleToggleCollapseAll}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                >
+                  <ChevronDown className="h-4 w-4 text-slate-500" />
+                  {allCollapsed ? "Expand All Groups" : "Collapse All Groups"}
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={() => setInspectorDrawerOpen(true)}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                >
+                  <PanelRight className="h-4 w-4 text-teal-600" />
+                  Month Summary / Auto-Assign
+                </DropdownMenu.Item>
+                {!isCurrentMonth && (
+                  <DropdownMenu.Item
+                    onSelect={() => navigateToMonth(todayMonth)}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-semibold text-teal-700 outline-none hover:bg-teal-50"
+                  >
+                    Jump to Today ({formatMonthShort(todayMonth)})
+                  </DropdownMenu.Item>
+                )}
+              </>
+            }
+          />
+        </div>
+
+        {/* Full-Width Rounded Ready to Assign Pill (mirrors IMG_1358) */}
+        <button
+          type="button"
+          onClick={() => {
+            if (rta < 0n) {
+              const deficit = absBigInt(rta);
+              const bestFunded =
+                fundedComboboxCategories.find(
+                  (c) => BigInt(c.availableMilliunits ?? "0") >= deficit,
+                ) ?? fundedComboboxCategories[0];
+              setFixSourceCatId(bestFunded?.id ?? "");
+              const bestAvail = BigInt(bestFunded?.availableMilliunits ?? "0");
+              setFixAmount(
+                bestAvail > 0n ? minBigInt(deficit, bestAvail) : deficit,
+              );
+            } else if (rta > 0n) {
+              setManualAmount(rta);
+              const firstCat = budget.groups.flatMap((g) => g.categories)[0];
+              setManualTargetCat(firstCat?.id ?? "");
+            }
+            setMobileRtaSheetOpen(true);
+          }}
+          className={`mt-2.5 flex w-full items-center justify-between gap-2 rounded-full border px-4 py-2.5 text-left transition active:scale-[0.99] ${rtaStyle}`}
+        >
+          <span
+            data-money="true"
+            className="text-lg font-extrabold tracking-tight tabular-nums"
+          >
+            {formatMoney(rta, plan)}
+          </span>
+          <span className="inline-flex items-center gap-1 text-xs font-bold">
+            <span>{rta < 0n ? "Fix Overassigned" : rta > 0n ? "Ready to Assign" : "All Money Assigned"}</span>
+            <ChevronRight className="h-4 w-4" />
+          </span>
+        </button>
+
+        {/* Compact Overspent Strip (only when overspentCount > 0, mirrors IMG_1358) */}
+        {overspentCount > 0 && (
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-full border border-slate-200/80 bg-white px-3 py-1.5 shadow-2xs">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-rose-100 px-1.5 text-xs font-bold tabular-nums text-rose-700">
+                {overspentCount}
+              </span>
+              <span className="truncate text-xs font-semibold text-slate-800">
+                {overspentCount === 1
+                  ? "Overspent category"
+                  : "Overspent categories"}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setActiveView(activeView === "overspent" ? "all" : "overspent")
+              }
+              className="shrink-0 rounded-full bg-teal-50 px-3 py-1 text-xs font-bold text-teal-700"
+            >
+              {activeView === "overspent" ? "Show All" : "Cover"}
+            </button>
+          </div>
+        )}
+
+        {/* Inline Add Group Form on Mobile */}
+        {addingGroup && (
+          <form
+            onSubmit={handleCreateGroup}
+            className="mt-2 flex items-center gap-1.5 rounded-2xl border border-teal-200 bg-white p-2"
+          >
+            <input
+              type="text"
+              autoFocus
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+              placeholder="New category group name..."
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-1.5 text-sm focus:border-teal-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="rounded-xl bg-teal-600 px-3 py-1.5 text-xs font-bold text-white"
+            >
+              Add
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAddingGroup(false);
+                setNewGroupName("");
+              }}
+              className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600"
+            >
+              Cancel
+            </button>
+          </form>
+        )}
+
+        {/* Expandable Search Input on Mobile */}
+        {(mobileSearchOpen || searchQuery.trim().length > 0) && (
+          <div className="relative mt-2">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter categories..."
+              aria-label="Filter categories"
+              className="w-full rounded-full border border-slate-200 bg-white py-2 pr-9 pl-9 text-sm text-slate-900 shadow-2xs focus:border-teal-600 focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Clear category filter"
+                onClick={() => setSearchQuery("")}
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Expandable Horizontal Focused Views Strip on Mobile */}
+        {(mobileFiltersOpen || activeView !== "all") && (
+          <div className="no-scrollbar mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 text-xs">
+            {builtInViews.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => setActiveView(v.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold transition ${
+                  activeView === v.id
+                    ? v.alert
+                      ? "bg-rose-600 text-white"
+                      : "bg-teal-600 text-white"
+                    : v.alert && (v.count ?? 0) > 0
+                      ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
+                      : "border border-slate-200 bg-white text-slate-700"
+                }`}
+              >
+                <span>{v.label}</span>
+                {v.count !== undefined && v.count > 0 && (
+                  <span className="rounded-full bg-black/10 px-1.5 text-[10px] font-bold">
+                    {v.count}
+                  </span>
+                )}
+              </button>
+            ))}
+            {budget.focusedViews.map((v) => {
+              const fid: ActiveViewFilter = `custom:${v.id}`;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => setActiveView(fid)}
+                  className={`shrink-0 rounded-full px-3 py-1.5 font-semibold transition ${
+                    activeView === fid
+                      ? "bg-teal-600 text-white"
+                      : "border border-slate-200 bg-white text-slate-700"
+                  }`}
+                >
+                  {v.icon ? `${v.icon} ` : ""}
+                  {v.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </header>
+
+      {/* Desktop & iPad Top Header Banner (md+) */}
+      <header className="hidden flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5 md:flex xl:px-5 xl:py-3">
         {/* Month Selector + Inline Month Note (FR-018, FR-019) */}
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5">
@@ -2826,7 +3161,7 @@ export function BudgetScreen({
           <button
             type="button"
             onClick={() => {
-              if (typeof window !== "undefined" && window.innerWidth < 1024) {
+              if (typeof window !== "undefined" && window.innerWidth < 1280) {
                 setInspectorDrawerOpen((v) => !v);
               } else {
                 setInspectorDockedOpen((v) => !v);
@@ -2888,15 +3223,15 @@ export function BudgetScreen({
         </div>
       )}
 
-      {/* Row 1: Focused Views Bar (FR-032, FR-033, FR-093) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-5 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Row 1: Focused Views Bar (FR-032, FR-033, FR-093) — md+ only; mobile uses compact header */}
+      <div className="hidden items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2 text-xs md:flex xl:px-5">
+        <div className="no-scrollbar flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto xl:flex-wrap">
           {builtInViews.map((v) => (
             <button
               key={v.id}
               type="button"
               onClick={() => setActiveView(v.id)}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
                 activeView === v.id
                   ? v.alert
                     ? "bg-rose-600 text-white shadow-2xs"
@@ -2954,7 +3289,7 @@ export function BudgetScreen({
           <button
             type="button"
             onClick={() => setViewsModalOpen(true)}
-            className="ml-1 inline-flex items-center gap-1 rounded-full border border-slate-200 px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-100"
+            className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-200 px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-100"
           >
             <SlidersHorizontal className="h-3 w-3" />
             Views Menu
@@ -2962,7 +3297,7 @@ export function BudgetScreen({
         </div>
 
         {/* FR-093: Inline Category Search Box */}
-        <div className="relative w-full sm:w-56">
+        <div className="relative w-44 shrink-0 xl:w-56">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
@@ -2985,8 +3320,8 @@ export function BudgetScreen({
         </div>
       </div>
 
-      {/* Row 2: Action Toolbar (+ Category Group, Undo/Redo, Recent Moves, Progress Bars) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2">
+      {/* Row 2: Action Toolbar (+ Category Group, Undo/Redo, Recent Moves, Progress Bars) — md+ only */}
+      <div className="hidden flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 md:flex xl:px-5">
         <div className="flex flex-wrap items-center gap-2">
           {addingGroup ? (
             <form
@@ -3107,17 +3442,58 @@ export function BudgetScreen({
         </div>
       )}
 
-      {/* Main Split: Budget Grid + Right Inspector */}
+      {/* Main Split: Mobile Card List (<md) OR Tablet/Desktop Grid (md+) + Right Inspector */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        <MobileBudgetList
+          plan={plan}
+          budget={budget}
+          visibleGroups={visibleGroups}
+          showUncategorizedRow={showUncategorizedRow}
+          activeView={activeView}
+          overspentCount={overspentCount}
+          searchQuery={searchQuery}
+          progressBarsOn={progressBarsOn}
+          differentiateWithoutColor={differentiateWithoutColor}
+          addingCatGroupId={addingCatGroupId}
+          newCatName={newCatName}
+          hiddenOpen={hiddenOpen}
+          onSetActiveViewAll={() => setActiveView("all")}
+          onSelectUncategorized={() => {
+            setSelectedIds([]);
+            setUncategorizedSelected(true);
+            setInspectorDrawerOpen(true);
+          }}
+          onToggleGroupCollapse={handleToggleGroupCollapse}
+          onStartAddCat={(groupId) => {
+            setAddingCatGroupId(groupId);
+            setNewCatName("");
+          }}
+          onChangeNewCatName={setNewCatName}
+          onSubmitAddCat={handleCreateCategory}
+          onCancelAddCat={() => setAddingCatGroupId(null)}
+          onOpenDetails={(cat) => {
+            setUncategorizedSelected(false);
+            setSelectedIds([cat.id]);
+            setInspectorDrawerOpen(true);
+          }}
+          onAssign={handleAssign}
+          onMoveMoney={handleMoveMoney}
+          onQuickAutoAssignCategory={async (cat, strategy) => {
+            await handleRunAutoAssign(strategy, [cat.id]);
+          }}
+          onToggleHiddenOpen={() => setHiddenOpen((v) => !v)}
+          onUnhideCategory={(hc) => handleHideCategory(hc, false)}
+        />
+
         <div
           ref={listScrollRef}
           onScroll={saveListScrollPosition}
-          className="flex-1 overflow-auto bg-white"
+          className="safe-pb-nav hidden flex-1 overflow-auto bg-white md:block"
           onClick={() => setSelectedIds([])}
         >
-          <div className="min-w-[610px]">
+          <div className="min-w-0">
           {/* Table Header */}
-          <div className="sticky top-0 z-10 grid grid-cols-[minmax(220px,1fr)_130px_120px_140px] items-center border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          <div className="sticky top-0 z-10 grid grid-cols-[minmax(160px,1fr)_105px_95px_118px] items-center border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 xl:grid-cols-[minmax(220px,1fr)_130px_120px_140px]">
             <div className="flex items-center gap-2">
               <input
                 type="checkbox"
@@ -3170,12 +3546,12 @@ export function BudgetScreen({
                     setUncategorizedSelected(true);
                     if (
                       typeof window !== "undefined" &&
-                      window.innerWidth < 1024
+                      window.innerWidth < 1280
                     ) {
                       setInspectorDrawerOpen(true);
                     }
                   }}
-                  className={`grid cursor-pointer grid-cols-[minmax(220px,1fr)_130px_120px_140px] items-center border-b border-rose-200 px-3 py-2.5 text-sm transition ${
+                  className={`grid cursor-pointer grid-cols-[minmax(160px,1fr)_105px_95px_118px] items-center border-b border-rose-200 px-3 py-2.5 text-sm transition xl:grid-cols-[minmax(220px,1fr)_130px_120px_140px] ${
                     uncategorizedSelected
                       ? "bg-rose-100/80"
                       : "bg-rose-50/70 hover:bg-rose-100/60"
@@ -3274,7 +3650,7 @@ export function BudgetScreen({
                       {/* Category Group Header Row */}
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="group grid grid-cols-[minmax(220px,1fr)_130px_120px_140px] items-center border-b border-slate-200 bg-slate-100/80 px-3 py-2 text-xs font-bold text-slate-800"
+                        className="group grid grid-cols-[minmax(160px,1fr)_105px_95px_118px] items-center border-b border-slate-200 bg-slate-100/80 px-3 py-2 text-xs font-bold text-slate-800 xl:grid-cols-[minmax(220px,1fr)_130px_120px_140px]"
                       >
                         <div className="flex min-w-0 items-center gap-1.5">
                           <input
@@ -3465,10 +3841,10 @@ export function BudgetScreen({
                                 );
                               } else {
                                 setSelectedIds([cat.id]);
-                                // FR-085: On <1024px viewports, tapping a row opens the Inspector drawer/sheet
+                                // FR-085: On <1280px viewports (mobile & iPad), tapping a row opens the Inspector drawer/sheet
                                 if (
                                   typeof window !== "undefined" &&
-                                  window.innerWidth < 1024
+                                  window.innerWidth < 1280
                                 ) {
                                   setInspectorDrawerOpen(true);
                                 }
@@ -3521,7 +3897,7 @@ export function BudgetScreen({
             !searchQuery.trim() &&
             budget.hiddenCategories.categories.length > 0 && (
             <div onClick={(e) => e.stopPropagation()} className="mt-4">
-              <div className="grid grid-cols-[minmax(220px,1fr)_130px_120px_140px] items-center border-y border-slate-200 bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600">
+              <div className="grid grid-cols-[minmax(160px,1fr)_105px_95px_118px] items-center border-y border-slate-200 bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600 xl:grid-cols-[minmax(220px,1fr)_130px_120px_140px]">
                 <button
                   type="button"
                   onClick={() => setHiddenOpen((v) => !v)}
@@ -3549,7 +3925,7 @@ export function BudgetScreen({
                 budget.hiddenCategories.categories.map((hc) => (
                   <div
                     key={hc.id}
-                    className="grid grid-cols-[minmax(220px,1fr)_130px_120px_140px] items-center border-b border-slate-100 bg-slate-50/70 px-3 py-2 text-xs text-slate-500"
+                    className="grid grid-cols-[minmax(160px,1fr)_105px_95px_118px] items-center border-b border-slate-100 bg-slate-50/70 px-3 py-2 text-xs text-slate-500 xl:grid-cols-[minmax(220px,1fr)_130px_120px_140px]"
                   >
                     <div className="flex items-center justify-between pl-6 pr-3">
                       <span className="truncate">{hc.name}</span>
@@ -3577,9 +3953,9 @@ export function BudgetScreen({
           </div>
         </div>
 
-        {/* FR-085: Right Inspector Panel — collapsible docked on >=1024px (lg+), drawer/sheet on <1024px */}
+        {/* FR-085: Right Inspector Panel — collapsible docked on >=1280px (xl+), drawer/sheet on <1280px */}
         {inspectorDockedOpen && (
-          <div className="hidden lg:flex">
+          <div className="hidden xl:flex">
             <BudgetInspector
               plan={plan}
               accounts={accounts}
@@ -3594,12 +3970,15 @@ export function BudgetScreen({
               onRunAutoAssign={handleRunAutoAssign}
               onToggleSnooze={handleToggleSnooze}
               onPlanUpdated={refreshPlan}
+              onOpenActivity={(cat) =>
+                setActivityTarget({ title: cat.name, categoryId: cat.id })
+              }
             />
           </div>
         )}
 
         {inspectorDrawerOpen && (
-          <div className="lg:hidden">
+          <div className="xl:hidden">
             <BudgetInspector
               plan={plan}
               accounts={accounts}
@@ -3614,10 +3993,388 @@ export function BudgetScreen({
               onRunAutoAssign={handleRunAutoAssign}
               onToggleSnooze={handleToggleSnooze}
               onPlanUpdated={refreshPlan}
+              onOpenActivity={(cat) =>
+                setActivityTarget({ title: cat.name, categoryId: cat.id })
+              }
+              onHideCategory={(cat) => handleHideCategory(cat, true)}
+              onDeleteCategory={handleDeleteCategory}
             />
           </div>
         )}
       </div>
+
+      {/* Mobile Month Picker Bottom Sheet (<md) */}
+      {mobileMonthSheetOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center md:hidden">
+          <div
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px]"
+            onClick={() => setMobileMonthSheetOpen(false)}
+          />
+          <div
+            className="relative z-10 w-full rounded-t-3xl border-t border-slate-200 bg-white px-5 pt-4 shadow-2xl"
+            style={{
+              paddingBottom: "max(1.25rem, env(safe-area-inset-bottom))",
+            }}
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300" />
+            <div className="mb-3 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setPickerYear((y) => y - 1)}
+                aria-label="Previous year"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-700"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="text-base font-extrabold text-slate-900">
+                {pickerYear}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPickerYear((y) => y + 1)}
+                aria-label="Next year"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-700"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {Array.from({ length: 12 }, (_, idx) => {
+                const mk = toMonthKey(pickerYear, idx + 1);
+                const disabled = mk > budget.maxAccessibleMonth;
+                const active = mk === budget.monthKey;
+                const isToday = mk === todayMonth;
+                return (
+                  <button
+                    key={mk}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      setMobileMonthSheetOpen(false);
+                      navigateToMonth(mk);
+                    }}
+                    className={`relative rounded-2xl py-3 text-sm font-bold transition ${
+                      active
+                        ? "bg-teal-600 text-white"
+                        : disabled
+                          ? "cursor-not-allowed bg-slate-50 text-slate-300"
+                          : isToday
+                            ? "bg-teal-50 text-teal-800 ring-1 ring-teal-400"
+                            : "bg-slate-100 text-slate-800 active:bg-slate-200"
+                    }`}
+                  >
+                    {formatMonthShort(mk).split(" ")[0]}
+                  </button>
+                );
+              })}
+            </div>
+            {(pickerYear !== todayYear || !isCurrentMonth) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerYear(todayYear);
+                  setMobileMonthSheetOpen(false);
+                  navigateToMonth(todayMonth);
+                }}
+                className="mt-3 w-full rounded-full bg-slate-100 py-3 text-sm font-bold text-teal-700"
+              >
+                Jump to Today ({formatMonthShort(todayMonth)})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Ready to Assign / Auto-Assign / Fix Overassigned Bottom Sheet (<md, mirrors IMG_1354) */}
+      {mobileRtaSheetOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center md:hidden">
+          <div
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px]"
+            onClick={() => setMobileRtaSheetOpen(false)}
+          />
+          <div
+            className="relative z-10 max-h-[86dvh] w-full overflow-y-auto rounded-t-3xl border-t border-slate-200 bg-slate-50 px-5 pt-4 shadow-2xl"
+            style={{
+              paddingBottom: "max(1.25rem, env(safe-area-inset-bottom))",
+            }}
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300" />
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  {formatMonthLong(budget.monthKey)}
+                </div>
+                <div
+                  data-money="true"
+                  className={`text-2xl font-extrabold tabular-nums ${
+                    rta < 0n
+                      ? "text-rose-700"
+                      : rta > 0n
+                        ? "text-emerald-700"
+                        : "text-slate-900"
+                  }`}
+                >
+                  {formatMoney(rta, plan)}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close Ready to Assign sheet"
+                onClick={() => setMobileRtaSheetOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {rta < 0n ? (
+              <div className="space-y-3">
+                <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-900">
+                  You assigned{" "}
+                  <strong data-money="true" className="tabular-nums">
+                    {formatMoney(absBigInt(rta), plan)}
+                  </strong>{" "}
+                  more than you have. Reclaim money from a funded category to
+                  bring Ready to Assign back to zero.
+                </div>
+
+                {totalReclaimableOverfunding > 0n && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setMobileRtaSheetOpen(false);
+                      await handleRunAutoAssign("reduce_overfunding");
+                    }}
+                    className="flex w-full items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-800"
+                  >
+                    <span>Reduce Overfunding</span>
+                    <span data-money="true" className="tabular-nums">
+                      +{formatMoney(totalReclaimableOverfunding, plan)}
+                    </span>
+                  </button>
+                )}
+
+                {fundedComboboxCategories.length > 0 && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!fixSourceCatId || fixAmount <= 0n) return;
+                      await handleMoveMoney({
+                        sourceCategoryId: fixSourceCatId,
+                        targetCategoryId: null,
+                        amountMilliunits: fixAmount,
+                      });
+                      setMobileRtaSheetOpen(false);
+                    }}
+                    className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4"
+                  >
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-600">
+                        Move money back from
+                      </label>
+                      <CategoryCombobox
+                        plan={plan}
+                        categories={fundedComboboxCategories}
+                        value={fixSourceCatId}
+                        onChange={(cid) => {
+                          setFixSourceCatId(cid);
+                          const chosen = fundedComboboxCategories.find(
+                            (c) => c.id === cid,
+                          );
+                          if (chosen?.availableMilliunits) {
+                            setFixAmount(
+                              minBigInt(
+                                absBigInt(rta),
+                                BigInt(chosen.availableMilliunits),
+                              ),
+                            );
+                          }
+                        }}
+                        allowClear={false}
+                        includeCreditCardPayments={true}
+                        placeholder="Select funded category..."
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-600">
+                        Amount
+                      </label>
+                      <MoneyInput
+                        valueMilliunits={fixAmount}
+                        formatSettings={plan}
+                        onCommit={setFixAmount}
+                        onLiveChange={setFixAmount}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-base font-bold"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={!fixSourceCatId || fixAmount <= 0n}
+                      className="w-full rounded-full bg-rose-600 py-3 text-sm font-bold text-white disabled:opacity-50"
+                    >
+                      Move to Ready to Assign
+                    </button>
+                  </form>
+                )}
+              </div>
+            ) : rta > 0n ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 rounded-full border border-slate-200 bg-white p-1 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setQuickAssignTab("auto")}
+                    className={`rounded-full py-2 ${
+                      quickAssignTab === "auto"
+                        ? "bg-teal-600 text-white"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    Auto-Assign
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickAssignTab("manual")}
+                    className={`rounded-full py-2 ${
+                      quickAssignTab === "manual"
+                        ? "bg-teal-600 text-white"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    Assign Manually
+                  </button>
+                </div>
+
+                {quickAssignTab === "auto" ? (
+                  <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                    {autoAssignHeaderPreviews.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={async () => {
+                          setMobileRtaSheetOpen(false);
+                          await handleRunAutoAssign(p.id);
+                        }}
+                        className="flex w-full items-center justify-between px-4 py-3.5 text-left transition active:bg-slate-50"
+                      >
+                        <span className="text-sm font-semibold text-slate-900">
+                          {p.label}
+                        </span>
+                        <span
+                          data-money="true"
+                          className={`text-sm font-bold tabular-nums ${
+                            p.isReclaim && p.amount > 0n
+                              ? "text-emerald-700"
+                              : "text-teal-700"
+                          }`}
+                        >
+                          {p.isReclaim && p.amount > 0n ? "+" : ""}
+                          {formatMoney(p.amount, plan)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!manualTargetCat || manualAmount <= 0n) return;
+                      await handleMoveMoney({
+                        sourceCategoryId: null,
+                        targetCategoryId: manualTargetCat,
+                        amountMilliunits: manualAmount,
+                      });
+                      setMobileRtaSheetOpen(false);
+                    }}
+                    className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4"
+                  >
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-600">
+                        Amount
+                      </label>
+                      <MoneyInput
+                        valueMilliunits={manualAmount}
+                        formatSettings={plan}
+                        onCommit={setManualAmount}
+                        onLiveChange={setManualAmount}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-base font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-600">
+                        To Category
+                      </label>
+                      <CategoryCombobox
+                        plan={plan}
+                        categories={budgetComboboxCategories}
+                        value={manualTargetCat}
+                        onChange={setManualTargetCat}
+                        allowClear={false}
+                        includeCreditCardPayments={true}
+                        placeholder="Search categories..."
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={manualAmount <= 0n || !manualTargetCat}
+                      className="w-full rounded-full bg-teal-600 py-3 text-sm font-bold text-white disabled:opacity-50"
+                    >
+                      Assign Money
+                    </button>
+                  </form>
+                )}
+              </div>
+            ) : null}
+
+            {/* RTA Breakdown Card */}
+            <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4">
+              <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Ready to Assign Breakdown
+              </div>
+              <dl className="space-y-2 text-xs">
+                <div className="flex justify-between">
+                  <dt className="text-slate-600">Left Over from Last Month</dt>
+                  <dd data-money="true" className="font-semibold tabular-nums">
+                    {formatMoney(
+                      BigInt(budget.rtaBreakdown.leftOverFromPreviousMonth),
+                      plan,
+                    )}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-600">Inflows This Month</dt>
+                  <dd
+                    data-money="true"
+                    className="font-semibold tabular-nums text-emerald-700"
+                  >
+                    {formatMoney(
+                      BigInt(budget.rtaBreakdown.inflowsInCurrentMonth),
+                      plan,
+                    )}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-600">Assigned This Month</dt>
+                  <dd data-money="true" className="font-semibold tabular-nums">
+                    {formatMoney(
+                      -BigInt(budget.rtaBreakdown.assignedInCurrentMonth),
+                      plan,
+                    )}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-600">Assigned in Future</dt>
+                  <dd data-money="true" className="font-semibold tabular-nums">
+                    {formatMoney(
+                      -BigInt(budget.rtaBreakdown.assignedInFuture),
+                      plan,
+                    )}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modals */}
       <DeleteCategoryModal

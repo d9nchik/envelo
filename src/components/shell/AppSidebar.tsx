@@ -31,6 +31,7 @@ import {
   Flag,
   FlaskConical,
   GripVertical,
+  Home,
   Keyboard,
   Landmark,
   LayoutGrid,
@@ -188,6 +189,14 @@ export function AppSidebar({
   const router = useRouter();
 
   const [collapsed, setCollapsed] = useState(false);
+
+  // On iPad landscape (1024px–1279px), default to compact rail so main content has full breathing room
+  useEffect(() => {
+    if (inDrawer) return;
+    if (window.innerWidth >= 1024 && window.innerWidth < 1280) {
+      setCollapsed(true);
+    }
+  }, [inDrawer]);
   const [creatingSample, setCreatingSample] = useState(false);
   const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({
     STARRED: true,
@@ -325,17 +334,27 @@ export function AppSidebar({
     }
   };
 
+  const isHomeActive = pathname === `/plans/${plan.id}/home`;
   const isPlanActive = pathname.includes("/budget/");
   const isReflectActive = pathname.includes("/reflect");
   const isAllAccountsActive = pathname === `/plans/${plan.id}/accounts`;
 
   if (collapsed && !inDrawer) {
     return (
-      <aside className="hidden h-screen w-14 shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900 py-3 text-slate-200 md:flex">
+      <aside className="hidden h-dvh w-14 shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900 py-3 text-slate-200 lg:flex">
         <div className="flex flex-col items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-600 text-white">
             <Wallet className="h-5 w-5" />
           </div>
+          <Link
+            href={`/plans/${plan.id}/home`}
+            title="Home"
+            className={`rounded-lg p-2 transition ${
+              isHomeActive ? "bg-teal-700 text-white" : "hover:bg-slate-800"
+            }`}
+          >
+            <Home className="h-5 w-5" />
+          </Link>
           <Link
             href={`/plans/${plan.id}/budget/${curMonth}`}
             title="Plan"
@@ -382,7 +401,7 @@ export function AppSidebar({
       className={
         inDrawer
           ? "flex h-full w-full flex-col border-r border-slate-800 bg-slate-900 text-slate-100"
-          : "hidden h-screen w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-900 text-slate-100 md:flex"
+          : "hidden h-dvh w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-900 text-slate-100 lg:flex"
       }
     >
       {/* Top Plan Switcher + Full Settings Menu */}
@@ -663,6 +682,18 @@ export function AppSidebar({
 
       {/* Primary Navigation */}
       <nav className="space-y-0.5 px-2.5 py-3">
+        <Link
+          href={`/plans/${plan.id}/home`}
+          onClick={() => onNavigate?.()}
+          className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+            isHomeActive
+              ? "bg-teal-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800 hover:text-white"
+          }`}
+        >
+          <Home className="h-4 w-4" />
+          Home
+        </Link>
         <Link
           href={`/plans/${plan.id}/budget/${curMonth}`}
           onClick={() => onNavigate?.()}

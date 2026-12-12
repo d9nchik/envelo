@@ -30,8 +30,64 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Hide scrollbars on horizontal mobile pill bars */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Prevent iOS Safari auto-zoom when focusing form inputs (<16px) */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* iOS-inspired translucent floating glass surfaces */
+.glass-nav {
+  background-color: rgba(255, 255, 255, 0.86);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+}
+html.dark .glass-nav {
+  background-color: rgba(15, 23, 42, 0.86);
+  border-color: rgba(51, 65, 85, 0.9) !important;
+}
+
+.glass-pill {
+  background-color: rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  backdrop-filter: saturate(180%) blur(16px);
+}
+html.dark .glass-pill {
+  background-color: rgba(30, 41, 59, 0.9);
+  border-color: rgba(51, 65, 85, 0.9) !important;
+}
+
+/* Safe area helpers for iPhone notch & home indicator */
+.safe-pt {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+.safe-pb-nav {
+  padding-bottom: calc(5.75rem + env(safe-area-inset-bottom));
+}
+@media (min-width: 1024px) {
+  .safe-pb-nav {
+    padding-bottom: 0;
+  }
+}
+
 /* Dark theme overrides for crisp readable surfaces across all screens (FR-011) */
-html.dark .bg-white {
+html.dark .bg-white,
+html.dark .bg-white\/95,
+html.dark .bg-white\/90,
+html.dark .bg-white\/85,
+html.dark .bg-white\/80 {
   background-color: #0f172a !important;
 }
 html.dark .bg-slate-50,

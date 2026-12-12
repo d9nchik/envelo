@@ -13,7 +13,7 @@ import { AppSidebar } from "@/components/shell/AppSidebar";
 import {
   MobileBottomNav,
   MobileDrawer,
-  MobileTopBar,
+  PlanSwitcherSheet,
 } from "@/components/shell/MobileNavShell";
 
 export default async function PlanShellLayout({
@@ -50,11 +50,11 @@ export default async function PlanShellLayout({
       initialAccounts={accounts}
       initialFlagLabels={flagLabels}
     >
-      <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 md:flex-row">
-        <MobileTopBar />
+      <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 lg:flex-row">
         <AppSidebar />
         <MobileDrawer />
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pb-14 md:pb-0">
+        <PlanSwitcherSheet />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {children}
         </div>
         <MobileBottomNav />

@@ -2,18 +2,35 @@
 
 import React, { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { PlusCircle, X } from "lucide-react";
-import type {
-  CategoryOptionDTO,
-  PayeeOptionDTO,
-  PlanDTO,
-  SidebarAccountDTO,
+import {
+  ArrowLeftRight,
+  Calendar,
+  Check,
+  CheckCircle2,
+  Flag,
+  Landmark,
+  LayoutGrid,
+  Minus,
+  Plus,
+  StickyNote,
+  X,
+} from "lucide-react";
+import {
+  FLAG_COLORS,
+  type CategoryOptionDTO,
+  type FlagColor,
+  type PayeeOptionDTO,
+  type PlanDTO,
+  type SidebarAccountDTO,
 } from "@/lib/types";
 import { todayIsoDate } from "@/domain/formatting";
+import { getCurrencyInfo } from "@/domain/currencies";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { CategoryCombobox } from "@/components/register/CategoryCombobox";
 import { PayeeCombobox } from "@/components/register/PayeeCombobox";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { FLAG_COLOR_STYLES } from "./EditFlagsModal";
+import { usePlan } from "./PlanProvider";
 
 export interface QuickAddCreatedPayload {
   accountId: string;
@@ -24,6 +41,7 @@ export interface QuickAddCreatedPayload {
   memo: string;
   amountMilliunits: string;
   cleared: "uncleared" | "cleared";
+  flagColor: FlagColor | null;
 }
 
 export function QuickAddTransactionModal({
@@ -42,7 +60,10 @@ export function QuickAddTransactionModal({
     payload: QuickAddCreatedPayload,
   ) => Promise<void>;
 }) {
+  const { flagLabels } = usePlan();
   const openAccounts = accounts.filter((a) => !a.closed);
+  const currency = getCurrencyInfo(plan.currencyCode);
+
   const [flow, setFlow] = useState<"outflow" | "inflow">("outflow");
   const [accountId, setAccountId] = useState(openAccounts[0]?.id ?? "");
   const [amountMilli, setAmountMilli] = useState<bigint>(0n);
@@ -52,6 +73,7 @@ export function QuickAddTransactionModal({
   const [date, setDate] = useState(todayIsoDate());
   const [memo, setMemo] = useState("");
   const [cleared, setCleared] = useState<"uncleared" | "cleared">("cleared");
+  const [flagColor, setFlagColor] = useState<FlagColor | null>(null);
   const [categories, setCategories] = useState<CategoryOptionDTO[]>([]);
   const [payees, setPayees] = useState<PayeeOptionDTO[]>([]);
   const [saving, setSaving] = useState(false);
@@ -69,6 +91,7 @@ export function QuickAddTransactionModal({
     setMemo("");
     setDate(todayIsoDate());
     setCleared("cleared");
+    setFlagColor(null);
     const validAccount = openAccounts.some((a) => a.id === accountId);
     if ((!accountId || !validAccount) && openAccounts[0]) {
       setAccountId(openAccounts[0].id);
@@ -121,6 +144,7 @@ export function QuickAddTransactionModal({
         memo: memo.trim(),
         amountMilliunits: signed.toString(),
         cleared,
+        flagColor,
       };
       const created = await apiFetch<{ id: string }>(
         `/api/plans/${plan.id}/transactions`,
@@ -143,192 +167,362 @@ export function QuickAddTransactionModal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px]" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90vh] w-[94vw] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <PlusCircle className="h-5 w-5 text-teal-600" />
-              <Dialog.Title className="text-base font-bold text-slate-900">
-                Add Transaction
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px]" />
+        <Dialog.Content className="fixed right-0 bottom-0 left-0 z-50 mx-auto flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200 bg-slate-50 shadow-2xl md:top-1/2 md:bottom-auto md:max-h-[88dvh] md:-translate-y-1/2 md:rounded-3xl md:border">
+          {/* Top Bar */}
+          <div
+            className={`relative px-5 pt-4 pb-6 transition-colors ${
+              flow === "outflow"
+                ? "bg-gradient-to-b from-slate-200/75 to-slate-100/40 dark:from-slate-800/90 dark:to-slate-900/40"
+                : "bg-gradient-to-b from-emerald-100/80 to-emerald-50/30 dark:from-emerald-950/70 dark:to-slate-900/40"
+            }`}
+          >
+            <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-300 md:hidden" />
+
+            <div className="flex items-center justify-between">
+              <Dialog.Close className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200/80 bg-white text-slate-700 shadow-2xs transition hover:bg-slate-100 active:scale-95">
+                <X className="h-4 w-4" />
+              </Dialog.Close>
+              <Dialog.Title className="text-sm font-bold text-slate-800">
+                {flow === "outflow" ? "Add Spending" : "Add Inflow"}
               </Dialog.Title>
+              <span className="w-9" />
             </div>
-            <Dialog.Close className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
-              <X className="h-4 w-4" />
-            </Dialog.Close>
+
+            {openAccounts.length > 0 && (
+              <>
+                {/* Giant Centered Amount Hero (mirrors IMG_1350) */}
+                <div className="mt-4 flex items-baseline justify-center gap-1.5">
+                  {plan.currencyPlacement === "before" && (
+                    <span className="text-2xl font-bold text-slate-500">
+                      {currency.symbol}
+                    </span>
+                  )}
+                  <MoneyInput
+                    formatSettings={plan}
+                    valueMilliunits={amountMilli}
+                    onCommit={setAmountMilli}
+                    onLiveChange={setAmountMilli}
+                    placeholder="0.00"
+                    ariaLabel="Transaction Amount"
+                    className={`w-56 border-0 bg-transparent text-center text-4xl font-extrabold tracking-tight tabular-nums focus:outline-none ${
+                      flow === "inflow"
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : "text-slate-900"
+                    }`}
+                  />
+                  {plan.currencyPlacement === "after" && (
+                    <span className="text-2xl font-bold text-slate-500">
+                      {currency.symbol}
+                    </span>
+                  )}
+                </div>
+
+                {/* Spending / Inflow Pill Switcher */}
+                <div className="mt-4 flex justify-center">
+                  <div className="inline-flex rounded-full border border-slate-200/80 bg-white p-1 shadow-2xs">
+                    <button
+                      type="button"
+                      onClick={() => setFlow("outflow")}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition ${
+                        flow === "outflow"
+                          ? "bg-slate-900 text-white shadow-xs dark:bg-teal-600"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                      Spending
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFlow("inflow")}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition ${
+                        flow === "inflow"
+                          ? "bg-emerald-600 text-white shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Inflow
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
-          {error && (
-            <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-              {error}
-            </div>
-          )}
-
+          {/* Scrollable Form Cards (mirrors IMG_1350 & IMG_1351) */}
           {openAccounts.length === 0 ? (
-            <div className="py-6 text-center text-sm text-slate-500">
+            <div className="px-6 py-10 text-center text-sm text-slate-500">
               Add an account first before entering transactions.
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-3.5 text-sm">
-              {/* Outflow / Inflow Toggle */}
-              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setFlow("outflow")}
-                  className={`rounded-lg py-2 transition ${
-                    flow === "outflow"
-                      ? "bg-rose-600 text-white shadow-xs"
-                      : "text-slate-600"
-                  }`}
-                >
-                  − Outflow
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFlow("inflow")}
-                  className={`rounded-lg py-2 transition ${
-                    flow === "inflow"
-                      ? "bg-emerald-600 text-white shadow-xs"
-                      : "text-slate-600"
-                  }`}
-                >
-                  + Inflow
-                </button>
-              </div>
+            <form
+              id="quick-add-tx-form"
+              onSubmit={handleSubmit}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <div className="flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
+                {error && (
+                  <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                    {error}
+                  </div>
+                )}
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
-                  Amount
-                </label>
-                <MoneyInput
-                  formatSettings={plan}
-                  valueMilliunits={amountMilli}
-                  onCommit={setAmountMilli}
-                  onLiveChange={setAmountMilli}
-                  placeholder="0.00"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-right text-lg font-bold tabular-nums"
-                />
-              </div>
+                {/* Card 1: Core Fields */}
+                <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/80 bg-white shadow-2xs">
+                  {/* Payee */}
+                  <div className="flex items-center gap-3 px-3.5 py-3">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+                      <ArrowLeftRight className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                        Payee
+                      </label>
+                      <PayeeCombobox
+                        payees={payees}
+                        currentAccountId={accountId}
+                        valueText={payeeName}
+                        onSelect={({
+                          payeeId: nextPid,
+                          payeeName: nextName,
+                          payee,
+                        }) => {
+                          setPayeeId(nextPid);
+                          setPayeeName(nextName);
+                          const nextTarget =
+                            payee?.isTransferPayee && payee.transferAccountId
+                              ? accounts.find(
+                                  (a) => a.id === payee.transferAccountId,
+                                )
+                              : undefined;
+                          const nextHideCat =
+                            !isOnBudgetSource ||
+                            Boolean(
+                              payee?.isTransferPayee &&
+                                isOnBudgetSource &&
+                                nextTarget?.onBudget,
+                            );
+                          if (nextHideCat) {
+                            setCategoryId("");
+                            return;
+                          }
+                          const suggested =
+                            payee?.effectiveAutoCategoryId !== undefined
+                              ? payee.effectiveAutoCategoryId
+                              : (payee?.autoCategoryId ?? null);
+                          if (suggested && !categoryId) {
+                            setCategoryId(suggested);
+                          }
+                        }}
+                        placeholder="Coffee Shop, Groceries..."
+                      />
+                    </div>
+                  </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
-                  Payee
-                </label>
-                <PayeeCombobox
-                  payees={payees}
-                  currentAccountId={accountId}
-                  valueText={payeeName}
-                  onSelect={({ payeeId: nextPid, payeeName: nextName, payee }) => {
-                    setPayeeId(nextPid);
-                    setPayeeName(nextName);
-                    const nextTarget =
-                      payee?.isTransferPayee && payee.transferAccountId
-                        ? accounts.find((a) => a.id === payee.transferAccountId)
-                        : undefined;
-                    const nextHideCat =
-                      !isOnBudgetSource ||
-                      Boolean(
-                        payee?.isTransferPayee &&
-                          isOnBudgetSource &&
-                          nextTarget?.onBudget,
-                      );
-                    if (nextHideCat) {
-                      setCategoryId("");
-                      return;
-                    }
-                    const suggested =
-                      payee?.effectiveAutoCategoryId !== undefined
-                        ? payee.effectiveAutoCategoryId
-                        : (payee?.autoCategoryId ?? null);
-                    if (suggested && !categoryId) {
-                      setCategoryId(suggested);
-                    }
-                  }}
-                  placeholder="Coffee Shop, Groceries..."
-                />
-              </div>
+                  {/* Category */}
+                  {!hideCategory && (
+                    <div className="flex items-center gap-3 px-3.5 py-3">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+                        <LayoutGrid className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                          Category
+                        </label>
+                        <CategoryCombobox
+                          plan={plan}
+                          categories={categories}
+                          value={categoryId}
+                          onChange={setCategoryId}
+                          onCategoryCreated={async () => {
+                            const cRes = await apiFetch<{
+                              categories: CategoryOptionDTO[];
+                            }>(
+                              `/api/plans/${plan.id}/categories?includeBalances=true`,
+                            );
+                            setCategories(cRes.categories);
+                          }}
+                          placeholder="Category Needed"
+                        />
+                      </div>
+                    </div>
+                  )}
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Account
-                  </label>
-                  <select
-                    value={accountId}
-                    onChange={(e) => setAccountId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium"
-                  >
-                    {openAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </select>
+                  {/* Account */}
+                  <div className="flex items-center gap-3 px-3.5 py-3">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-700">
+                      <Landmark className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <label
+                        htmlFor="quick-add-account"
+                        className="mb-0.5 block text-[11px] font-semibold text-slate-500"
+                      >
+                        Account
+                      </label>
+                      <select
+                        id="quick-add-account"
+                        value={accountId}
+                        onChange={(e) => setAccountId(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-teal-600 focus:outline-none"
+                      >
+                        {openAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Date */}
+                  <div className="flex items-center gap-3 px-3.5 py-3">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+                      <Calendar className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <label
+                        htmlFor="quick-add-date"
+                        className="mb-0.5 block text-[11px] font-semibold text-slate-500"
+                      >
+                        Date
+                      </label>
+                      <input
+                        id="quick-add-date"
+                        type="date"
+                        value={date}
+                        onChange={(e) => setDate(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Date
-                  </label>
-                  <input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
-                  />
+
+                {/* Card 2: Memo */}
+                <div className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white px-3.5 py-3 shadow-2xs">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+                    <StickyNote className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <label
+                      htmlFor="quick-add-memo"
+                      className="mb-0.5 block text-[11px] font-semibold text-slate-500"
+                    >
+                      Memo
+                    </label>
+                    <input
+                      id="quick-add-memo"
+                      type="text"
+                      value={memo}
+                      onChange={(e) => setMemo(e.target.value)}
+                      placeholder="Optional note..."
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Card 3: Flag & Cleared Switch */}
+                <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/80 bg-white shadow-2xs">
+                  <div className="flex items-center gap-3 px-3.5 py-3">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+                      <Flag
+                        className={`h-4 w-4 ${
+                          flagColor
+                            ? `fill-current ${FLAG_COLOR_STYLES[flagColor].text}`
+                            : ""
+                        }`}
+                      />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <label
+                        htmlFor="quick-add-flag"
+                        className="mb-0.5 block text-[11px] font-semibold text-slate-500"
+                      >
+                        Flag
+                      </label>
+                      <select
+                        id="quick-add-flag"
+                        value={flagColor ?? ""}
+                        onChange={(e) =>
+                          setFlagColor(
+                            e.target.value
+                              ? (e.target.value as FlagColor)
+                              : null,
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
+                      >
+                        <option value="">None</option>
+                        {FLAG_COLORS.map((fc) => (
+                          <option key={fc} value={fc}>
+                            {flagLabels[fc] || fc}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+                    <div className="flex items-center gap-3">
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                          cleared === "cleared"
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-slate-100 text-slate-400"
+                        }`}
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                      </span>
+                      <span className="text-sm font-semibold text-slate-900">
+                        Cleared
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={cleared === "cleared"}
+                      aria-label="Cleared"
+                      onClick={() =>
+                        setCleared((c) =>
+                          c === "cleared" ? "uncleared" : "cleared",
+                        )
+                      }
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                        cleared === "cleared"
+                          ? "bg-teal-600"
+                          : "bg-slate-300 dark:bg-slate-700"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5.5 w-5.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                          cleared === "cleared"
+                            ? "translate-x-5.5"
+                            : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {!hideCategory && (
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Category
-                  </label>
-                  <CategoryCombobox
-                    plan={plan}
-                    categories={categories}
-                    value={categoryId}
-                    onChange={setCategoryId}
-                    onCategoryCreated={async () => {
-                      const cRes = await apiFetch<{
-                        categories: CategoryOptionDTO[];
-                      }>(`/api/plans/${plan.id}/categories?includeBalances=true`);
-                      setCategories(cRes.categories);
-                    }}
-                    placeholder="Uncategorized"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
-                  Memo
-                </label>
-                <input
-                  type="text"
-                  value={memo}
-                  onChange={(e) => setMemo(e.target.value)}
-                  placeholder="Optional note"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
-                />
-              </div>
-
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={cleared === "cleared"}
-                  onChange={(e) =>
-                    setCleared(e.target.checked ? "cleared" : "uncleared")
-                  }
-                />
-                Mark as Cleared
-              </label>
-
-              <button
-                type="submit"
-                disabled={saving || amountMilli <= 0n}
-                className="w-full rounded-xl bg-teal-600 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-teal-700 disabled:opacity-50"
+              {/* Sticky Save Footer */}
+              <div
+                className="flex justify-end border-t border-slate-200/80 bg-white px-4 pt-3"
+                style={{
+                  paddingBottom: "max(0.875rem, env(safe-area-inset-bottom))",
+                }}
               >
-                {saving ? "Saving..." : "Save Transaction"}
-              </button>
+                <button
+                  type="submit"
+                  disabled={saving || amountMilli <= 0n}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-teal-600 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-teal-700 active:scale-[0.99] disabled:opacity-45 md:w-auto md:px-8"
+                >
+                  <Check className="h-4 w-4 stroke-[2.5]" />
+                  {saving ? "Saving..." : "Save Transaction"}
+                </button>
+              </div>
             </form>
           )}
         </Dialog.Content>

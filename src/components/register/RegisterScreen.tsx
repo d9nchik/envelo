@@ -15,6 +15,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   CreditCard,
   Download,
@@ -29,6 +30,7 @@ import {
   Play,
   Plus,
   Redo2,
+  Search,
   SkipForward,
   Star,
   StickyNote,
@@ -80,6 +82,8 @@ import {
   type RecordPaymentPayload,
 } from "./RecordPaymentModal";
 import { LoanActivityModal } from "./LoanActivityModal";
+import { MobileTransactionList } from "./MobileTransactionList";
+import { MobileMoreMenu } from "@/components/shell/MobileNavShell";
 import { FLAG_COLOR_STYLES } from "@/components/shell/EditFlagsModal";
 
 type DatePreset =
@@ -232,6 +236,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     bumpDataVersion,
     openEditAccount,
     openAddAccount,
+    setMobileNavHidden,
   } = usePlan();
   const { confirm } = useConfirm();
   const { toast } = useToast();
@@ -288,11 +293,30 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     [accounts],
   );
 
+  // Mobile & iPad Portrait (<1024px) UI state
+  const [mobileSelectMode, setMobileSelectMode] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(
+    Boolean(initialSearchParam),
+  );
+  const [mobileEditTx, setMobileEditTx] = useState<TransactionRowDTO | null>(
+    null,
+  );
+  const [mobileEditScheduled, setMobileEditScheduled] =
+    useState<ScheduledTransactionDTO | null>(null);
+
   useEffect(() => {
     setReconcileTargetBalance(null);
     setSelectedScheduledIds([]);
     setEditingLoanTxId(null);
+    setMobileSelectMode(false);
+    setMobileEditTx(null);
+    setMobileEditScheduled(null);
   }, [accountId]);
+
+  const unclearedCount = useMemo(
+    () => transactions.filter((t) => t.cleared === "uncleared").length,
+    [transactions],
+  );
 
   // Filters & View Options (persisted per plan & account like YNAB)
   const registerPrefsKey = `envelo_register_filters_v1_${plan.id}_${accountId ?? "all"}`;
@@ -2397,10 +2421,410 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     </>
   );
 
+  // Hide floating bottom nav while mobile/tablet multi-select bulk bar is visible
+  useEffect(() => {
+    const active = mobileSelectMode && selectedIds.length > 0;
+    setMobileNavHidden(active);
+    return () => setMobileNavHidden(false);
+  }, [mobileSelectMode, selectedIds.length, setMobileNavHidden]);
+
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
-      {/* Account Header */}
-      <header className="border-b border-slate-200 bg-white px-5 py-3.5">
+    <div className="flex h-full flex-col overflow-hidden bg-slate-50 lg:bg-white">
+      {/* iOS-Inspired Mobile & iPad Portrait Header (<1024px, mirrors IMG_1364, IMG_1365, IMG_1370) */}
+      <header className="safe-pt shrink-0 border-b border-slate-200/80 bg-slate-50 px-4 pb-3 lg:hidden">
+        {isAllAccounts ? (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              {mobileSelectMode ? (
+                <span className="w-9" />
+              ) : (
+                <span className="w-9" />
+              )}
+
+              {mobileSelectMode && (
+                <span className="text-base font-bold text-slate-900">
+                  Spending
+                </span>
+              )}
+
+              <div className="flex items-center gap-2">
+                {mobileSelectMode ? (
+                  <button
+                    type="button"
+                    aria-label="Exit selection mode"
+                    onClick={() => {
+                      setMobileSelectMode(false);
+                      setSelectedIds([]);
+                    }}
+                    className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-800 shadow-2xs"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Search transactions"
+                      onClick={() => setMobileSearchOpen((v) => !v)}
+                      className={`flex h-9 w-9 items-center justify-center rounded-full border shadow-2xs transition ${
+                        mobileSearchOpen || search.trim()
+                          ? "border-teal-600 bg-teal-600 text-white"
+                          : "border-slate-200 bg-white text-slate-700"
+                      }`}
+                    >
+                      <Search className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileSelectMode(true)}
+                      className="rounded-full border border-slate-200 bg-white px-4 py-1.5 text-sm font-semibold text-slate-800 shadow-2xs active:scale-95"
+                    >
+                      Select
+                    </button>
+                    <MobileMoreMenu
+                      extraItems={
+                        <>
+                          {accounts.length > 0 && (
+                            <DropdownMenu.Item
+                              onSelect={() => setImportOpen(true)}
+                              className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                            >
+                              <FileUp className="h-4 w-4 text-slate-500" />
+                              File Import
+                            </DropdownMenu.Item>
+                          )}
+                          <DropdownMenu.Item
+                            onSelect={() => setShowReconciled((v) => !v)}
+                            className="flex cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                          >
+                            <span>Show Reconciled</span>
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+                              {showReconciled ? "On" : "Off"}
+                            </span>
+                          </DropdownMenu.Item>
+                          {canUndo && (
+                            <DropdownMenu.Item
+                              onSelect={() => void undo()}
+                              className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                            >
+                              <Undo2 className="h-4 w-4 text-slate-500" />
+                              Undo
+                            </DropdownMenu.Item>
+                          )}
+                        </>
+                      }
+                    />
+                  </>
+                )}
+              </div>
+            </div>
+
+            {!mobileSelectMode && (
+              <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-900">
+                Spending
+              </h1>
+            )}
+          </>
+        ) : (
+          /* Single Account Mobile/Tablet Header (mirrors IMG_1370) */
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <Link
+                href={`/plans/${plan.id}/accounts/overview`}
+                aria-label="Back to Accounts"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-800 shadow-2xs active:scale-95"
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </Link>
+
+              <div className="min-w-0 flex-1 text-center">
+                <div className="truncate text-base font-bold text-slate-900">
+                  {currentAccount?.name ?? "Account"}
+                </div>
+                {currentAccount && (
+                  <div className="truncate text-[11px] font-medium text-slate-500">
+                    {ACCOUNT_TYPE_META[currentAccount.accountType].label}
+                    {currentAccount.lastReconciledAt
+                      ? ` • ${formatRelativeDaysAgo(currentAccount.lastReconciledAt)}`
+                      : ""}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {currentAccount?.accountGroup !== "loan" &&
+                  (mobileSelectMode ? (
+                    <button
+                      type="button"
+                      aria-label="Exit selection mode"
+                      onClick={() => {
+                        setMobileSelectMode(false);
+                        setSelectedIds([]);
+                      }}
+                      className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-800 shadow-2xs"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setMobileSelectMode(true)}
+                      className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 shadow-2xs"
+                    >
+                      Select
+                    </button>
+                  ))}
+
+                {!mobileSelectMode && (
+                  <div className="inline-flex items-center rounded-full border border-slate-200 bg-white p-0.5 shadow-2xs">
+                    {currentAccount?.accountGroup !== "loan" && (
+                      <>
+                        <button
+                          type="button"
+                          aria-label="Search transactions"
+                          onClick={() => setMobileSearchOpen((v) => !v)}
+                          className={`flex h-8 w-8 items-center justify-center rounded-full transition ${
+                            mobileSearchOpen || search.trim()
+                              ? "bg-teal-600 text-white"
+                              : "text-slate-700"
+                          }`}
+                        >
+                          <Search className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="h-4 w-px bg-slate-200" />
+                      </>
+                    )}
+                    <MobileMoreMenu
+                      buttonClassName="flex h-8 w-8 items-center justify-center rounded-full text-slate-700"
+                      extraItems={
+                        currentAccount ? (
+                          <>
+                            {currentAccount.accountGroup === "loan" ? (
+                              <>
+                                <DropdownMenu.Item
+                                  onSelect={() => {
+                                    setLoanPrincipalDraft(
+                                      absBigInt(
+                                        BigInt(currentAccount.workingBalance),
+                                      ),
+                                    );
+                                    setLoanUpdateBalOpen(true);
+                                  }}
+                                  className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                                >
+                                  Update Balance
+                                </DropdownMenu.Item>
+                                <DropdownMenu.Item
+                                  onSelect={() => setLoanActivityOpen(true)}
+                                  className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-semibold text-teal-700 outline-none hover:bg-teal-50"
+                                >
+                                  <Plus className="h-4 w-4" />
+                                  Add Activity
+                                </DropdownMenu.Item>
+                              </>
+                            ) : (
+                              <>
+                                <DropdownMenu.Item
+                                  onSelect={() => setReconcileOpen(true)}
+                                  className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-semibold text-teal-700 outline-none hover:bg-teal-50"
+                                >
+                                  <Lock className="h-4 w-4" />
+                                  Reconcile Account
+                                </DropdownMenu.Item>
+                                {currentAccount.accountGroup === "credit" && (
+                                  <DropdownMenu.Item
+                                    onSelect={() => setRecordPaymentOpen(true)}
+                                    className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-emerald-700 outline-none hover:bg-emerald-50"
+                                  >
+                                    <CreditCard className="h-4 w-4" />
+                                    Record Payment
+                                  </DropdownMenu.Item>
+                                )}
+                                <DropdownMenu.Item
+                                  onSelect={() => setImportOpen(true)}
+                                  className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                                >
+                                  <FileUp className="h-4 w-4 text-slate-500" />
+                                  File Import
+                                </DropdownMenu.Item>
+                                <DropdownMenu.Item
+                                  onSelect={() => setShowReconciled((v) => !v)}
+                                  className="flex cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                                >
+                                  <span>Show Reconciled</span>
+                                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+                                    {showReconciled ? "On" : "Off"}
+                                  </span>
+                                </DropdownMenu.Item>
+                              </>
+                            )}
+                            <DropdownMenu.Item
+                              onSelect={() => void handleToggleStar()}
+                              className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                            >
+                              <Star
+                                className={`h-4 w-4 ${
+                                  currentAccount.starred
+                                    ? "fill-amber-400 text-amber-400"
+                                    : "text-slate-500"
+                                }`}
+                              />
+                              {currentAccount.starred
+                                ? "Unstar Account"
+                                : "Star Account"}
+                            </DropdownMenu.Item>
+                            <DropdownMenu.Item
+                              onSelect={() => openEditAccount(currentAccount)}
+                              className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium outline-none hover:bg-slate-100"
+                            >
+                              <Pencil className="h-4 w-4 text-slate-500" />
+                              Edit Account
+                            </DropdownMenu.Item>
+                          </>
+                        ) : undefined
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Centered Working Balance Hero (mirrors IMG_1370) */}
+            <div className="mt-3 text-center">
+              <div
+                data-money="true"
+                className={`text-2xl font-extrabold tracking-tight tabular-nums ${
+                  BigInt(workingBalance) < 0n
+                    ? "text-rose-700"
+                    : "text-slate-900"
+                }`}
+              >
+                {formatMoney(BigInt(workingBalance), plan)}
+              </div>
+              <div className="text-xs font-medium text-slate-500">
+                Working Balance
+              </div>
+              {currentAccount?.accountGroup === "credit" &&
+                currentAccount.paymentCategoryId && (
+                  <div className="mt-2 flex justify-center">
+                    <Link
+                      href={`/plans/${plan.id}/budget/${currentMonthKey()}?categoryId=${currentAccount.paymentCategoryId}`}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
+                        ccPaymentAvailableMilli > 0n
+                          ? "bg-emerald-100 text-emerald-800"
+                          : ccPaymentAvailableMilli < 0n
+                            ? "bg-rose-100 text-rose-800"
+                            : "bg-slate-200 text-slate-700"
+                      }`}
+                    >
+                      <CreditCard className="h-3.5 w-3.5" />
+                      <span data-money="true" className="tabular-nums">
+                        {formatMoney(ccPaymentAvailableMilli, plan)}
+                      </span>
+                      <span>Available for Payment</span>
+                    </Link>
+                  </div>
+                )}
+              {currentAccount?.accountGroup === "loan" && (
+                <div className="mt-2.5 inline-flex rounded-full border border-slate-200 bg-white p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setLoanTab("overview")}
+                    className={`rounded-full px-3.5 py-1.5 font-bold transition ${
+                      loanTab === "overview"
+                        ? "bg-teal-600 text-white"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    Payoff Simulator
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLoanTab("activity")}
+                    className={`rounded-full px-3.5 py-1.5 font-bold transition ${
+                      loanTab === "activity"
+                        ? "bg-teal-600 text-white"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    Activity ({transactions.length})
+                  </button>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* Mobile Triage Card + Show Uncleared Pill + Expandable Search (mirrors IMG_1364–IMG_1365) */}
+        {currentAccount?.accountGroup !== "loan" && (
+          <div className="mt-2.5 space-y-2">
+            {triageCount > 0 && !triageDismissed && (
+              <div className="flex items-center justify-between gap-2 rounded-full border border-slate-200/80 bg-white px-3.5 py-2 shadow-2xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-teal-100 px-1.5 text-xs font-bold tabular-nums text-teal-800">
+                    {triageCount}
+                  </span>
+                  <span className="truncate text-sm font-medium text-slate-800">
+                    {triageCount === 1
+                      ? "New transaction"
+                      : "New transactions"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSearch(search === "is:triage" ? "" : "is:triage")
+                  }
+                  className="shrink-0 rounded-full bg-teal-50 px-3.5 py-1 text-xs font-bold text-teal-700"
+                >
+                  {search === "is:triage" ? "Show All" : "Review"}
+                </button>
+              </div>
+            )}
+
+            {(unclearedCount > 0 || search === "is:uncleared") && (
+              <button
+                type="button"
+                onClick={() =>
+                  setSearch(search === "is:uncleared" ? "" : "is:uncleared")
+                }
+                className="flex w-full items-center justify-between gap-2 rounded-full bg-slate-200/75 px-4 py-2.5 text-xs font-semibold text-slate-800 transition active:scale-[0.99] dark:bg-slate-800 dark:text-slate-200"
+              >
+                <span className="flex items-center gap-1.5">
+                  <span>
+                    {search === "is:uncleared" ? "Showing" : "Show"}
+                  </span>
+                  <span className="rounded-md bg-slate-300/80 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-slate-900 dark:bg-slate-700 dark:text-slate-100">
+                    {unclearedCount}
+                  </span>
+                  <span>
+                    uncleared{" "}
+                    {unclearedCount === 1 ? "transaction" : "transactions"}
+                  </span>
+                </span>
+                <ChevronRight className="h-4 w-4 text-slate-500" />
+              </button>
+            )}
+
+            {(mobileSearchOpen || search.trim().length > 0) && (
+              <div className="pt-0.5">
+                <RegisterSearchBar
+                  value={search}
+                  onChange={setSearch}
+                  payees={payees}
+                  categories={categories}
+                  accounts={accounts}
+                  flagLabels={flagLabels}
+                  inputRef={searchInputRef}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </header>
+
+      {/* Desktop & iPad Landscape Account Header (lg+) */}
+      <header className="hidden border-b border-slate-200 bg-white px-5 py-3.5 lg:block">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <h1 className="text-xl font-bold tracking-tight text-slate-900">
@@ -2593,11 +3017,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         </div>
       </header>
 
-      {/* FR-099: Dismissible Register Triage Banner */}
+      {/* FR-099: Dismissible Register Triage Banner (desktop lg+) */}
       {triageCount > 0 &&
         !triageDismissed &&
         currentAccount?.accountGroup !== "loan" && (
-          <div className="flex items-center justify-between gap-3 border-b border-blue-200 bg-blue-50 px-5 py-2 text-xs text-blue-900">
+          <div className="hidden items-center justify-between gap-3 border-b border-blue-200 bg-blue-50 px-5 py-2 text-xs text-blue-900 lg:flex">
             <div className="flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 text-blue-600" />
               <span className="font-medium">
@@ -2907,8 +3331,8 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         </div>
       ) : (
         <>
-          {/* Register Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2">
+          {/* Register Toolbar (desktop lg+) */}
+          <div className="hidden flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2 lg:flex">
             <div className="flex flex-wrap items-center gap-2">
               {accounts.length === 0 ? (
                 <button
@@ -3225,9 +3649,9 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
             />
           )}
 
-          {/* Collapsible Scheduled Transactions Drawer (FR-063, FR-103, FR-139) */}
+          {/* Collapsible Scheduled Transactions Drawer (desktop lg+; mobile renders inside MobileTransactionList) */}
           {scheduled.length > 0 && (
-            <div className="border-b border-slate-200 bg-blue-50/40">
+            <div className="hidden border-b border-slate-200 bg-blue-50/40 lg:block">
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs font-bold text-blue-900">
                 <div className="flex items-center gap-2">
                   <input
@@ -3505,6 +3929,94 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
             </div>
           )}
 
+          {/* Mobile & iPad Portrait Date-Grouped Transaction Cards (<1024px) */}
+          <MobileTransactionList
+            plan={plan}
+            transactions={transactions}
+            scheduled={sortedScheduled}
+            scheduledOpen={scheduledOpen}
+            isAllAccounts={isAllAccounts}
+            accountOnBudgetById={accountOnBudgetById}
+            flagLabels={flagLabels}
+            loading={loading}
+            totalCount={totalCount}
+            hasActiveFilters={
+              !showReconciled ||
+              datePreset !== "all" ||
+              Boolean(search.trim())
+            }
+            selectMode={mobileSelectMode}
+            selectedIds={selectedIds}
+            selectedTotalMilli={selectedTotalMilli}
+            onToggleScheduledOpen={() => setScheduledOpen((v) => !v)}
+            onEnterScheduledNow={(id) => void handleEnterScheduledNow(id)}
+            onSkipScheduled={(id) => void handleSkipScheduled(id)}
+            onEditScheduled={(s) => setMobileEditScheduled(s)}
+            onDeleteScheduled={(id) => void handleDeleteScheduled(id)}
+            onToggleSelect={(id) => {
+              setSelectedIds((prev) =>
+                prev.includes(id)
+                  ? prev.filter((x) => x !== id)
+                  : [...prev, id],
+              );
+            }}
+            onTapTransaction={(tx) => setMobileEditTx(tx)}
+            onToggleCleared={(tx) => void handleToggleCleared(tx)}
+            onOpenAttachments={(txId) => setAttachmentTxId(txId)}
+            onViewAllFilters={handleViewAllFilters}
+            onBulkCategorize={() => setBulkCategorizeOpen(true)}
+            onBulkClear={() =>
+              void runBulkAction({
+                action: "clear",
+                transactionIds: selectedIds,
+              })
+            }
+            onBulkUnclear={() =>
+              void runBulkAction({
+                action: "unclear",
+                transactionIds: selectedIds,
+              })
+            }
+            onBulkApprove={() =>
+              void runBulkAction({
+                action: "approve",
+                transactionIds: selectedIds,
+              })
+            }
+            onBulkDuplicate={() =>
+              void runBulkAction({
+                action: "duplicate",
+                transactionIds: selectedIds,
+              })
+            }
+            onBulkDelete={() => {
+              void confirm({
+                title: `Delete ${selectedIds.length} transaction(s)?`,
+                description:
+                  "This removes the selected transactions and recalculates balances. You can Undo afterward.",
+                confirmLabel: "Delete",
+                tone: "danger",
+              }).then((ok) => {
+                if (ok) {
+                  void runBulkAction({
+                    action: "delete",
+                    transactionIds: selectedIds,
+                  });
+                }
+              });
+            }}
+            onBulkFlag={(color) =>
+              void runBulkAction({
+                action: "flag",
+                transactionIds: selectedIds,
+                flagColor: color,
+              })
+            }
+          />
+
+          {/* Desktop & iPad Landscape Table (lg+) with horizontal scroll safety net */}
+          <div className="hidden min-h-0 flex-1 flex-col overflow-x-auto lg:flex">
+            <div className="flex min-h-0 min-w-[900px] flex-1 flex-col">
           {/* Table Header */}
           <div
             style={{ gridTemplateColumns }}
@@ -4058,15 +4570,17 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                 </div>
               )}
           </div>
+            </div>
+          </div>
         </>
       )}
 
-      {/* FR-099: Sticky Floating Bottom Action Bar when >= 1 transaction checked */}
+      {/* FR-099: Sticky Floating Bottom Action Bar when >= 1 transaction checked (desktop lg+) */}
       {selectedIds.length > 0 && (
         <div
           role="region"
           aria-label="Bulk transaction actions"
-          className="fixed bottom-16 left-1/2 z-40 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-2xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white shadow-2xl md:bottom-5"
+          className="fixed bottom-5 left-1/2 z-40 hidden -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-2xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white shadow-2xl lg:flex"
         >
           <button
             type="button"
@@ -4373,6 +4887,116 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           }}
         />
       )}
+
+      {/* Mobile/Tablet Edit Transaction Sheet (<1024px) */}
+      <Dialog.Root
+        open={Boolean(mobileEditTx)}
+        onOpenChange={(open) => {
+          if (!open) setMobileEditTx(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px]" />
+          <Dialog.Content className="fixed right-0 bottom-0 left-0 z-50 mx-auto flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border-t border-slate-200 bg-white shadow-2xl md:top-1/2 md:bottom-auto md:-translate-y-1/2 md:rounded-3xl md:border">
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              <Dialog.Title className="text-sm font-bold text-slate-900">
+                Edit Transaction
+              </Dialog.Title>
+              <div className="flex items-center gap-2">
+                {mobileEditTx && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const txToDelete = mobileEditTx;
+                      setMobileEditTx(null);
+                      void handleDeleteTx(txToDelete);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete
+                  </button>
+                )}
+                <Dialog.Close className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-600">
+                  <X className="h-4 w-4" />
+                </Dialog.Close>
+              </div>
+            </div>
+            <div
+              className="flex-1 overflow-y-auto"
+              style={{
+                paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+              }}
+            >
+              {mobileEditTx && (
+                <TransactionFormRow
+                  plan={plan}
+                  accounts={accounts}
+                  defaultAccountId={mobileEditTx.accountId}
+                  showAccountColumn={true}
+                  payees={payees}
+                  categories={categories}
+                  flagLabels={flagLabels}
+                  initialTx={mobileEditTx}
+                  onCategoryCreated={refreshCategoriesOnly}
+                  onSave={async (payload) => {
+                    await handleUpdateTx(mobileEditTx.id, payload);
+                    setMobileEditTx(null);
+                  }}
+                  onCancel={() => setMobileEditTx(null)}
+                />
+              )}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Mobile/Tablet Edit Scheduled Transaction Sheet (<1024px) */}
+      <Dialog.Root
+        open={Boolean(mobileEditScheduled)}
+        onOpenChange={(open) => {
+          if (!open) setMobileEditScheduled(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px]" />
+          <Dialog.Content className="fixed right-0 bottom-0 left-0 z-50 mx-auto flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border-t border-slate-200 bg-white shadow-2xl md:top-1/2 md:bottom-auto md:-translate-y-1/2 md:rounded-3xl md:border">
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              <Dialog.Title className="text-sm font-bold text-slate-900">
+                Edit Scheduled Transaction
+              </Dialog.Title>
+              <Dialog.Close className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-600">
+                <X className="h-4 w-4" />
+              </Dialog.Close>
+            </div>
+            <div
+              className="flex-1 overflow-y-auto"
+              style={{
+                paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+              }}
+            >
+              {mobileEditScheduled && (
+                <TransactionFormRow
+                  plan={plan}
+                  accounts={accounts}
+                  defaultAccountId={mobileEditScheduled.accountId}
+                  showAccountColumn={true}
+                  payees={payees}
+                  categories={categories}
+                  flagLabels={flagLabels}
+                  initialScheduled={mobileEditScheduled}
+                  onCategoryCreated={refreshCategoriesOnly}
+                  onSave={async (payload) => {
+                    await handleUpdateScheduled(mobileEditScheduled.id, payload);
+                    setMobileEditScheduled(null);
+                  }}
+                  onCancel={() => setMobileEditScheduled(null)}
+                />
+              )}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       {/* Receipt Attachments Modal */}
       {attachmentTxId &&

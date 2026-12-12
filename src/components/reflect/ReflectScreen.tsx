@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import * as Popover from "@radix-ui/react-popover";
 import { ChevronLeft, ChevronRight, Download, Filter } from "lucide-react";
 import { usePlan } from "@/components/shell/PlanProvider";
+import { MobileMoreMenu } from "@/components/shell/MobileNavShell";
 import type { CategoryOptionDTO } from "@/lib/types";
 import {
   addMonths,
@@ -695,24 +696,60 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
     { id: "financial-health", label: "Financial Health" },
   ];
 
+  const mobileRangePills: Array<{ id: RangePreset; label: string }> = [
+    { id: "this_month", label: "1M" },
+    { id: "last_3_months", label: "3M" },
+    { id: "last_6_months", label: "6M" },
+    { id: "last_12_months", label: "12M" },
+    { id: "ytd", label: "YTD" },
+    { id: "all_dates", label: "ALL" },
+  ];
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-slate-50">
-      <header className="border-b border-slate-200 bg-white px-6 pt-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">
+      <header className="safe-pt shrink-0 border-b border-slate-200 bg-white px-4 pt-2 lg:px-6 lg:pt-4">
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 lg:text-xl lg:font-bold">
             Reflect
           </h1>
-          <a
-            href={exportUrl}
-            download
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export CSV
-          </a>
+          <div className="flex items-center gap-2">
+            <a
+              href={exportUrl}
+              download
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50 lg:rounded-lg"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Export CSV</span>
+              <span className="sm:hidden">CSV</span>
+            </a>
+            <div className="lg:hidden">
+              <MobileMoreMenu />
+            </div>
+          </div>
         </div>
 
-        <nav className="mt-3 flex flex-wrap gap-6">
+        {/* Mobile/Tablet Horizontal Scrollable Pill Tabs (<lg) */}
+        <nav className="no-scrollbar mt-2.5 flex flex-nowrap gap-1.5 overflow-x-auto pb-2.5 lg:hidden">
+          {tabs.map((tab) => {
+            const active = tab.id === reportType;
+            return (
+              <Link
+                key={tab.id}
+                href={`/plans/${plan.id}/reflect/${tab.id}${filterQuerySuffix}`}
+                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                  active
+                    ? "bg-teal-600 text-white shadow-2xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {tab.label}
+              </Link>
+            );
+          })}
+        </nav>
+
+        {/* Desktop Underline Tabs (lg+) */}
+        <nav className="mt-3 hidden flex-wrap gap-6 lg:flex">
           {tabs.map((tab) => {
             const active = tab.id === reportType;
             return (
@@ -734,8 +771,74 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
 
       {/* Shared Filters Bar (hidden on Age of Money which uses 6m/1y/2y controls) */}
       {reportType !== "age-of-money" && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-6 py-2.5 text-xs">
-          <div className="inline-flex items-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+        <div className="shrink-0 border-b border-slate-200 bg-white px-4 py-2.5 text-xs lg:px-6">
+          {/* Mobile/Tablet iOS Segmented Range Pills + Centered Date Stepper (<lg, mirrors IMG_1374) */}
+          <div className="space-y-2 lg:hidden">
+            <div className="grid grid-cols-6 gap-1 rounded-full bg-slate-100 p-1">
+              {mobileRangePills.map((p) => {
+                const active = rangePreset === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setRangePreset(p.id);
+                      setStepOffset(0);
+                    }}
+                    className={`rounded-full py-1.5 text-center text-xs font-bold transition ${
+                      active
+                        ? "bg-white text-teal-700 shadow-2xs"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => handleStepRange(-1)}
+                disabled={rangePreset === "all_dates"}
+                aria-label="Previous period"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-teal-700 active:bg-slate-100 disabled:opacity-30"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+
+              <div className="flex items-center gap-2 text-center">
+                <span className="text-xs font-bold text-slate-700">
+                  {resolvedRangeLabel}
+                </span>
+                {stepOffset !== 0 &&
+                  rangePreset !== "custom" &&
+                  rangePreset !== "all_dates" && (
+                    <button
+                      type="button"
+                      onClick={() => setStepOffset(0)}
+                      className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700"
+                    >
+                      Today
+                    </button>
+                  )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleStepRange(1)}
+                disabled={rangePreset === "all_dates"}
+                aria-label="Next period"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-teal-700 active:bg-slate-100 disabled:opacity-30"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-2 lg:mt-0">
+          <div className="hidden items-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50 lg:inline-flex">
             <button
               type="button"
               onClick={() => handleStepRange(-1)}
@@ -775,7 +878,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
             </button>
           </div>
 
-          <span className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600">
+          <span className="hidden rounded-md bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600 lg:inline">
             {resolvedRangeLabel}
           </span>
 
@@ -783,7 +886,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
             <button
               type="button"
               onClick={() => setStepOffset(0)}
-              className="text-[11px] font-semibold text-teal-700 hover:underline"
+              className="hidden text-[11px] font-semibold text-teal-700 hover:underline lg:inline"
             >
               Reset to current
             </button>
@@ -978,10 +1081,11 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
               </Popover.Portal>
             </Popover.Root>
           )}
+          </div>
         </div>
       )}
 
-      <main className="relative flex-1 overflow-y-auto p-6">
+      <main className="safe-pb-nav relative flex-1 overflow-y-auto p-3.5 md:p-5 lg:p-6">
         {loading &&
         !(
           (reportType === "spending-breakdown" && spendingData) ||
