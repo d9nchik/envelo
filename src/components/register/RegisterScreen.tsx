@@ -2824,7 +2824,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       </header>
 
       {/* Desktop & iPad Landscape Account Header (lg+) */}
-      <header className="hidden border-b border-slate-200 bg-white px-5 py-3.5 lg:block">
+      <header className="safe-pt-cozy hidden border-b border-slate-200 bg-white px-5 pb-3.5 lg:block">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <h1 className="text-xl font-bold tracking-tight text-slate-900">

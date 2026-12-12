@@ -327,7 +327,7 @@ export function MobileTransactionList({
         <div>
           {groupedTransactions.map((grp) => (
             <div key={grp.date}>
-              <div className="sticky top-0 z-10 border-y border-slate-200/70 bg-slate-100/95 px-4 py-1.5 text-xs font-bold text-slate-700 backdrop-blur-xs">
+              <div className="sticky top-0 z-10 border-y border-slate-200/70 bg-slate-100 px-4 py-1.5 text-xs font-bold text-slate-700">
                 {formatLongGroupDate(grp.date)}
               </div>
               <div className="divide-y divide-slate-100 bg-white">

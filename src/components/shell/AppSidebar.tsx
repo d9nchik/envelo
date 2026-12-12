@@ -344,7 +344,7 @@ export function AppSidebar({
 
   if (collapsed && !inDrawer) {
     return (
-      <aside className="hidden h-dvh w-14 shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900 py-3 text-slate-200 lg:flex">
+      <aside className="safe-pt hidden h-dvh w-14 shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900 pb-3 text-slate-200 lg:flex">
         <div className="flex flex-col items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-600 text-white">
             <Wallet className="h-5 w-5" />
@@ -408,7 +408,7 @@ export function AppSidebar({
       }
     >
       {/* Top Plan Switcher + Full Settings Menu */}
-      <div className="flex items-center justify-between gap-1 border-b border-slate-800 px-3 py-3">
+      <div className="safe-pt flex items-center justify-between gap-1 border-b border-slate-800 px-3 pb-3">
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
             <button

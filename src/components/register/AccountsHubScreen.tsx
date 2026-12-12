@@ -168,9 +168,9 @@ export function AccountsHubScreen() {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto bg-slate-50">
-      {/* Sticky iOS-style Header */}
-      <header className="safe-pt sticky top-0 z-20 border-b border-slate-200/70 bg-slate-50/90 px-4 pb-3 backdrop-blur-md md:px-8 md:pt-5">
+    <div className="flex h-full flex-col overflow-hidden bg-slate-50">
+      {/* Crisp Opaque Top Header (no blur wash on iPad PWA) */}
+      <header className="safe-pt-cozy shrink-0 border-b border-slate-200/80 bg-slate-50 px-4 pb-3 md:px-8">
         <div className="mx-auto max-w-5xl">
           <div className="flex items-center justify-end gap-2">
             <div className="inline-flex items-center rounded-full border border-slate-200 bg-white p-0.5 shadow-2xs">
@@ -193,7 +193,8 @@ export function AccountsHubScreen() {
       </header>
 
       {/* Account Groups */}
-      <div className="safe-pb-nav mx-auto w-full max-w-5xl flex-1 space-y-5 px-4 pt-4 md:px-8 md:pt-6 lg:pb-10">
+      <div className="safe-pb-nav flex-1 overflow-y-auto px-4 pt-4 md:px-8 md:pt-6 lg:pb-10">
+        <div className="mx-auto w-full max-w-5xl space-y-5">
         {accounts.length === 0 ? (
           <div className="rounded-3xl border border-slate-200 bg-white px-6 py-12 text-center shadow-2xs">
             <Landmark className="mx-auto h-10 w-10 text-teal-600" />
@@ -327,6 +328,7 @@ export function AccountsHubScreen() {
             </Link>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

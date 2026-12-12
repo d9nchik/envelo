@@ -179,9 +179,16 @@ export function HomeScreen({
   };
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto bg-slate-50">
+    <div className="flex h-full flex-col overflow-hidden bg-slate-50">
+      {/* Opaque Top Safe-Area Cap (prevents iPadOS PWA status bar blur bleed when scrolling) */}
+      <div
+        aria-hidden="true"
+        className="shrink-0 bg-teal-700"
+        style={{ height: "env(safe-area-inset-top)" }}
+      />
+      <div className="flex-1 overflow-y-auto">
       {/* iOS-inspired Hero Header */}
-      <div className="safe-pt bg-gradient-to-br from-teal-700 via-teal-600 to-emerald-600 px-4 pb-6 text-white shadow-sm md:px-8 md:pt-6">
+      <div className="bg-gradient-to-br from-teal-700 via-teal-600 to-emerald-600 px-4 pt-3 pb-6 text-white shadow-sm md:px-8 md:pt-5">
         <div className="mx-auto max-w-5xl">
           {/* Top Bar */}
           <div className="flex items-center justify-between gap-2 pb-4">
@@ -578,6 +585,7 @@ export function HomeScreen({
             </Link>
           </div>
         )}
+      </div>
       </div>
 
       {/* Edit Pinned Categories Sheet / Modal */}

@@ -15,6 +15,7 @@
     height: 100%;
     background-color: #f8fafc;
     color: #0f172a;
+    overscroll-behavior-y: none;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -69,9 +70,12 @@ html.dark .glass-pill {
   border-color: rgba(51, 65, 85, 0.9) !important;
 }
 
-/* Safe area helpers for iPhone notch & home indicator */
+/* Safe area helpers for iPhone notch / home indicator & iPad PWA status bar */
 .safe-pt {
-  padding-top: max(0.5rem, env(safe-area-inset-top));
+  padding-top: calc(0.625rem + env(safe-area-inset-top));
+}
+.safe-pt-cozy {
+  padding-top: calc(0.875rem + env(safe-area-inset-top));
 }
 .safe-pb-nav {
   padding-bottom: calc(5.75rem + env(safe-area-inset-bottom));

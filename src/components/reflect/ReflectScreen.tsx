@@ -707,7 +707,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-slate-50">
-      <header className="safe-pt shrink-0 border-b border-slate-200 bg-white px-4 pt-2 lg:px-6 lg:pt-4">
+      <header className="safe-pt shrink-0 border-b border-slate-200 bg-white px-4 lg:px-6">
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 lg:text-xl lg:font-bold">
             Reflect
