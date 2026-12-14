@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  Activity,
   ArrowLeft,
   Bell,
   Fingerprint,
@@ -22,6 +23,7 @@ import { TwoFactorPanel } from "./TwoFactorPanel";
 import { PasskeysPanel } from "./PasskeysPanel";
 import { ApiTokensPanel } from "./ApiTokensPanel";
 import { AdminUsersPanel } from "./AdminUsersPanel";
+import { AdminPerfPanel } from "./AdminPerfPanel";
 import { NotificationsPanel } from "./NotificationsPanel";
 
 export type SettingsTab =
@@ -30,7 +32,8 @@ export type SettingsTab =
   | "security"
   | "passkeys"
   | "tokens"
-  | "admin";
+  | "admin"
+  | "perf";
 
 const THEME_LS_KEY = "envelo_display_prefs_v1";
 
@@ -48,7 +51,9 @@ export function AccountSettingsClient({
   const router = useRouter();
   const [user, setUser] = useState<AuthUser>(initialUser);
   const [activeTab, setActiveTab] = useState<SettingsTab>(
-    initialTab === "admin" && !initialUser.isAdmin ? "profile" : initialTab,
+    (initialTab === "admin" || initialTab === "perf") && !initialUser.isAdmin
+      ? "profile"
+      : initialTab,
   );
 
   // Respect saved light/dark/system theme on standalone /settings page
@@ -125,6 +130,12 @@ export function AccountSettingsClient({
             label: "Users & Invites",
             description: "Super Admin user directory",
             icon: <Shield className="h-4 w-4" />,
+          },
+          {
+            id: "perf" as const,
+            label: "Performance",
+            description: "Client telemetry & metrics",
+            icon: <Activity className="h-4 w-4" />,
           },
         ]
       : []),
@@ -241,6 +252,7 @@ export function AccountSettingsClient({
             {activeTab === "admin" && user.isAdmin && (
               <AdminUsersPanel currentUserId={user.id} />
             )}
+            {activeTab === "perf" && user.isAdmin && <AdminPerfPanel />}
           </div>
         </div>
       </main>

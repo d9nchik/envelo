@@ -6,6 +6,7 @@ import {
   ensurePerfInitialized,
   getPerfSnapshot,
   installPerfGlobalApi,
+  isPerfHudVisible,
   resetPerfMetrics,
   setPerfEnabled,
   subscribePerfEnabled,
@@ -26,9 +27,11 @@ export function PerfMetricsHud() {
 
   useEffect(() => {
     installPerfGlobalApi();
-    setEnabled(ensurePerfInitialized());
+    ensurePerfInitialized();
+    setEnabled(isPerfHudVisible());
     return subscribePerfEnabled(() => {
-      const next = ensurePerfInitialized();
+      ensurePerfInitialized();
+      const next = isPerfHudVisible();
       setEnabled(next);
       if (!next) {
         setExpanded(false);

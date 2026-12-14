@@ -8,7 +8,9 @@ import {
   toPlanDTO,
 } from "@/server/services/plan.service";
 import { listAccountsWithBalances } from "@/server/services/account.service";
+import { isClientPerfTelemetryEnabled } from "@/server/services/perf.service";
 import { PlanProvider } from "@/components/shell/PlanProvider";
+import { PerfTelemetryBridge } from "@/components/shell/PerfTelemetryBridge";
 import { AppSidebar } from "@/components/shell/AppSidebar";
 import {
   MobileBottomNav,
@@ -36,10 +38,11 @@ export default async function PlanShellLayout({
     redirect("/plans");
   }
 
-  const [allPlans, accounts, flagLabels] = await Promise.all([
+  const [allPlans, accounts, flagLabels, remotePerfEnabled] = await Promise.all([
     listUserPlans(user.id),
     listAccountsWithBalances(planId),
     getFlagLabels(planId),
+    isClientPerfTelemetryEnabled(),
   ]);
 
   return (
@@ -50,6 +53,7 @@ export default async function PlanShellLayout({
       initialAccounts={accounts}
       initialFlagLabels={flagLabels}
     >
+      <PerfTelemetryBridge enabled={remotePerfEnabled} />
       <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 lg:flex-row">
         <AppSidebar />
         <MobileDrawer />

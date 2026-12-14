@@ -1,11 +1,15 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  flushPerfReportToServer,
   getPerfSnapshot,
+  isPerfEnabled,
+  isPerfHudVisible,
   normalizeApiEndpoint,
   recordApiCall,
   recordReactRender,
   resetPerfMetrics,
   setPerfEnabled,
+  setRemotePerfEnabled,
 } from "../client-metrics";
 
 describe("client-metrics", () => {
@@ -27,6 +31,7 @@ describe("client-metrics", () => {
       configurable: true,
       writable: true,
     });
+    setRemotePerfEnabled(false);
     setPerfEnabled(true);
     resetPerfMetrics();
   });
@@ -116,5 +121,36 @@ describe("client-metrics", () => {
     const snap = getPerfSnapshot();
     expect(snap.reactRenders).toHaveLength(0);
     expect(snap.apiCalls).toHaveLength(0);
+  });
+
+  it("collects silently when remote telemetry is enabled and flushes via sendBeacon", () => {
+    setPerfEnabled(false);
+    setRemotePerfEnabled(true);
+    resetPerfMetrics();
+
+    expect(isPerfHudVisible()).toBe(false);
+    expect(isPerfEnabled()).toBe(true);
+
+    const sendBeacon = vi.fn(() => true);
+    Object.defineProperty(globalThis, "navigator", {
+      value: { sendBeacon },
+      configurable: true,
+      writable: true,
+    });
+
+    recordReactRender("BudgetScreen", "update", 12.3);
+    const flushed = flushPerfReportToServer({
+      route: "/plans/123e4567-e89b-12d3-a456-426614174000/budget/2026-12",
+      force: true,
+    });
+
+    expect(flushed).toBe(true);
+    expect(sendBeacon).toHaveBeenCalledTimes(1);
+    expect(sendBeacon).toHaveBeenCalledWith(
+      "/api/perf/ingest",
+      expect.any(Blob),
+    );
+    // Window resets after silent remote flush
+    expect(getPerfSnapshot().reactRenders).toHaveLength(0);
   });
 });

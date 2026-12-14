@@ -50,6 +50,13 @@
       "when": 1797264348129,
       "tag": "0006_ordinary_gabe_jones",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797271150326,
+      "tag": "0007_military_carnage",
+      "breakpoints": true
     }
   ]
 }

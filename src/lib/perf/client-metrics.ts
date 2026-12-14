@@ -61,8 +61,11 @@ const DUPLICATE_WINDOW_MS = 500;
 const FRAME_WINDOW_SIZE = 120;
 const MAX_INTERACTIONS = 100;
 const MAX_SLOW_LOG = 15;
+const MIN_FLUSH_GAP_MS = 15_000;
 
-let enabledCache: boolean | null = null;
+let hudEnabledCache: boolean | null = null;
+let remoteEnabled = false;
+let lastFlushAt = 0;
 let started = false;
 let rafId: number | null = null;
 let observers: PerformanceObserver[] = [];
@@ -116,12 +119,21 @@ function readInitialEnabled(): boolean {
   }
 }
 
+export function isPerfHudVisible(): boolean {
+  if (typeof window === "undefined") return false;
+  if (hudEnabledCache === null) {
+    hudEnabledCache = readInitialEnabled();
+  }
+  return hudEnabledCache;
+}
+
+export function isRemotePerfEnabled(): boolean {
+  return remoteEnabled;
+}
+
 export function isPerfEnabled(): boolean {
   if (typeof window === "undefined") return false;
-  if (enabledCache === null) {
-    enabledCache = readInitialEnabled();
-  }
-  return enabledCache;
+  return isPerfHudVisible() || remoteEnabled;
 }
 
 function notifyListeners(): void {
@@ -391,7 +403,7 @@ function stopObservers(): void {
 
 export function setPerfEnabled(next: boolean): void {
   if (typeof window === "undefined") return;
-  enabledCache = next;
+  hudEnabledCache = next;
   try {
     if (next) {
       window.localStorage.setItem(PERF_STORAGE_KEY, "1");
@@ -401,7 +413,22 @@ export function setPerfEnabled(next: boolean): void {
   } catch {
     // ignore storage errors
   }
-  if (next) {
+  if (isPerfEnabled()) {
+    startObservers();
+  } else {
+    stopObservers();
+  }
+  notifyListeners();
+}
+
+export function setRemotePerfEnabled(next: boolean): void {
+  if (typeof window === "undefined") return;
+  if (remoteEnabled === next) {
+    if (next) startObservers();
+    return;
+  }
+  remoteEnabled = next;
+  if (isPerfEnabled()) {
     startObservers();
   } else {
     stopObservers();
@@ -413,6 +440,122 @@ export function ensurePerfInitialized(): boolean {
   const active = isPerfEnabled();
   if (active) startObservers();
   return active;
+}
+
+function detectDeviceType(width: number): "mobile" | "tablet" | "desktop" {
+  if (width < 768) return "mobile";
+  if (width < 1024) return "tablet";
+  return "desktop";
+}
+
+function detectIsPwa(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(display-mode: standalone)").matches
+    ) {
+      return true;
+    }
+    const nav = navigator as Navigator & { standalone?: boolean };
+    return Boolean(nav.standalone);
+  } catch {
+    return false;
+  }
+}
+
+export function flushPerfReportToServer(opts?: {
+  route?: string;
+  force?: boolean;
+}): boolean {
+  if (typeof window === "undefined" || !remoteEnabled) return false;
+  const now = Date.now();
+  if (!opts?.force && now - lastFlushAt < MIN_FLUSH_GAP_MS) {
+    return false;
+  }
+
+  const hasSignal =
+    reactStats.size > 0 ||
+    apiStats.size > 0 ||
+    interactionDurations.length > 0 ||
+    frameTimes.length >= 10;
+  if (!hasSignal) return false;
+
+  const snap = getPerfSnapshot();
+  const route = normalizeApiEndpoint(opts?.route ?? snap.pathname);
+  const payload = {
+    route,
+    deviceType: detectDeviceType(snap.viewport.width),
+    isPwa: detectIsPwa(),
+    viewportWidth: snap.viewport.width,
+    viewportHeight: snap.viewport.height,
+    domNodes: snap.domNodes,
+    jsHeapUsedMb: snap.jsHeapUsedMB,
+    fps: snap.fps,
+    p95FrameMs: snap.p95FrameMs,
+    droppedFrames: snap.droppedFrames,
+    lcpMs: snap.lcpMs,
+    cls: snap.cls,
+    inpMs: snap.inpMs,
+    longTaskCount: snap.longTaskCount,
+    longTaskMaxMs: snap.longTaskMaxMs,
+    totalBlockingMs: snap.totalBlockingMs,
+    reactRenders: snap.reactRenders.slice(0, 12).map((r) => ({
+      id: r.id,
+      commits: r.commits,
+      avgMs: r.avgMs,
+      maxMs: r.maxMs,
+      totalMs: r.totalMs,
+      slowCommits: r.slowCommits,
+    })),
+    apiCalls: snap.apiCalls.slice(0, 12).map((a) => ({
+      endpoint: a.endpoint,
+      method: a.method,
+      count: a.count,
+      avgMs: a.avgMs,
+      maxMs: a.maxMs,
+      avgBytes: a.avgBytes,
+      maxBytes: a.maxBytes,
+      maxParseMs: a.maxParseMs,
+      duplicateCalls: a.duplicateCalls,
+      errors: a.errors,
+    })),
+    slowInteractions: snap.slowInteractions.slice(0, 10).map((s) => ({
+      name: s.name,
+      durationMs: s.durationMs,
+    })),
+  };
+
+  lastFlushAt = now;
+  const body = JSON.stringify(payload);
+
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+      const sent = navigator.sendBeacon(
+        "/api/perf/ingest",
+        new Blob([body], { type: "application/json" }),
+      );
+      if (sent) {
+        // Keep local HUD data intact if user explicitly enabled HUD; otherwise reset window
+        if (!isPerfHudVisible()) {
+          resetPerfMetrics();
+        }
+        return true;
+      }
+    }
+    void fetch("/api/perf/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      keepalive: true,
+    }).catch(() => {});
+    if (!isPerfHudVisible()) {
+      resetPerfMetrics();
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function computePercentile(values: number[], pct: number): number {

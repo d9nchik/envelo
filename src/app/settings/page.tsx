@@ -18,6 +18,7 @@ const VALID_TABS = new Set<SettingsTab>([
   "passkeys",
   "tokens",
   "admin",
+  "perf",
 ]);
 
 function safeReturnTo(raw: string | undefined, fallback: string): string {
