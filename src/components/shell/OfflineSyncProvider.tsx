@@ -38,6 +38,12 @@ import type {
   OfflinePlanCacheRecord,
   OutboxTransactionPayload,
 } from "@/lib/offline/types";
+import {
+  clearAppBadge,
+  getCachedBadgeEnabled,
+  setCachedBadgeEnabled,
+  updateAppBadge,
+} from "@/lib/notifications/client";
 import { useToast } from "@/components/ui/UiFeedbackProvider";
 import { OfflineOutboxModal } from "./OfflineOutboxModal";
 
@@ -114,6 +120,9 @@ export function OfflineSyncProvider({
   const [outboxItems, setOutboxItems] = useState<OfflineOutboxItem[]>([]);
   const [outboxModalOpen, setOutboxModalOpen] = useState(false);
   const [lastCachedAt, setLastCachedAt] = useState<string | null>(null);
+  const [badgeEnabled, setBadgeEnabled] = useState<boolean>(() =>
+    getCachedBadgeEnabled(),
+  );
 
   const lastCacheFetchAtRef = useRef(0);
   const accountsRef = useRef(accounts);
@@ -301,6 +310,42 @@ export function OfflineSyncProvider({
     if (dataVersion === 0) return;
     void refreshReferenceCacheFromNetwork(false);
   }, [dataVersion, refreshReferenceCacheFromNetwork]);
+
+  // Sync notification badge preference once per user session when online
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    let cancelled = false;
+    apiFetch<{ preferences?: { badgeEnabled?: boolean } }>(
+      "/api/notifications/config",
+    )
+      .then((res) => {
+        if (cancelled) return;
+        if (typeof res.preferences?.badgeEnabled === "boolean") {
+          setBadgeEnabled(res.preferences.badgeEnabled);
+          setCachedBadgeEnabled(res.preferences.badgeEnabled);
+        }
+      })
+      .catch(() => {
+        // Ignore transient offline errors; cached localStorage value remains active
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user.id]);
+
+  // Tier 1: Sync PWA Home Screen icon badge to unreviewed transactions + offline outbox count
+  useEffect(() => {
+    if (!badgeEnabled) {
+      void clearAppBadge();
+      return;
+    }
+    const attentionTotal = accounts.reduce(
+      (sum, a) => sum + (a.closed ? 0 : (a.attentionCount ?? 0)),
+      0,
+    );
+    const totalBadge = attentionTotal + outboxItems.length;
+    void updateAppBadge(totalBadge);
+  }, [accounts, outboxItems.length, badgeEnabled]);
 
   // Keep cached accounts/flags updated immediately whenever PlanProvider updates them
   useEffect(() => {

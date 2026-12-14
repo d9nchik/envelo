@@ -9,6 +9,7 @@ import {
 
 const VALID_TABS = new Set<SettingsTab>([
   "profile",
+  "notifications",
   "security",
   "passkeys",
   "tokens",

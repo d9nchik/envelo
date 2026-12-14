@@ -10,6 +10,7 @@ import {
   createTransaction,
   listTransactions,
 } from "@/server/services/transaction.service";
+import { notifyPlanNewTransaction } from "@/server/services/notification.service";
 
 const createV1TransactionSchema = z.object({
   accountId: z.string().uuid(),
@@ -101,6 +102,17 @@ export async function POST(
         .set({ importId: body.importId })
         .where(eq(transactions.id, created.id));
     }
+
+    const approved = body.approved ?? false;
+    void notifyPlanNewTransaction({
+      planId,
+      actorUserId: user.id,
+      actorDisplayName: user.displayName,
+      source: "api_v1",
+      needsReview: !approved || !body.categoryId,
+    }).catch((err) => {
+      console.error("[envelo:notifications] API v1 push failed:", err);
+    });
 
     return jsonOk({ data: { id: created.id, duplicate: false } }, 201);
   } catch (err) {

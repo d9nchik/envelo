@@ -36,7 +36,7 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_APP_BUILD_ID: APP_BUILD_ID,
   },
-  serverExternalPackages: ["@node-rs/argon2", "pg"],
+  serverExternalPackages: ["@node-rs/argon2", "pg", "web-push"],
   async headers() {
     return [
       {

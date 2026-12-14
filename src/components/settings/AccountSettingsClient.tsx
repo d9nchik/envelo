@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
+  Bell,
   Fingerprint,
   KeyRound,
   LogOut,
@@ -21,9 +22,11 @@ import { TwoFactorPanel } from "./TwoFactorPanel";
 import { PasskeysPanel } from "./PasskeysPanel";
 import { ApiTokensPanel } from "./ApiTokensPanel";
 import { AdminUsersPanel } from "./AdminUsersPanel";
+import { NotificationsPanel } from "./NotificationsPanel";
 
 export type SettingsTab =
   | "profile"
+  | "notifications"
   | "security"
   | "passkeys"
   | "tokens"
@@ -90,6 +93,12 @@ export function AccountSettingsClient({
       label: "Profile & Password",
       description: "Name, email, password",
       icon: <User className="h-4 w-4" />,
+    },
+    {
+      id: "notifications",
+      label: "Notifications & Badges",
+      description: "Push alerts & icon badge",
+      icon: <Bell className="h-4 w-4" />,
     },
     {
       id: "security",
@@ -225,6 +234,7 @@ export function AccountSettingsClient({
                 }}
               />
             )}
+            {activeTab === "notifications" && <NotificationsPanel />}
             {activeTab === "security" && <TwoFactorPanel />}
             {activeTab === "passkeys" && <PasskeysPanel />}
             {activeTab === "tokens" && <ApiTokensPanel plans={plans} />}

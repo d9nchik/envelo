@@ -1,5 +1,5 @@
-// PWA Service Worker for Envelo installability, static asset caching, offline Quick Add fallback & Android Background Sync
-const CACHE_NAME = "envelo-shell-v3";
+// PWA Service Worker for Envelo installability, static asset caching, offline Quick Add fallback, Android Background Sync & Web Push
+const CACHE_NAME = "envelo-shell-v4";
 const OFFLINE_URL = "/offline.html";
 const PRECACHE_ASSETS = [
   OFFLINE_URL,
@@ -322,3 +322,86 @@ async function handleBackgroundSync() {
     throw new Error("Offline outbox sync retry requested");
   }
 }
+
+// Web Push notifications (Tier 2) + background PWA Home Screen badge sync (Tier 1)
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "New Transaction",
+    body: "You have transactions to approve or categorize",
+    url: "/plans",
+    tag: "envelo-notification",
+    renotify: true,
+    badgeCount: undefined,
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === "object") {
+        payload = { ...payload, ...parsed };
+      }
+    } catch {
+      const text = event.data.text();
+      if (text) payload.body = text;
+    }
+  }
+
+  const tasks = [
+    self.registration.showNotification(payload.title || "Envelo", {
+      body: payload.body || "",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: payload.tag || "envelo-notification",
+      renotify: Boolean(payload.renotify),
+      data: { url: payload.url || "/plans" },
+    }),
+  ];
+
+  if (typeof payload.badgeCount === "number" && self.navigator) {
+    if (
+      payload.badgeCount > 0 &&
+      typeof self.navigator.setAppBadge === "function"
+    ) {
+      tasks.push(
+        self.navigator
+          .setAppBadge(Math.min(999, Math.floor(payload.badgeCount)))
+          .catch(() => {}),
+      );
+    } else if (
+      payload.badgeCount <= 0 &&
+      typeof self.navigator.clearAppBadge === "function"
+    ) {
+      tasks.push(self.navigator.clearAppBadge().catch(() => {}));
+    }
+  }
+
+  event.waitUntil(Promise.all(tasks));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetPath =
+    (event.notification.data && event.notification.data.url) || "/plans";
+  const targetUrl = new URL(targetPath, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then((windowClients) => {
+        for (const client of windowClients) {
+          try {
+            const clientOrigin = new URL(client.url).origin;
+            if (clientOrigin === self.location.origin && "focus" in client) {
+              if ("navigate" in client && client.url !== targetUrl) {
+                return client.navigate(targetUrl).then((c) => (c || client).focus());
+              }
+              return client.focus();
+            }
+          } catch {
+            // Continue searching clients
+          }
+        }
+        return self.clients.openWindow(targetUrl);
+      }),
+  );
+});

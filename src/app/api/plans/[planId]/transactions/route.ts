@@ -8,6 +8,7 @@ import {
   listTransactions,
   type ListTransactionsFilter,
 } from "@/server/services/transaction.service";
+import { notifyPlanNewTransaction } from "@/server/services/notification.service";
 
 const subTxSchema = z.object({
   categoryId: z.string().uuid().nullable().optional(),
@@ -86,6 +87,20 @@ export async function POST(
         amountMilliunits: parseMilliunits(s.amountMilliunits),
       })),
     });
+
+    if (!created.deduplicated) {
+      const approved = body.approved ?? true;
+      void notifyPlanNewTransaction({
+        planId,
+        actorUserId: user.id,
+        actorDisplayName: user.displayName,
+        source: "shared_ui",
+        needsReview: !approved || (!body.isSplit && !body.categoryId),
+      }).catch((err) => {
+        console.error("[envelo:notifications] Shared plan push failed:", err);
+      });
+    }
+
     return jsonOk(created, created.deduplicated ? 200 : 201);
   } catch (err) {
     return handleRouteError(err);

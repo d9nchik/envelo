@@ -43,6 +43,13 @@
       "when": 1797108078215,
       "tag": "0005_flashy_the_professor",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797264348129,
+      "tag": "0006_ordinary_gabe_jones",
+      "breakpoints": true
     }
   ]
 }
