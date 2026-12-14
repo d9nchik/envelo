@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { twMerge } from "tailwind-merge";
 import {
   evaluateMoneyExpression,
   milliunitsToInputString,
@@ -34,6 +35,9 @@ interface MoneyInputProps {
   autoFocus?: boolean;
   allowEmptyAsZero?: boolean;
   ariaLabel?: string;
+  /** Grow width dynamically to fit current text/placeholder (useful with adjacent currency symbols). */
+  autoSize?: boolean;
+  inputRef?: React.Ref<HTMLInputElement>;
 }
 
 /**
@@ -54,6 +58,8 @@ export function MoneyInput({
   autoFocus = false,
   allowEmptyAsZero = true,
   ariaLabel,
+  autoSize = false,
+  inputRef,
 }: MoneyInputProps) {
   const currency = getCurrencyInfo(formatSettings.currencyCode);
   const numSpec = getNumberFormatSpec(formatSettings.numberFormat);
@@ -115,8 +121,18 @@ export function MoneyInput({
     return res;
   };
 
-  return (
+  const inputClassName = twMerge(
+    "tabular-nums text-right outline-none transition-colors",
+    autoSize ? "col-start-1 row-start-1 w-full min-w-0 text-center" : "",
+    className,
+    error
+      ? "border-red-500 bg-red-50 text-red-700 ring-1 ring-red-400"
+      : "",
+  );
+
+  const inputElement = (
     <input
+      ref={inputRef}
       type="text"
       inputMode="decimal"
       aria-label={ariaLabel}
@@ -207,11 +223,26 @@ export function MoneyInput({
           onCancel?.();
         }
       }}
-      className={`tabular-nums text-right outline-none transition-colors ${
-        error
-          ? "border-red-500 bg-red-50 text-red-700 ring-1 ring-red-400"
-          : ""
-      } ${className}`}
+      className={inputClassName}
     />
+  );
+
+  if (!autoSize) {
+    return inputElement;
+  }
+
+  return (
+    <span className="inline-grid max-w-[calc(100%-3rem)] items-center">
+      <span
+        aria-hidden="true"
+        className={twMerge(
+          "pointer-events-none invisible col-start-1 row-start-1 overflow-hidden px-1 whitespace-pre select-none tabular-nums",
+          className,
+        )}
+      >
+        {text || placeholder}
+      </span>
+      {inputElement}
+    </span>
   );
 }
