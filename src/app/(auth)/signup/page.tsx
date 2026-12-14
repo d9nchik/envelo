@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Lock, Shield, Wallet } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
-import { currentMonthKey } from "@/domain/formatting";
+import { getClientDefaultPlanPath } from "@/lib/plan-landing";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 
 export default function SignupPage() {
@@ -53,7 +53,7 @@ export default function SignupPage() {
           ...(turnstileToken ? { turnstileToken } : {}),
         }),
       });
-      router.push(`/plans/${res.defaultPlanId}/budget/${currentMonthKey()}`);
+      router.push(getClientDefaultPlanPath(res.defaultPlanId));
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Unable to create account");

@@ -1,5 +1,5 @@
 // PWA Service Worker for Envelo installability, static asset caching, offline Quick Add fallback, Android Background Sync & Web Push
-const CACHE_NAME = "envelo-shell-v4";
+const CACHE_NAME = "envelo-shell-v5";
 const OFFLINE_URL = "/offline.html";
 const PRECACHE_ASSETS = [
   OFFLINE_URL,

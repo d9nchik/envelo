@@ -933,14 +933,25 @@
             .getElementById("payee-input")
             .addEventListener("blur", updateCategoryVisibility);
 
+          function getOfflineReturnPath(planId) {
+            var isMobile =
+              /iPhone|iPod|Android.*Mobile|Windows Phone|IEMobile|Opera Mini|Opera Mobi|BlackBerry|BB10|webOS|Mobile Safari/i.test(
+                navigator.userAgent || "",
+              ) ||
+              (window.matchMedia &&
+                window.matchMedia("(max-width: 1023px)").matches);
+            return isMobile
+              ? "/plans/" + encodeURIComponent(planId) + "/home"
+              : "/plans/" +
+                  encodeURIComponent(planId) +
+                  "/budget/" +
+                  currentMonthKey();
+          }
+
           document
             .getElementById("open-envelo-btn")
             .addEventListener("click", function () {
-              window.location.href =
-                "/plans/" +
-                encodeURIComponent(state.context.planId) +
-                "/budget/" +
-                currentMonthKey();
+              window.location.href = getOfflineReturnPath(state.context.planId);
             });
           document
             .getElementById("retry-conn-btn")
@@ -948,11 +959,9 @@
               fetch("/api/health", { cache: "no-store" })
                 .then(function (res) {
                   if (res.ok) {
-                    window.location.href =
-                      "/plans/" +
-                      encodeURIComponent(state.context.planId) +
-                      "/budget/" +
-                      currentMonthKey();
+                    window.location.href = getOfflineReturnPath(
+                      state.context.planId,
+                    );
                   } else {
                     showFeedback("Still offline — stay right here to log expenses.", true);
                   }

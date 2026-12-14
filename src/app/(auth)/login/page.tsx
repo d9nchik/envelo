@@ -10,7 +10,7 @@ import {
 } from "@simplewebauthn/browser";
 import { Fingerprint, ShieldCheck, Wallet } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
-import { currentMonthKey } from "@/domain/formatting";
+import { getClientDefaultPlanPath } from "@/lib/plan-landing";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 
 export default function LoginPage() {
@@ -44,7 +44,7 @@ export default function LoginPage() {
 
   const redirectAfterLogin = (defaultPlanId?: string | null) => {
     if (defaultPlanId) {
-      router.push(`/plans/${defaultPlanId}/budget/${currentMonthKey()}`);
+      router.push(getClientDefaultPlanPath(defaultPlanId));
     } else {
       router.push("/plans");
     }

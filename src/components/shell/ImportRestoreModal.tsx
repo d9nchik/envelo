@@ -13,11 +13,11 @@ import {
 } from "lucide-react";
 import { CURRENCIES } from "@/domain/currencies";
 import {
-  currentMonthKey,
   DATE_FORMATS,
   formatMoney,
   type DateFormatId,
 } from "@/domain/formatting";
+import { getClientDefaultPlanPath } from "@/lib/plan-landing";
 import type { PlanBackupSummary } from "@/domain/plan-backup";
 import type {
   YnabFutureTransactionsMode,
@@ -219,7 +219,7 @@ export function ImportRestoreModal({
 
       onCreated?.(json.plan);
       onOpenChange(false);
-      router.push(`/plans/${json.plan.id}/budget/${currentMonthKey()}`);
+      router.push(getClientDefaultPlanPath(json.plan.id));
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to import plan");

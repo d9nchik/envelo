@@ -1,7 +1,11 @@
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/session";
 import { listUserPlans } from "@/server/services/plan.service";
-import { currentMonthKey } from "@/domain/formatting";
+import {
+  getDefaultPlanPath,
+  isMobileRequestHeaders,
+} from "@/lib/plan-landing";
 import {
   AccountSettingsClient,
   type SettingsTab,
@@ -33,17 +37,19 @@ export default async function AccountSettingsPage({
   const user = await getCurrentUser();
   if (!user) redirect("/login");
 
-  const [plans, params] = await Promise.all([
+  const [plans, params, headerList] = await Promise.all([
     listUserPlans(user.id),
     searchParams,
+    headers(),
   ]);
 
   const rawTab = params.tab as SettingsTab | undefined;
   const initialTab: SettingsTab =
     rawTab && VALID_TABS.has(rawTab) ? rawTab : "profile";
 
+  const isMobile = isMobileRequestHeaders(headerList);
   const defaultReturn = plans[0]
-    ? `/plans/${plans[0].id}/budget/${currentMonthKey()}`
+    ? getDefaultPlanPath(plans[0].id, { isMobile })
     : "/plans";
   const returnTo = safeReturnTo(params.returnTo, defaultReturn);
 

@@ -1,11 +1,16 @@
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { currentMonthKey } from "@/domain/formatting";
+import {
+  getDefaultPlanPath,
+  isMobileRequestHeaders,
+} from "@/lib/plan-landing";
 
 export default async function PlanRootRedirect({
   params,
 }: {
   params: Promise<{ planId: string }>;
 }) {
-  const { planId } = await params;
-  redirect(`/plans/${planId}/budget/${currentMonthKey()}`);
+  const [{ planId }, headerList] = await Promise.all([params, headers()]);
+  const isMobile = isMobileRequestHeaders(headerList);
+  redirect(getDefaultPlanPath(planId, { isMobile }));
 }

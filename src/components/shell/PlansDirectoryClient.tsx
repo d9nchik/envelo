@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -27,6 +27,11 @@ import {
   type NumberFormatId,
 } from "@/domain/formatting";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import {
+  getClientDefaultPlanPath,
+  getDefaultPlanPath,
+  isMobileClient,
+} from "@/lib/plan-landing";
 import { performClientLogout } from "@/lib/offline/logout";
 import { useConfirm } from "@/components/ui/UiFeedbackProvider";
 import { ImportRestoreModal } from "./ImportRestoreModal";
@@ -34,13 +39,16 @@ import { ImportRestoreModal } from "./ImportRestoreModal";
 export function PlansDirectoryClient({
   user,
   initialPlans,
+  initialIsMobile = false,
 }: {
   user: AuthUser;
   initialPlans: PlanDTO[];
+  initialIsMobile?: boolean;
 }) {
   const router = useRouter();
   const { confirm } = useConfirm();
   const [plans, setPlans] = useState<PlanDTO[]>(initialPlans);
+  const [isMobile, setIsMobile] = useState(initialIsMobile);
   const [showNew, setShowNew] = useState(initialPlans.length === 0);
   const [name, setName] = useState("");
   const [currencyCode, setCurrencyCode] = useState("USD");
@@ -55,6 +63,15 @@ export function PlansDirectoryClient({
   const [importModalOpen, setImportModalOpen] = useState(false);
 
   const curMonth = currentMonthKey();
+
+  useEffect(() => {
+    setIsMobile(isMobileClient());
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const onChange = () => setIsMobile(isMobileClient());
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,7 +88,7 @@ export function PlansDirectoryClient({
           dateFormat,
         }),
       });
-      router.push(`/plans/${res.plan.id}/budget/${curMonth}`);
+      router.push(getClientDefaultPlanPath(res.plan.id, curMonth));
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not create plan");
@@ -87,7 +104,7 @@ export function PlansDirectoryClient({
       const res = await apiFetch<{ plan: PlanDTO }>("/api/plans/sample", {
         method: "POST",
       });
-      router.push(`/plans/${res.plan.id}/budget/${curMonth}`);
+      router.push(getClientDefaultPlanPath(res.plan.id, curMonth));
       router.refresh();
     } catch (err) {
       setError(
@@ -365,7 +382,10 @@ export function PlansDirectoryClient({
 
                   <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3">
                     <Link
-                      href={`/plans/${p.id}/budget/${curMonth}`}
+                      href={getDefaultPlanPath(p.id, {
+                        isMobile,
+                        monthKey: curMonth,
+                      })}
                       className="inline-flex items-center gap-1 text-sm font-semibold text-teal-700 hover:text-teal-800"
                     >
                       Open Plan

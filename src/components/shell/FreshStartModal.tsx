@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Sparkles, X } from "lucide-react";
 import type { PlanDTO } from "@/lib/types";
-import { currentMonthKey } from "@/domain/formatting";
+import { getClientDefaultPlanPath } from "@/lib/plan-landing";
 import { apiFetch, ApiError } from "@/lib/client-api";
 
 export function FreshStartModal({
@@ -42,7 +42,7 @@ export function FreshStartModal({
         },
       );
       onOpenChange(false);
-      router.push(`/plans/${res.plan.id}/budget/${currentMonthKey()}`);
+      router.push(getClientDefaultPlanPath(res.plan.id));
       router.refresh();
     } catch (err) {
       setError(

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ShieldAlert, UserCheck, Wallet } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
-import { currentMonthKey } from "@/domain/formatting";
+import { getClientDefaultPlanPath } from "@/lib/plan-landing";
 
 export default function InviteRedeemPage() {
   const params = useParams<{ token: string }>();
@@ -48,7 +48,7 @@ export default function InviteRedeemPage() {
         },
       );
       if (res.defaultPlanId) {
-        router.push(`/plans/${res.defaultPlanId}/budget/${currentMonthKey()}`);
+        router.push(getClientDefaultPlanPath(res.defaultPlanId));
       } else {
         router.push("/plans");
       }
