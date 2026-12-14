@@ -101,16 +101,18 @@ function SortableSidebarAccountRow({
           : "text-slate-300 hover:bg-slate-800 hover:text-white"
       }`}
     >
-      {sortable && (
+      {sortable ? (
         <button
           type="button"
           aria-label={`Reorder ${acc.name}`}
           {...attributes}
           {...listeners}
-          className="cursor-grab text-slate-600 opacity-0 transition group-hover:opacity-100 hover:text-slate-300 active:cursor-grabbing"
+          className="shrink-0 cursor-grab text-slate-600 opacity-0 transition group-hover:opacity-100 hover:text-slate-300 active:cursor-grabbing"
         >
           <GripVertical className="h-3 w-3" />
         </button>
+      ) : (
+        <span aria-hidden="true" className="h-3 w-3 shrink-0" />
       )}
 
       <Link
