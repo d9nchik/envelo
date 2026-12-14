@@ -56,8 +56,9 @@ import { currentMonthKey, formatMoney } from "@/domain/formatting";
 import type { PlanDTO, SidebarAccountDTO } from "@/lib/types";
 import { apiFetch } from "@/lib/client-api";
 import { performClientLogout } from "@/lib/offline/logout";
+import { useMediaQuery } from "@/lib/use-media-query";
 
-function SortableSidebarAccountRow({
+const SortableSidebarAccountRow = React.memo(function SortableSidebarAccountRow({
   acc,
   plan,
   active,
@@ -163,7 +164,7 @@ function SortableSidebarAccountRow({
       </button>
     </div>
   );
-}
+});
 
 export function AppSidebar({
   inDrawer = false,
@@ -172,6 +173,20 @@ export function AppSidebar({
   inDrawer?: boolean;
   onNavigate?: () => void;
 } = {}) {
+  const isLgUp = useMediaQuery("(min-width: 1024px)", true);
+  if (!inDrawer && !isLgUp) {
+    return null;
+  }
+  return <AppSidebarInner inDrawer={inDrawer} onNavigate={onNavigate} />;
+}
+
+const AppSidebarInner = React.memo(function AppSidebarInner({
+  inDrawer = false,
+  onNavigate,
+}: {
+  inDrawer?: boolean;
+  onNavigate?: () => void;
+}) {
   const {
     user,
     plan,
@@ -868,4 +883,4 @@ export function AppSidebar({
       </div>
     </aside>
   );
-}
+});

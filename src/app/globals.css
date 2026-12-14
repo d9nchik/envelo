@@ -59,22 +59,24 @@
 
 /* iOS-inspired translucent floating glass surfaces */
 .glass-nav {
-  background-color: rgba(255, 255, 255, 0.86);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
-  backdrop-filter: saturate(180%) blur(20px);
+  background-color: rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: saturate(160%) blur(12px);
+  backdrop-filter: saturate(160%) blur(12px);
+  contain: layout style;
 }
 html.dark .glass-nav {
-  background-color: rgba(15, 23, 42, 0.86);
+  background-color: rgba(15, 23, 42, 0.9);
   border-color: rgba(51, 65, 85, 0.9) !important;
 }
 
 .glass-pill {
-  background-color: rgba(255, 255, 255, 0.9);
-  -webkit-backdrop-filter: saturate(180%) blur(16px);
-  backdrop-filter: saturate(180%) blur(16px);
+  background-color: rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: saturate(160%) blur(10px);
+  backdrop-filter: saturate(160%) blur(10px);
+  contain: layout style;
 }
 html.dark .glass-pill {
-  background-color: rgba(30, 41, 59, 0.9);
+  background-color: rgba(30, 41, 59, 0.92);
   border-color: rgba(51, 65, 85, 0.9) !important;
 }
 

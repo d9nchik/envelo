@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import { AppUpdateBanner } from "@/components/shell/AppUpdateBanner";
+import { PerfMetricsHud } from "@/components/shell/PerfMetricsHud";
 import { PwaRegister } from "@/components/shell/PwaRegister";
 import { PwaInstallProvider } from "@/components/shell/PwaInstallPrompt";
 import { UiFeedbackProvider } from "@/components/ui/UiFeedbackProvider";
@@ -58,6 +59,7 @@ export default function RootLayout({
       <body className="font-sans antialiased">
         <PwaRegister />
         <AppUpdateBanner />
+        <PerfMetricsHud />
         <PwaInstallProvider>
           <UiFeedbackProvider>{children}</UiFeedbackProvider>
         </PwaInstallProvider>

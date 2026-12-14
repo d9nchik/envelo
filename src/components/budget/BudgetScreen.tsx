@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -84,10 +85,25 @@ import { BudgetInspector } from "./BudgetInspector";
 import { MobileBudgetList } from "./MobileBudgetList";
 import { MoveMoneyPopover } from "./MoveMoneyPopover";
 import { MobileMoreMenu } from "@/components/shell/MobileNavShell";
-import { ActivityModal } from "./ActivityModal";
-import { RecentMovesModal } from "./RecentMovesModal";
-import { FocusedViewsModal } from "./FocusedViewsModal";
-import { DeleteCategoryModal } from "./DeleteCategoryModal";
+import { useMediaQuery } from "@/lib/use-media-query";
+import { PerfProfiler } from "@/lib/perf/PerfProfiler";
+
+const ActivityModal = dynamic(
+  () => import("./ActivityModal").then((m) => m.ActivityModal),
+  { ssr: false },
+);
+const RecentMovesModal = dynamic(
+  () => import("./RecentMovesModal").then((m) => m.RecentMovesModal),
+  { ssr: false },
+);
+const FocusedViewsModal = dynamic(
+  () => import("./FocusedViewsModal").then((m) => m.FocusedViewsModal),
+  { ssr: false },
+);
+const DeleteCategoryModal = dynamic(
+  () => import("./DeleteCategoryModal").then((m) => m.DeleteCategoryModal),
+  { ssr: false },
+);
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -166,6 +182,7 @@ function GroupEditPopover({
       }}
     >
       <Popover.Trigger asChild>{children}</Popover.Trigger>
+      {open && (
       <Popover.Portal>
         <Popover.Content
           sideOffset={6}
@@ -246,6 +263,7 @@ function GroupEditPopover({
           </form>
         </Popover.Content>
       </Popover.Portal>
+      )}
     </Popover.Root>
   );
 }
@@ -253,6 +271,8 @@ function GroupEditPopover({
 function CategoryEditPopover({
   cat,
   userGroups,
+  open,
+  onOpenChange,
   onRename,
   onMoveToGroup,
   onHide,
@@ -261,13 +281,14 @@ function CategoryEditPopover({
 }: {
   cat: CategoryBudgetRowDTO;
   userGroups: CategoryGroupBudgetDTO[];
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
   onRename: (cat: CategoryBudgetRowDTO, newName: string) => Promise<void>;
   onMoveToGroup: (cat: CategoryBudgetRowDTO, targetGroupId: string) => Promise<void>;
   onHide: (cat: CategoryBudgetRowDTO) => void;
   onDelete: (cat: CategoryBudgetRowDTO) => void;
   children: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
   const [name, setName] = useState(cat.name);
   const [groupId, setGroupId] = useState(cat.groupId);
   const [busy, setBusy] = useState(false);
@@ -276,7 +297,7 @@ function CategoryEditPopover({
     <Popover.Root
       open={open}
       onOpenChange={(next) => {
-        setOpen(next);
+        onOpenChange(next);
         if (next) {
           setName(cat.name);
           setGroupId(cat.groupId);
@@ -284,6 +305,7 @@ function CategoryEditPopover({
       }}
     >
       <Popover.Trigger asChild>{children}</Popover.Trigger>
+      {open && (
       <Popover.Portal>
         <Popover.Content
           sideOffset={6}
@@ -304,7 +326,7 @@ function CategoryEditPopover({
                 if (groupId && groupId !== cat.groupId) {
                   await onMoveToGroup(cat, groupId);
                 }
-                setOpen(false);
+                onOpenChange(false);
               } finally {
                 setBusy(false);
               }
@@ -350,7 +372,7 @@ function CategoryEditPopover({
                   type="button"
                   disabled={busy}
                   onClick={() => {
-                    setOpen(false);
+                    onOpenChange(false);
                     onHide(cat);
                   }}
                   className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 font-medium text-slate-600 hover:bg-slate-100"
@@ -362,7 +384,7 @@ function CategoryEditPopover({
                   type="button"
                   disabled={busy}
                   onClick={() => {
-                    setOpen(false);
+                    onOpenChange(false);
                     onDelete(cat);
                   }}
                   className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2 py-1 font-medium text-rose-600 hover:bg-rose-50"
@@ -382,6 +404,7 @@ function CategoryEditPopover({
           </form>
         </Popover.Content>
       </Popover.Portal>
+      )}
     </Popover.Root>
   );
 }
@@ -422,10 +445,14 @@ function formatTargetDueSuffix(target: CategoryBudgetRowDTO["target"]): string {
   return "";
 }
 
-function SortableCategoryRow({
+const SortableCategoryRow = React.memo(function SortableCategoryRow({
   cat,
   plan,
-  budget,
+  monthKey,
+  todayMonth,
+  readyToAssign,
+  budgetGroups,
+  allCategories,
   userGroups,
   checked,
   editingAssignedInitialText,
@@ -447,17 +474,21 @@ function SortableCategoryRow({
 }: {
   cat: CategoryBudgetRowDTO;
   plan: PlanDTO;
-  budget: BudgetMonthViewDTO;
+  monthKey: string;
+  todayMonth: string;
+  readyToAssign: string;
+  budgetGroups: CategoryGroupBudgetDTO[];
+  allCategories: CategoryOptionDTO[];
   userGroups: CategoryGroupBudgetDTO[];
   checked: boolean;
   isEditingAssigned: boolean;
   editingAssignedInitialText?: string;
   progressBarsOn: boolean;
   differentiateWithoutColor: boolean;
-  onRowClick: (e: React.MouseEvent) => void;
-  onToggleCheck: () => void;
-  onStartEditAssigned: () => void;
-  onCancelEditAssigned: () => void;
+  onRowClick: (catId: string, e: React.MouseEvent) => void;
+  onToggleCheck: (catId: string) => void;
+  onStartEditAssigned: (catId: string) => void;
+  onCancelEditAssigned: (catId: string) => void;
   onAssign: (categoryId: string, prevVal: bigint, nextVal: bigint) => Promise<void>;
   onAssignAndNavigate: (
     categoryId: string,
@@ -470,12 +501,15 @@ function SortableCategoryRow({
     targetCategoryId: string | null;
     amountMilliunits: bigint;
   }) => Promise<void>;
-  onOpenActivity: () => void;
+  onOpenActivity: (cat: CategoryBudgetRowDTO) => void;
   onRenameDirect: (cat: CategoryBudgetRowDTO, newName: string) => Promise<void>;
   onMoveToGroup: (cat: CategoryBudgetRowDTO, targetGroupId: string) => Promise<void>;
   onHide: (cat: CategoryBudgetRowDTO) => void;
   onDelete: (cat: CategoryBudgetRowDTO) => void;
 }) {
+  const [editPopoverOpen, setEditPopoverOpen] = useState(false);
+  const [movePopoverOpen, setMovePopoverOpen] = useState(false);
+
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({
       id: `cat:${cat.id}`,
@@ -526,7 +560,7 @@ function SortableCategoryRow({
   const spent = BigInt(tEval.spentMilliunits);
   const underfundedAmt = BigInt(tEval.underfunded);
   const isFutureRefill =
-    cat.target?.behavior === "refill" && budget.monthKey > currentMonthKey();
+    cat.target?.behavior === "refill" && monthKey > todayMonth;
   const dueSuffix = formatTargetDueSuffix(cat.target);
 
   let progressBarColor = "bg-emerald-400/75";
@@ -677,7 +711,7 @@ function SortableCategoryRow({
       style={style}
       onClick={(e) => {
         e.stopPropagation();
-        onRowClick(e);
+        onRowClick(cat.id, e);
       }}
       className={`group grid grid-cols-[minmax(160px,1fr)_105px_95px_118px] items-center border-b border-slate-100 px-3 py-2 text-sm transition xl:grid-cols-[minmax(220px,1fr)_130px_120px_140px] ${
         checked ? "bg-teal-50/80" : "bg-white hover:bg-slate-50/80"
@@ -690,7 +724,7 @@ function SortableCategoryRow({
           checked={checked}
           aria-label={`Select ${cat.name}`}
           onClick={(e) => e.stopPropagation()}
-          onChange={onToggleCheck}
+          onChange={() => onToggleCheck(cat.id)}
           className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
         />
 
@@ -713,23 +747,39 @@ function SortableCategoryRow({
           <div className="flex items-baseline justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
               {!cat.isCreditCardPayment ? (
-                <CategoryEditPopover
-                  cat={cat}
-                  userGroups={userGroups}
-                  onRename={onRenameDirect}
-                  onMoveToGroup={onMoveToGroup}
-                  onHide={onHide}
-                  onDelete={onDelete}
-                >
+                editPopoverOpen ? (
+                  <CategoryEditPopover
+                    cat={cat}
+                    userGroups={userGroups}
+                    open={true}
+                    onOpenChange={setEditPopoverOpen}
+                    onRename={onRenameDirect}
+                    onMoveToGroup={onMoveToGroup}
+                    onHide={onHide}
+                    onDelete={onDelete}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => e.stopPropagation()}
+                      title="Edit category"
+                      className="truncate text-left font-medium text-slate-900 underline-offset-2 hover:text-teal-700 hover:underline"
+                    >
+                      {cat.name}
+                    </button>
+                  </CategoryEditPopover>
+                ) : (
                   <button
                     type="button"
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditPopoverOpen(true);
+                    }}
                     title="Edit category"
                     className="truncate text-left font-medium text-slate-900 underline-offset-2 hover:text-teal-700 hover:underline"
                   >
                     {cat.name}
                   </button>
-                </CategoryEditPopover>
+                )
               ) : (
                 <span className="truncate font-medium text-slate-900">
                   {cat.name}
@@ -924,7 +974,7 @@ function SortableCategoryRow({
         className="flex justify-end"
         onClick={(e) => {
           e.stopPropagation();
-          onStartEditAssigned();
+          onStartEditAssigned(cat.id);
         }}
       >
         {isEditingAssigned ? (
@@ -935,7 +985,7 @@ function SortableCategoryRow({
             autoFocus
             ariaLabel={`Assigned for ${cat.name}`}
             onCommit={async (nextVal) => {
-              onCancelEditAssigned();
+              onCancelEditAssigned(cat.id);
               if (nextVal !== assigned) {
                 await onAssign(cat.id, assigned, nextVal);
               }
@@ -943,14 +993,14 @@ function SortableCategoryRow({
             onCommitAndNavigate={async (nextVal, nav) => {
               await onAssignAndNavigate(cat.id, assigned, nextVal, nav);
             }}
-            onCancel={onCancelEditAssigned}
+            onCancel={() => onCancelEditAssigned(cat.id)}
             className="w-28 rounded-md border border-teal-500 bg-white px-2 py-1 text-sm font-medium text-slate-900 ring-2 ring-teal-500/20"
           />
         ) : (
           <button
             type="button"
             data-money="true"
-            onFocus={onStartEditAssigned}
+            onFocus={() => onStartEditAssigned(cat.id)}
             className="w-28 rounded-md px-2 py-1 text-right font-medium tabular-nums text-slate-800 transition hover:bg-slate-100"
           >
             {formatMoney(assigned, plan)}
@@ -966,7 +1016,7 @@ function SortableCategoryRow({
             data-money="true"
             onClick={(e) => {
               e.stopPropagation();
-              onOpenActivity();
+              onOpenActivity(cat);
             }}
             className="rounded-md px-2 py-1 text-right tabular-nums text-slate-700 underline decoration-slate-300 underline-offset-2 transition hover:bg-slate-100 hover:text-teal-700"
           >
@@ -992,12 +1042,15 @@ function SortableCategoryRow({
             {alwaysShowIcon ?? (differentiateWithoutColor ? a11yIcon : null)}
             {formatMoney(0n, plan)}
           </span>
-        ) : (
+        ) : movePopoverOpen ? (
           <MoveMoneyPopover
             category={cat}
-            groups={budget.groups}
-            readyToAssign={BigInt(budget.readyToAssign)}
+            groups={budgetGroups}
+            allCategories={allCategories}
+            readyToAssign={BigInt(readyToAssign)}
             plan={plan}
+            open={true}
+            onOpenChange={setMovePopoverOpen}
             onMove={onMoveMoney}
           >
             <button
@@ -1009,11 +1062,21 @@ function SortableCategoryRow({
               {formatMoney(available, plan)}
             </button>
           </MoveMoneyPopover>
+        ) : (
+          <button
+            type="button"
+            data-money="true"
+            onClick={() => setMovePopoverOpen(true)}
+            className={`inline-flex min-w-[92px] items-center justify-end gap-1 rounded-full px-2.5 py-0.5 text-right text-xs font-bold tabular-nums transition ${pillClass}`}
+          >
+            {alwaysShowIcon ?? (differentiateWithoutColor ? a11yIcon : null)}
+            {formatMoney(available, plan)}
+          </button>
         )}
       </div>
     </div>
   );
-}
+});
 
 export function BudgetScreen({
   initialBudget,
@@ -1051,6 +1114,10 @@ export function BudgetScreen({
   const [selectedIdsLoaded, setSelectedIdsLoaded] = useState(false);
   const scrollStorageKey = `envelo_budget_scroll_v1_${plan.id}`;
   const listScrollRef = useRef<HTMLDivElement>(null);
+  const scrollSaveTimerRef = useRef<number | null>(null);
+  const skipNextDataVersionRef = useRef(0);
+  const isMdUp = useMediaQuery("(min-width: 768px)", true);
+  const isXlUp = useMediaQuery("(min-width: 1280px)", true);
   const budgetViewPrefsKey = `envelo_budget_view_v1_${plan.id}`;
   const [budgetViewPrefsLoaded, setBudgetViewPrefsLoaded] = useState(false);
   const [activeView, setActiveView] = useState<ActiveViewFilter>("all");
@@ -1126,7 +1193,11 @@ export function BudgetScreen({
     }
   }, [selectedStorageKey, selectedIdsLoaded, selectedIds]);
 
-  const saveListScrollPosition = useCallback(() => {
+  const flushScrollPosition = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
     if (!listScrollRef.current) return;
     try {
       window.sessionStorage.setItem(
@@ -1138,14 +1209,40 @@ export function BudgetScreen({
     }
   }, [scrollStorageKey]);
 
+  const saveListScrollPosition = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
+    }
+    scrollSaveTimerRef.current = window.setTimeout(() => {
+      scrollSaveTimerRef.current = null;
+      if (!listScrollRef.current) return;
+      try {
+        window.sessionStorage.setItem(
+          scrollStorageKey,
+          String(listScrollRef.current.scrollTop),
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }, 150);
+  }, [scrollStorageKey]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSaveTimerRef.current !== null) {
+        window.clearTimeout(scrollSaveTimerRef.current);
+      }
+    };
+  }, []);
+
   const navigateToMonth = useCallback(
     (targetMonthKey: string) => {
-      saveListScrollPosition();
+      flushScrollPosition();
       router.push(`/plans/${plan.id}/budget/${targetMonthKey}`, {
         scroll: false,
       });
     },
-    [plan.id, router, saveListScrollPosition],
+    [plan.id, router, flushScrollPosition],
   );
 
   useIsomorphicLayoutEffect(() => {
@@ -1288,9 +1385,12 @@ export function BudgetScreen({
   }, [initialBudget, searchParams]);
 
   useEffect(() => {
-    if (dataVersion > 0) {
-      reloadBudget();
+    if (dataVersion === 0) return;
+    if (skipNextDataVersionRef.current > 0) {
+      skipNextDataVersionRef.current -= 1;
+      return;
     }
+    reloadBudget();
   }, [dataVersion, reloadBudget]);
 
   const sensors = useSensors(
@@ -1432,9 +1532,11 @@ export function BudgetScreen({
     [budgetComboboxCategories],
   );
 
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
   const selectedCategories = useMemo(
-    () => allVisibleCategories.filter((c) => selectedIds.includes(c.id)),
-    [allVisibleCategories, selectedIds],
+    () => allVisibleCategories.filter((c) => selectedIdSet.has(c.id)),
+    [allVisibleCategories, selectedIdSet],
   );
 
   const allCollapsed = useMemo(
@@ -1444,7 +1546,7 @@ export function BudgetScreen({
 
   const allChecked =
     allVisibleCategories.length > 0 &&
-    allVisibleCategories.every((c) => selectedIds.includes(c.id));
+    allVisibleCategories.every((c) => selectedIdSet.has(c.id));
 
   const handleToggleCollapseAll = useCallback(async () => {
     const next = !allCollapsed;
@@ -1567,114 +1669,130 @@ export function BudgetScreen({
     handleToggleSnooze,
   ]);
 
-  const handleAssign = async (
-    categoryId: string,
-    prevVal: bigint,
-    nextVal: bigint,
-  ) => {
-    setErrorBanner(null);
-    const ym = budget.monthKey;
-    const res = await apiFetch<{ budget: BudgetMonthViewDTO }>(
-      `/api/plans/${plan.id}/budget/${ym}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({
-          action: "assign",
-          categoryId,
-          assignedMilliunits: nextVal.toString(),
-        }),
-      },
-    );
-    setBudget(res.budget);
+  const handleAssign = useCallback(
+    async (categoryId: string, prevVal: bigint, nextVal: bigint) => {
+      setErrorBanner(null);
+      const ym = budget.monthKey;
+      const delta = nextVal - prevVal;
 
-    pushCommand({
-      label: "Assign budget",
-      undo: async () => {
-        await apiFetch(`/api/plans/${plan.id}/budget/${ym}`, {
-          method: "PATCH",
-          body: JSON.stringify({
-            action: "assign",
-            categoryId,
-            assignedMilliunits: prevVal.toString(),
+      // Optimistic local update for instant spreadsheet responsiveness
+      let rollbackSnapshot: BudgetMonthViewDTO | null = null;
+      setBudget((prev) => {
+        rollbackSnapshot = prev;
+        return {
+          ...prev,
+          readyToAssign: (BigInt(prev.readyToAssign) - delta).toString(),
+          groups: prev.groups.map((g) => {
+            const hasCat = g.categories.some((c) => c.id === categoryId);
+            if (!hasCat) return g;
+            return {
+              ...g,
+              assigned: (BigInt(g.assigned) + delta).toString(),
+              available: (BigInt(g.available) + delta).toString(),
+              categories: g.categories.map((c) => {
+                if (c.id !== categoryId) return c;
+                const nextAvail = BigInt(c.available) + delta;
+                return {
+                  ...c,
+                  assigned: nextVal.toString(),
+                  available: nextAvail.toString(),
+                };
+              }),
+            };
           }),
+        };
+      });
+
+      try {
+        const res = await apiFetch<{ budget: BudgetMonthViewDTO }>(
+          `/api/plans/${plan.id}/budget/${ym}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              action: "assign",
+              categoryId,
+              assignedMilliunits: nextVal.toString(),
+            }),
+          },
+        );
+        setBudget(res.budget);
+
+        pushCommand({
+          label: "Assign budget",
+          undo: async () => {
+            await apiFetch(`/api/plans/${plan.id}/budget/${ym}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                action: "assign",
+                categoryId,
+                assignedMilliunits: prevVal.toString(),
+              }),
+            });
+          },
+          redo: async () => {
+            await apiFetch(`/api/plans/${plan.id}/budget/${ym}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                action: "assign",
+                categoryId,
+                assignedMilliunits: nextVal.toString(),
+              }),
+            });
+          },
         });
-      },
-      redo: async () => {
-        await apiFetch(`/api/plans/${plan.id}/budget/${ym}`, {
-          method: "PATCH",
-          body: JSON.stringify({
-            action: "assign",
-            categoryId,
-            assignedMilliunits: nextVal.toString(),
-          }),
-        });
-      },
-    });
-  };
+      } catch (err) {
+        if (rollbackSnapshot) setBudget(rollbackSnapshot);
+        setErrorBanner(
+          err instanceof ApiError ? err.message : "Failed to update assignment",
+        );
+      }
+    },
+    [plan.id, budget.monthKey, pushCommand],
+  );
 
   // FR-135: Spreadsheet Assigned keyboard navigation (Enter / Tab / Shift+Tab)
-  const handleAssignAndNavigate = async (
-    categoryId: string,
-    prevVal: bigint,
-    nextVal: bigint,
-    nav: "enter" | "tab" | "shift-tab",
-  ) => {
-    const idx = visibleExpandedCategories.findIndex((c) => c.id === categoryId);
-    const nextIdx = nav === "shift-tab" ? idx - 1 : idx + 1;
-    const nextCat =
-      nextIdx >= 0 && nextIdx < visibleExpandedCategories.length
-        ? visibleExpandedCategories[nextIdx]!
-        : null;
+  const handleAssignAndNavigate = useCallback(
+    async (
+      categoryId: string,
+      prevVal: bigint,
+      nextVal: bigint,
+      nav: "enter" | "tab" | "shift-tab",
+    ) => {
+      const idx = visibleExpandedCategories.findIndex(
+        (c) => c.id === categoryId,
+      );
+      const nextIdx = nav === "shift-tab" ? idx - 1 : idx + 1;
+      const nextCat =
+        nextIdx >= 0 && nextIdx < visibleExpandedCategories.length
+          ? visibleExpandedCategories[nextIdx]!
+          : null;
 
-    if (nextCat) {
-      setSelectedIds([nextCat.id]);
-      setUncategorizedSelected(false);
-      setEditingAssigned({ categoryId: nextCat.id });
-    } else {
-      setEditingAssigned(null);
-    }
+      if (nextCat) {
+        setSelectedIds([nextCat.id]);
+        setUncategorizedSelected(false);
+        setEditingAssigned({ categoryId: nextCat.id });
+      } else {
+        setEditingAssigned(null);
+      }
 
-    if (nextVal !== prevVal) {
-      await handleAssign(categoryId, prevVal, nextVal);
-    }
-  };
+      if (nextVal !== prevVal) {
+        await handleAssign(categoryId, prevVal, nextVal);
+      }
+    },
+    [visibleExpandedCategories, handleAssign],
+  );
 
-  const handleMoveMoney = async (params: {
-    sourceCategoryId: string | null;
-    targetCategoryId: string | null;
-    amountMilliunits: bigint;
-  }) => {
-    setErrorBanner(null);
-    const ym = budget.monthKey;
-    const res = await apiFetch<{ budget: BudgetMonthViewDTO }>(
-      `/api/plans/${plan.id}/budget/${ym}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({
-          action: "move",
-          sourceCategoryId: params.sourceCategoryId,
-          targetCategoryId: params.targetCategoryId,
-          amountMilliunits: params.amountMilliunits.toString(),
-        }),
-      },
-    );
-    setBudget(res.budget);
-
-    pushCommand({
-      label: "Move money",
-      undo: async () => {
-        await apiFetch(`/api/plans/${plan.id}/budget/${ym}`, {
-          method: "PATCH",
-          body: JSON.stringify({
-            action: "move",
-            sourceCategoryId: params.targetCategoryId,
-            targetCategoryId: params.sourceCategoryId,
-            amountMilliunits: params.amountMilliunits.toString(),
-          }),
-        });
-      },
-      redo: async () => {
-        await apiFetch(`/api/plans/${plan.id}/budget/${ym}`, {
+  const handleMoveMoney = useCallback(
+    async (params: {
+      sourceCategoryId: string | null;
+      targetCategoryId: string | null;
+      amountMilliunits: bigint;
+    }) => {
+      setErrorBanner(null);
+      const ym = budget.monthKey;
+      const res = await apiFetch<{ budget: BudgetMonthViewDTO }>(
+        `/api/plans/${plan.id}/budget/${ym}`,
+        {
           method: "PATCH",
           body: JSON.stringify({
             action: "move",
@@ -1682,10 +1800,38 @@ export function BudgetScreen({
             targetCategoryId: params.targetCategoryId,
             amountMilliunits: params.amountMilliunits.toString(),
           }),
-        });
-      },
-    });
-  };
+        },
+      );
+      setBudget(res.budget);
+
+      pushCommand({
+        label: "Move money",
+        undo: async () => {
+          await apiFetch(`/api/plans/${plan.id}/budget/${ym}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              action: "move",
+              sourceCategoryId: params.targetCategoryId,
+              targetCategoryId: params.sourceCategoryId,
+              amountMilliunits: params.amountMilliunits.toString(),
+            }),
+          });
+        },
+        redo: async () => {
+          await apiFetch(`/api/plans/${plan.id}/budget/${ym}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              action: "move",
+              sourceCategoryId: params.sourceCategoryId,
+              targetCategoryId: params.targetCategoryId,
+              amountMilliunits: params.amountMilliunits.toString(),
+            }),
+          });
+        },
+      });
+    },
+    [plan.id, budget.monthKey, pushCommand],
+  );
 
   const handleRunAutoAssign = async (
     strategy: AutoAssignStrategy,
@@ -1920,76 +2066,127 @@ export function BudgetScreen({
     await reloadBudget();
   };
 
-  const handleRenameCategoryDirect = async (
-    cat: CategoryBudgetRowDTO,
-    nextName: string,
-  ) => {
-    if (!nextName.trim() || nextName.trim() === cat.name) return;
-    await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ name: nextName.trim() }),
-    });
-    await reloadBudget();
-  };
-
-  const handleMoveCategoryToGroup = async (
-    cat: CategoryBudgetRowDTO,
-    targetGroupId: string,
-  ) => {
-    if (!targetGroupId || targetGroupId === cat.groupId) return;
-    await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ groupId: targetGroupId }),
-    });
-    await reloadBudget();
-  };
-
-  const handleHideCategory = async (cat: CategoryBudgetRowDTO, hidden: boolean) => {
-    await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ hidden }),
-    });
-    setSelectedIds((prev) => prev.filter((id) => id !== cat.id));
-    await reloadBudget();
-  };
-
-  const handleDeleteCategory = async (cat: CategoryBudgetRowDTO) => {
-    // If category already has non-zero balance/assigned/activity/scheduled, open target picker directly (FR-090)
-    const hasLocalBalance =
-      BigInt(cat.available) !== 0n ||
-      BigInt(cat.assigned) !== 0n ||
-      BigInt(cat.activity) !== 0n ||
-      (cat.scheduledCount ?? 0) > 0;
-    if (hasLocalBalance) {
-      setDeletingCategory(cat);
-      return;
-    }
-
-    const ok = await confirm({
-      title: `Delete "${cat.name}"?`,
-      description: `Permanently delete category "${cat.name}"?`,
-      confirmLabel: "Delete",
-      tone: "danger",
-    });
-    if (!ok) return;
-
-    try {
+  const handleRenameCategoryDirect = useCallback(
+    async (cat: CategoryBudgetRowDTO, nextName: string) => {
+      if (!nextName.trim() || nextName.trim() === cat.name) return;
       await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
-        method: "DELETE",
+        method: "PATCH",
+        body: JSON.stringify({ name: nextName.trim() }),
+      });
+      await reloadBudget();
+    },
+    [plan.id, reloadBudget],
+  );
+
+  const handleMoveCategoryToGroup = useCallback(
+    async (cat: CategoryBudgetRowDTO, targetGroupId: string) => {
+      if (!targetGroupId || targetGroupId === cat.groupId) return;
+      await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ groupId: targetGroupId }),
+      });
+      await reloadBudget();
+    },
+    [plan.id, reloadBudget],
+  );
+
+  const handleHideCategory = useCallback(
+    async (cat: CategoryBudgetRowDTO, hidden: boolean) => {
+      await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ hidden }),
       });
       setSelectedIds((prev) => prev.filter((id) => id !== cat.id));
-      toast({ title: `Deleted category "${cat.name}"`, tone: "info" });
       await reloadBudget();
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "REASSIGN_REQUIRED") {
+    },
+    [plan.id, reloadBudget],
+  );
+
+  const handleHideCategoryTrue = useCallback(
+    (cat: CategoryBudgetRowDTO) => {
+      void handleHideCategory(cat, true);
+    },
+    [handleHideCategory],
+  );
+
+  const handleDeleteCategory = useCallback(
+    async (cat: CategoryBudgetRowDTO) => {
+      // If category already has non-zero balance/assigned/activity/scheduled, open target picker directly (FR-090)
+      const hasLocalBalance =
+        BigInt(cat.available) !== 0n ||
+        BigInt(cat.assigned) !== 0n ||
+        BigInt(cat.activity) !== 0n ||
+        (cat.scheduledCount ?? 0) > 0;
+      if (hasLocalBalance) {
         setDeletingCategory(cat);
-      } else {
-        setErrorBanner(
-          err instanceof ApiError ? err.message : "Failed to delete category",
-        );
+        return;
+      }
+
+      const ok = await confirm({
+        title: `Delete "${cat.name}"?`,
+        description: `Permanently delete category "${cat.name}"?`,
+        confirmLabel: "Delete",
+        tone: "danger",
+      });
+      if (!ok) return;
+
+      try {
+        await apiFetch(`/api/plans/${plan.id}/categories/${cat.id}`, {
+          method: "DELETE",
+        });
+        setSelectedIds((prev) => prev.filter((id) => id !== cat.id));
+        toast({ title: `Deleted category "${cat.name}"`, tone: "info" });
+        await reloadBudget();
+      } catch (err) {
+        if (err instanceof ApiError && err.code === "REASSIGN_REQUIRED") {
+          setDeletingCategory(cat);
+        } else {
+          setErrorBanner(
+            err instanceof ApiError ? err.message : "Failed to delete category",
+          );
+        }
+      }
+    },
+    [plan.id, confirm, toast, reloadBudget],
+  );
+
+  const handleRowClick = useCallback((catId: string, e: React.MouseEvent) => {
+    setUncategorizedSelected(false);
+    if (e.metaKey || e.ctrlKey) {
+      setSelectedIds((prev) =>
+        prev.includes(catId)
+          ? prev.filter((x) => x !== catId)
+          : [...prev, catId],
+      );
+    } else {
+      setSelectedIds([catId]);
+      // FR-085: On <1280px viewports (mobile & iPad), tapping a row opens the Inspector drawer/sheet
+      if (typeof window !== "undefined" && window.innerWidth < 1280) {
+        setInspectorDrawerOpen(true);
       }
     }
-  };
+  }, []);
+
+  const handleToggleRowCheck = useCallback((catId: string) => {
+    setUncategorizedSelected(false);
+    setSelectedIds((prev) =>
+      prev.includes(catId) ? prev.filter((x) => x !== catId) : [...prev, catId],
+    );
+  }, []);
+
+  const handleStartEditAssigned = useCallback((catId: string) => {
+    setUncategorizedSelected(false);
+    setSelectedIds([catId]);
+    setEditingAssigned({ categoryId: catId });
+  }, []);
+
+  const handleCancelEditAssigned = useCallback((catId: string) => {
+    setEditingAssigned((cur) => (cur?.categoryId === catId ? null : cur));
+  }, []);
+
+  const handleOpenCategoryActivity = useCallback((cat: CategoryBudgetRowDTO) => {
+    setActivityTarget({ title: cat.name, categoryId: cat.id });
+  }, []);
 
   const handleConfirmReassignDelete = async (reassignCategoryId: string) => {
     if (deletingGroup) {
@@ -2005,6 +2202,7 @@ export function BudgetScreen({
       });
       setDeletingGroup(null);
       await reloadBudget();
+      skipNextDataVersionRef.current += 1;
       bumpDataVersion();
       return;
     }
@@ -2020,6 +2218,7 @@ export function BudgetScreen({
     });
     setDeletingCategory(null);
     await reloadBudget();
+    skipNextDataVersionRef.current += 1;
     bumpDataVersion();
   };
 
@@ -2147,12 +2346,12 @@ export function BudgetScreen({
   const nextMonth = addMonths(budget.monthKey, 1);
   const canGoNext = nextMonth <= budget.maxAccessibleMonth;
 
-  const allGroupSortableIds = visibleGroups
-    .filter((g) => !g.isSystem)
-    .map((g) => `grp:${g.id}`);
-
-  const allCategorySortableIds = visibleGroups.flatMap((g) =>
-    g.categories.map((c) => `cat:${c.id}`),
+  const allSortableIds = useMemo(
+    () => [
+      ...visibleGroups.filter((g) => !g.isSystem).map((g) => `grp:${g.id}`),
+      ...visibleGroups.flatMap((g) => g.categories.map((c) => `cat:${c.id}`)),
+    ],
+    [visibleGroups],
   );
 
   // FR-091 / FR-133: Live preview totals for Header Assign -> Auto popover
@@ -2256,6 +2455,7 @@ export function BudgetScreen({
   const totalUnderfundedNeeded = autoAssignHeaderPreviews[0]?.amount ?? 0n;
 
   return (
+    <PerfProfiler id="BudgetScreen">
     <div className="flex h-full flex-col overflow-hidden bg-slate-50 md:bg-white">
       {/* iOS-Inspired Compact Mobile Plan Header (<768px, mirrors IMG_1352 & IMG_1358) */}
       <header className="safe-pt shrink-0 border-b border-slate-200/80 bg-slate-50 px-3 pb-2.5 md:hidden">
@@ -3444,47 +3644,49 @@ export function BudgetScreen({
 
       {/* Main Split: Mobile Card List (<md) OR Tablet/Desktop Grid (md+) + Right Inspector */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <MobileBudgetList
-          plan={plan}
-          budget={budget}
-          visibleGroups={visibleGroups}
-          showUncategorizedRow={showUncategorizedRow}
-          activeView={activeView}
-          overspentCount={overspentCount}
-          searchQuery={searchQuery}
-          progressBarsOn={progressBarsOn}
-          differentiateWithoutColor={differentiateWithoutColor}
-          addingCatGroupId={addingCatGroupId}
-          newCatName={newCatName}
-          hiddenOpen={hiddenOpen}
-          onSetActiveViewAll={() => setActiveView("all")}
-          onSelectUncategorized={() => {
-            setSelectedIds([]);
-            setUncategorizedSelected(true);
-            setInspectorDrawerOpen(true);
-          }}
-          onToggleGroupCollapse={handleToggleGroupCollapse}
-          onStartAddCat={(groupId) => {
-            setAddingCatGroupId(groupId);
-            setNewCatName("");
-          }}
-          onChangeNewCatName={setNewCatName}
-          onSubmitAddCat={handleCreateCategory}
-          onCancelAddCat={() => setAddingCatGroupId(null)}
-          onOpenDetails={(cat) => {
-            setUncategorizedSelected(false);
-            setSelectedIds([cat.id]);
-            setInspectorDrawerOpen(true);
-          }}
-          onAssign={handleAssign}
-          onMoveMoney={handleMoveMoney}
-          onQuickAutoAssignCategory={async (cat, strategy) => {
-            await handleRunAutoAssign(strategy, [cat.id]);
-          }}
-          onToggleHiddenOpen={() => setHiddenOpen((v) => !v)}
-          onUnhideCategory={(hc) => handleHideCategory(hc, false)}
-        />
-
+        {!isMdUp ? (
+          <MobileBudgetList
+            plan={plan}
+            budget={budget}
+            allCategories={budgetComboboxCategories}
+            visibleGroups={visibleGroups}
+            showUncategorizedRow={showUncategorizedRow}
+            activeView={activeView}
+            overspentCount={overspentCount}
+            searchQuery={searchQuery}
+            progressBarsOn={progressBarsOn}
+            differentiateWithoutColor={differentiateWithoutColor}
+            addingCatGroupId={addingCatGroupId}
+            newCatName={newCatName}
+            hiddenOpen={hiddenOpen}
+            onSetActiveViewAll={() => setActiveView("all")}
+            onSelectUncategorized={() => {
+              setSelectedIds([]);
+              setUncategorizedSelected(true);
+              setInspectorDrawerOpen(true);
+            }}
+            onToggleGroupCollapse={handleToggleGroupCollapse}
+            onStartAddCat={(groupId) => {
+              setAddingCatGroupId(groupId);
+              setNewCatName("");
+            }}
+            onChangeNewCatName={setNewCatName}
+            onSubmitAddCat={handleCreateCategory}
+            onCancelAddCat={() => setAddingCatGroupId(null)}
+            onOpenDetails={(cat) => {
+              setUncategorizedSelected(false);
+              setSelectedIds([cat.id]);
+              setInspectorDrawerOpen(true);
+            }}
+            onAssign={handleAssign}
+            onMoveMoney={handleMoveMoney}
+            onQuickAutoAssignCategory={async (cat, strategy) => {
+              await handleRunAutoAssign(strategy, [cat.id]);
+            }}
+            onToggleHiddenOpen={() => setHiddenOpen((v) => !v)}
+            onUnhideCategory={(hc) => handleHideCategory(hc, false)}
+          />
+        ) : (
         <div
           ref={listScrollRef}
           onScroll={saveListScrollPosition}
@@ -3534,7 +3736,7 @@ export function BudgetScreen({
             onDragEnd={handleDragEnd}
           >
             <SortableContext
-              items={[...allGroupSortableIds, ...allCategorySortableIds]}
+              items={allSortableIds}
               strategy={verticalListSortingStrategy}
             >
               {/* FR-132: Pinned Virtual Uncategorized Transactions Top Row */}
@@ -3632,7 +3834,7 @@ export function BudgetScreen({
                   const grpActivity = BigInt(grp.activity);
                   const grpIds = grp.categories.map((c) => c.id);
                   const grpSelectedCount = grpIds.filter((id) =>
-                    selectedIds.includes(id),
+                    selectedIdSet.has(id),
                   ).length;
                   const grpChecked =
                     grpIds.length > 0 && grpSelectedCount === grpIds.length;
@@ -3816,9 +4018,13 @@ export function BudgetScreen({
                             key={cat.id}
                             cat={cat}
                             plan={plan}
-                            budget={budget}
+                            monthKey={budget.monthKey}
+                            todayMonth={todayMonth}
+                            readyToAssign={budget.readyToAssign}
+                            budgetGroups={budget.groups}
+                            allCategories={budgetComboboxCategories}
                             userGroups={userGroups}
-                            checked={selectedIds.includes(cat.id)}
+                            checked={selectedIdSet.has(cat.id)}
                             isEditingAssigned={
                               editingAssigned?.categoryId === cat.id
                             }
@@ -3831,55 +4037,17 @@ export function BudgetScreen({
                             differentiateWithoutColor={
                               differentiateWithoutColor
                             }
-                            onRowClick={(e) => {
-                              setUncategorizedSelected(false);
-                              if (e.metaKey || e.ctrlKey) {
-                                setSelectedIds((prev) =>
-                                  prev.includes(cat.id)
-                                    ? prev.filter((x) => x !== cat.id)
-                                    : [...prev, cat.id],
-                                );
-                              } else {
-                                setSelectedIds([cat.id]);
-                                // FR-085: On <1280px viewports (mobile & iPad), tapping a row opens the Inspector drawer/sheet
-                                if (
-                                  typeof window !== "undefined" &&
-                                  window.innerWidth < 1280
-                                ) {
-                                  setInspectorDrawerOpen(true);
-                                }
-                              }
-                            }}
-                            onToggleCheck={() => {
-                              setUncategorizedSelected(false);
-                              setSelectedIds((prev) =>
-                                prev.includes(cat.id)
-                                  ? prev.filter((x) => x !== cat.id)
-                                  : [...prev, cat.id],
-                              );
-                            }}
-                            onStartEditAssigned={() => {
-                              setUncategorizedSelected(false);
-                              setSelectedIds([cat.id]);
-                              setEditingAssigned({ categoryId: cat.id });
-                            }}
-                            onCancelEditAssigned={() =>
-                              setEditingAssigned((cur) =>
-                                cur?.categoryId === cat.id ? null : cur,
-                              )
-                            }
+                            onRowClick={handleRowClick}
+                            onToggleCheck={handleToggleRowCheck}
+                            onStartEditAssigned={handleStartEditAssigned}
+                            onCancelEditAssigned={handleCancelEditAssigned}
                             onAssign={handleAssign}
                             onAssignAndNavigate={handleAssignAndNavigate}
                             onMoveMoney={handleMoveMoney}
-                            onOpenActivity={() =>
-                              setActivityTarget({
-                                title: cat.name,
-                                categoryId: cat.id,
-                              })
-                            }
+                            onOpenActivity={handleOpenCategoryActivity}
                             onRenameDirect={handleRenameCategoryDirect}
                             onMoveToGroup={handleMoveCategoryToGroup}
-                            onHide={(c) => handleHideCategory(c, true)}
+                            onHide={handleHideCategoryTrue}
                             onDelete={handleDeleteCategory}
                           />
                         ))}
@@ -3952,53 +4120,54 @@ export function BudgetScreen({
           )}
           </div>
         </div>
+        )}
 
         {/* FR-085: Right Inspector Panel — collapsible docked on >=1280px (xl+), drawer/sheet on <1280px */}
-        {inspectorDockedOpen && (
+        {inspectorDockedOpen && isXlUp && (
           <div className="hidden xl:flex">
-            <BudgetInspector
-              plan={plan}
-              accounts={accounts}
-              budget={budget}
-              selectedCategories={selectedCategories}
-              allVisibleCategories={allVisibleCategories}
-              uncategorizedSelected={uncategorizedSelected}
-              mode="docked"
-              onClose={() => setInspectorDockedOpen(false)}
-              onReload={reloadBudget}
-              onMoveMoney={handleMoveMoney}
-              onRunAutoAssign={handleRunAutoAssign}
-              onToggleSnooze={handleToggleSnooze}
-              onPlanUpdated={refreshPlan}
-              onOpenActivity={(cat) =>
-                setActivityTarget({ title: cat.name, categoryId: cat.id })
-              }
-            />
+            <PerfProfiler id="BudgetInspector">
+              <BudgetInspector
+                plan={plan}
+                accounts={accounts}
+                budget={budget}
+                selectedCategories={selectedCategories}
+                allVisibleCategories={allVisibleCategories}
+                uncategorizedSelected={uncategorizedSelected}
+                mode="docked"
+                onClose={() => setInspectorDockedOpen(false)}
+                onReload={reloadBudget}
+                onMoveMoney={handleMoveMoney}
+                onRunAutoAssign={handleRunAutoAssign}
+                onToggleSnooze={handleToggleSnooze}
+                onPlanUpdated={refreshPlan}
+                onOpenActivity={handleOpenCategoryActivity}
+              />
+            </PerfProfiler>
           </div>
         )}
 
-        {inspectorDrawerOpen && (
+        {inspectorDrawerOpen && !isXlUp && (
           <div className="xl:hidden">
-            <BudgetInspector
-              plan={plan}
-              accounts={accounts}
-              budget={budget}
-              selectedCategories={selectedCategories}
-              allVisibleCategories={allVisibleCategories}
-              uncategorizedSelected={uncategorizedSelected}
-              mode="drawer"
-              onClose={() => setInspectorDrawerOpen(false)}
-              onReload={reloadBudget}
-              onMoveMoney={handleMoveMoney}
-              onRunAutoAssign={handleRunAutoAssign}
-              onToggleSnooze={handleToggleSnooze}
-              onPlanUpdated={refreshPlan}
-              onOpenActivity={(cat) =>
-                setActivityTarget({ title: cat.name, categoryId: cat.id })
-              }
-              onHideCategory={(cat) => handleHideCategory(cat, true)}
-              onDeleteCategory={handleDeleteCategory}
-            />
+            <PerfProfiler id="BudgetInspector">
+              <BudgetInspector
+                plan={plan}
+                accounts={accounts}
+                budget={budget}
+                selectedCategories={selectedCategories}
+                allVisibleCategories={allVisibleCategories}
+                uncategorizedSelected={uncategorizedSelected}
+                mode="drawer"
+                onClose={() => setInspectorDrawerOpen(false)}
+                onReload={reloadBudget}
+                onMoveMoney={handleMoveMoney}
+                onRunAutoAssign={handleRunAutoAssign}
+                onToggleSnooze={handleToggleSnooze}
+                onPlanUpdated={refreshPlan}
+                onOpenActivity={handleOpenCategoryActivity}
+                onHideCategory={handleHideCategoryTrue}
+                onDeleteCategory={handleDeleteCategory}
+              />
+            </PerfProfiler>
           </div>
         )}
       </div>
@@ -4377,20 +4546,22 @@ export function BudgetScreen({
       )}
 
       {/* Modals */}
-      <DeleteCategoryModal
-        open={Boolean(deletingCategory || deletingGroup)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setDeletingCategory(null);
-            setDeletingGroup(null);
-          }
-        }}
-        plan={plan}
-        category={deletingCategory}
-        group={deletingGroup}
-        groups={budget.groups}
-        onConfirm={handleConfirmReassignDelete}
-      />
+      {(deletingCategory || deletingGroup) && (
+        <DeleteCategoryModal
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) {
+              setDeletingCategory(null);
+              setDeletingGroup(null);
+            }
+          }}
+          plan={plan}
+          category={deletingCategory}
+          group={deletingGroup}
+          groups={budget.groups}
+          onConfirm={handleConfirmReassignDelete}
+        />
+      )}
 
       {activityTarget && (
         <ActivityModal
@@ -4407,20 +4578,25 @@ export function BudgetScreen({
         />
       )}
 
-      <RecentMovesModal
-        open={recentMovesOpen}
-        onOpenChange={setRecentMovesOpen}
-        plan={plan}
-      />
+      {recentMovesOpen && (
+        <RecentMovesModal
+          open={recentMovesOpen}
+          onOpenChange={setRecentMovesOpen}
+          plan={plan}
+        />
+      )}
 
-      <FocusedViewsModal
-        open={viewsModalOpen}
-        onOpenChange={setViewsModalOpen}
-        plan={plan}
-        groups={budget.groups}
-        views={budget.focusedViews}
-        onSaved={reloadBudget}
-      />
+      {viewsModalOpen && (
+        <FocusedViewsModal
+          open={viewsModalOpen}
+          onOpenChange={setViewsModalOpen}
+          plan={plan}
+          groups={budget.groups}
+          views={budget.focusedViews}
+          onSaved={reloadBudget}
+        />
+      )}
     </div>
+    </PerfProfiler>
   );
 }

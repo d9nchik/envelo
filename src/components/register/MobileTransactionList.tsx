@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertCircle,
   CalendarClock,
@@ -30,20 +31,225 @@ import { formatMoney } from "@/domain/formatting";
 import { SCHEDULED_FREQUENCY_LABELS } from "@/domain/scheduled-dates";
 import { isSystemCreditBalanceRow } from "@/domain/register-search";
 import { FLAG_COLOR_STYLES } from "@/components/shell/EditFlagsModal";
+import { PerfProfiler } from "@/lib/perf/PerfProfiler";
+
+const LONG_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  month: "long",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const longDateCache = new Map<string, string>();
 
 function formatLongGroupDate(isoDate: string): string {
+  const cached = longDateCache.get(isoDate);
+  if (cached !== undefined) return cached;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!m) return isoDate;
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  return d.toLocaleDateString("en-US", {
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+  const formatted = LONG_DATE_FORMATTER.format(d);
+  if (longDateCache.size > 1500) longDateCache.clear();
+  longDateCache.set(isoDate, formatted);
+  return formatted;
 }
 
-export function MobileTransactionList({
+type MobileVirtualItem =
+  | { kind: "header"; key: string; label: string }
+  | { kind: "tx"; key: string; tx: TransactionRowDTO; showBorderBottom: boolean };
+
+const MobileTransactionCard = React.memo(function MobileTransactionCard({
+  tx,
+  plan,
+  isAllAccounts,
+  accountOnBudgetById,
+  selectMode,
+  isSelected,
+  showBorderBottom,
+  onToggleSelect,
+  onTapTransaction,
+  onToggleCleared,
+  onOpenAttachments,
+}: {
+  tx: TransactionRowDTO;
+  plan: PlanDTO;
+  isAllAccounts: boolean;
+  accountOnBudgetById: Map<string, boolean>;
+  selectMode: boolean;
+  isSelected: boolean;
+  showBorderBottom: boolean;
+  onToggleSelect: (id: string) => void;
+  onTapTransaction: (tx: TransactionRowDTO) => void;
+  onToggleCleared: (tx: TransactionRowDTO) => void;
+  onOpenAttachments: (txId: string) => void;
+}) {
+  const amt = BigInt(tx.amountMilliunits);
+  const isTransfer = Boolean(tx.isTransfer);
+  const isOnBudget =
+    accountOnBudgetById.get(tx.accountId) ?? tx.accountOnBudget;
+  const isBothOnBudgetTransfer = Boolean(
+    isTransfer &&
+      isOnBudget &&
+      tx.transferAccountId &&
+      accountOnBudgetById.get(tx.transferAccountId),
+  );
+  const isSystemRow = isSystemCreditBalanceRow(tx.accountGroup, tx.payeeName);
+  const needsCategory =
+    isOnBudget &&
+    !isBothOnBudgetTransfer &&
+    !tx.isSplit &&
+    !tx.categoryId &&
+    !isSystemRow;
+
+  return (
+    <div
+      onClick={() => {
+        if (selectMode) {
+          onToggleSelect(tx.id);
+        } else {
+          onTapTransaction(tx);
+        }
+      }}
+      className={`relative flex cursor-pointer items-center gap-3 bg-white px-4 py-3 transition active:bg-slate-50 ${
+        showBorderBottom ? "border-b border-slate-100" : ""
+      } ${
+        isSelected
+          ? "bg-teal-50/70 dark:bg-teal-950/30"
+          : !tx.approved
+            ? "bg-blue-50/40 dark:bg-blue-950/20"
+            : ""
+      }`}
+    >
+      {tx.flagColor ? (
+        <span
+          className={`absolute top-0 bottom-0 left-0 w-1 ${FLAG_COLOR_STYLES[tx.flagColor].dot}`}
+        />
+      ) : needsCategory ? (
+        <span className="absolute top-0 bottom-0 left-0 w-1 bg-amber-400" />
+      ) : null}
+
+      {selectMode && (
+        <span
+          aria-checked={isSelected}
+          role="checkbox"
+          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition ${
+            isSelected
+              ? "border-teal-600 bg-teal-600 text-white"
+              : "border-slate-300 bg-white"
+          }`}
+        >
+          {isSelected && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+        </span>
+      )}
+
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex items-center gap-1.5">
+          <span
+            className={`truncate text-[15px] font-bold ${
+              tx.payeeName ? "text-slate-900" : "text-slate-600"
+            }`}
+          >
+            {tx.payeeName || "No Payee Set"}
+          </span>
+          {!tx.approved && (
+            <span className="shrink-0 rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+              New
+            </span>
+          )}
+          {tx.attachments.length > 0 && (
+            <button
+              type="button"
+              aria-label="View attachments"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenAttachments(tx.id);
+              }}
+              className="shrink-0 text-slate-400 hover:text-teal-600"
+            >
+              <Paperclip className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {needsCategory ? (
+            <span className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900 dark:bg-amber-950/70 dark:text-amber-200">
+              <AlertCircle className="h-3 w-3 text-amber-600" />
+              Category Needed
+            </span>
+          ) : tx.isSplit ? (
+            <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+              <Split className="h-3 w-3 text-teal-600" />
+              Split ({tx.subTransactions.length})
+            </span>
+          ) : tx.categoryName ? (
+            <span className="inline-flex max-w-full items-center truncate rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+              {tx.categoryName}
+            </span>
+          ) : isTransfer ? (
+            <span className="inline-flex items-center rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
+              Transfer
+            </span>
+          ) : !isOnBudget ? (
+            <span className="text-xs text-slate-400">Tracking</span>
+          ) : null}
+        </div>
+
+        {tx.memo && (
+          <div className="truncate text-xs text-slate-500">{tx.memo}</div>
+        )}
+      </div>
+
+      <div className="flex shrink-0 flex-col items-end gap-1 text-right">
+        <div className="flex items-center gap-1.5">
+          <span
+            data-money="true"
+            className={`text-[15px] font-bold tabular-nums ${
+              amt > 0n ? "text-emerald-700 dark:text-emerald-400" : "text-slate-900"
+            }`}
+          >
+            {formatMoney(amt, plan)}
+          </span>
+
+          <button
+            type="button"
+            aria-label={
+              tx.cleared === "reconciled"
+                ? "Reconciled"
+                : tx.cleared === "cleared"
+                  ? "Mark uncleared"
+                  : "Mark cleared"
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCleared(tx);
+            }}
+            className="flex h-6 w-6 items-center justify-center rounded-full"
+          >
+            {tx.cleared === "reconciled" ? (
+              <Lock className="h-3.5 w-3.5 text-slate-400" />
+            ) : tx.cleared === "cleared" ? (
+              <span className="flex h-4.5 w-4.5 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-extrabold text-white">
+                C
+              </span>
+            ) : (
+              <span className="flex h-4.5 w-4.5 items-center justify-center rounded-full border border-slate-400 text-[10px] font-bold text-slate-400">
+                C
+              </span>
+            )}
+          </button>
+        </div>
+
+        {isAllAccounts && (
+          <span className="max-w-[125px] truncate text-xs text-slate-500">
+            {tx.accountName}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+});
+
+export const MobileTransactionList = React.memo(function MobileTransactionList({
   plan,
   transactions,
   scheduled,
@@ -109,19 +315,51 @@ export function MobileTransactionList({
   const [expandedSchedActionId, setExpandedSchedActionId] = useState<
     string | null
   >(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const listContainerRef = useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
 
-  const groupedTransactions = useMemo(() => {
-    const groups: Array<{ date: string; items: TransactionRowDTO[] }> = [];
-    for (const tx of transactions) {
-      const last = groups[groups.length - 1];
-      if (last && last.date === tx.date) {
-        last.items.push(tx);
-      } else {
-        groups.push({ date: tx.date, items: [tx] });
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const virtualItems = useMemo<MobileVirtualItem[]>(() => {
+    const out: MobileVirtualItem[] = [];
+    for (let i = 0; i < transactions.length; i++) {
+      const tx = transactions[i]!;
+      const prev = i > 0 ? transactions[i - 1] : null;
+      const next = i + 1 < transactions.length ? transactions[i + 1] : null;
+      if (!prev || prev.date !== tx.date) {
+        out.push({
+          kind: "header",
+          key: `hdr:${tx.date}:${i}`,
+          label: formatLongGroupDate(tx.date),
+        });
       }
+      out.push({
+        kind: "tx",
+        key: tx.id,
+        tx,
+        showBorderBottom: Boolean(next && next.date === tx.date),
+      });
     }
-    return groups;
+    return out;
   }, [transactions]);
+
+  useLayoutEffect(() => {
+    setScrollMargin(listContainerRef.current?.offsetTop ?? 0);
+  }, [scheduled.length, scheduledOpen, expandedSchedActionId]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: virtualItems.length,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: (index) => {
+      const item = virtualItems[index];
+      if (!item) return 72;
+      if (item.kind === "header") return 30;
+      return item.tx.memo ? 84 : 68;
+    },
+    scrollMargin,
+    overscan: 8,
+  });
 
   const groupedScheduled = useMemo(() => {
     const groups: Array<{ date: string; items: ScheduledTransactionDTO[] }> = [];
@@ -137,19 +375,23 @@ export function MobileTransactionList({
   }, [scheduled]);
 
   const selectedHasUnapproved = useMemo(() => {
-    if (selectedIds.length === 0) return false;
-    const set = new Set(selectedIds);
-    return transactions.some((t) => set.has(t.id) && !t.approved);
-  }, [selectedIds, transactions]);
+    if (selectedIdSet.size === 0) return false;
+    return transactions.some((t) => selectedIdSet.has(t.id) && !t.approved);
+  }, [selectedIdSet, transactions]);
 
   const selectedHasUncleared = useMemo(() => {
-    if (selectedIds.length === 0) return false;
-    const set = new Set(selectedIds);
-    return transactions.some((t) => set.has(t.id) && t.cleared === "uncleared");
-  }, [selectedIds, transactions]);
+    if (selectedIdSet.size === 0) return false;
+    return transactions.some(
+      (t) => selectedIdSet.has(t.id) && t.cleared === "uncleared",
+    );
+  }, [selectedIdSet, transactions]);
 
   return (
-    <div className="safe-pb-nav relative flex-1 overflow-y-auto bg-slate-50 lg:hidden">
+    <PerfProfiler id="MobileTransactionList">
+    <div
+      ref={scrollContainerRef}
+      className="safe-pb-nav relative flex-1 overflow-y-auto bg-slate-50 lg:hidden"
+    >
       {/* Collapsible Scheduled Transactions Section (mirrors IMG_1364) */}
       {scheduled.length > 0 && (
         <div className="border-b border-slate-200/80 bg-slate-100/70">
@@ -324,196 +566,51 @@ export function MobileTransactionList({
           )}
         </div>
       ) : (
-        <div>
-          {groupedTransactions.map((grp) => (
-            <div key={grp.date}>
-              <div className="sticky top-0 z-10 border-y border-slate-200/70 bg-slate-100 px-4 py-1.5 text-xs font-bold text-slate-700">
-                {formatLongGroupDate(grp.date)}
+        <div
+          ref={listContainerRef}
+          style={{
+            height: `${rowVirtualizer.getTotalSize()}px`,
+            position: "relative",
+            width: "100%",
+          }}
+        >
+          {rowVirtualizer.getVirtualItems().map((vRow) => {
+            const item = virtualItems[vRow.index]!;
+            return (
+              <div
+                key={item.key}
+                data-index={vRow.index}
+                ref={rowVirtualizer.measureElement}
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  width: "100%",
+                  transform: `translateY(${vRow.start - rowVirtualizer.options.scrollMargin}px)`,
+                }}
+              >
+                {item.kind === "header" ? (
+                  <div className="border-y border-slate-200/70 bg-slate-100 px-4 py-1.5 text-xs font-bold text-slate-700">
+                    {item.label}
+                  </div>
+                ) : (
+                  <MobileTransactionCard
+                    tx={item.tx}
+                    plan={plan}
+                    isAllAccounts={isAllAccounts}
+                    accountOnBudgetById={accountOnBudgetById}
+                    selectMode={selectMode}
+                    isSelected={selectedIdSet.has(item.tx.id)}
+                    showBorderBottom={item.showBorderBottom}
+                    onToggleSelect={onToggleSelect}
+                    onTapTransaction={onTapTransaction}
+                    onToggleCleared={onToggleCleared}
+                    onOpenAttachments={onOpenAttachments}
+                  />
+                )}
               </div>
-              <div className="divide-y divide-slate-100 bg-white">
-                {grp.items.map((tx) => {
-                  const amt = BigInt(tx.amountMilliunits);
-                  const isSelected = selectedIds.includes(tx.id);
-                  const isTransfer = Boolean(tx.isTransfer);
-                  const isOnBudget =
-                    accountOnBudgetById.get(tx.accountId) ?? tx.accountOnBudget;
-                  const isBothOnBudgetTransfer = Boolean(
-                    isTransfer &&
-                      isOnBudget &&
-                      tx.transferAccountId &&
-                      accountOnBudgetById.get(tx.transferAccountId),
-                  );
-                  const isSystemRow = isSystemCreditBalanceRow(
-                    tx.accountGroup,
-                    tx.payeeName,
-                  );
-                  const needsCategory =
-                    isOnBudget &&
-                    !isBothOnBudgetTransfer &&
-                    !tx.isSplit &&
-                    !tx.categoryId &&
-                    !isSystemRow;
-
-                  return (
-                    <div
-                      key={tx.id}
-                      onClick={() => {
-                        if (selectMode) {
-                          onToggleSelect(tx.id);
-                        } else {
-                          onTapTransaction(tx);
-                        }
-                      }}
-                      className={`relative flex cursor-pointer items-center gap-3 px-4 py-3 transition active:bg-slate-50 ${
-                        isSelected
-                          ? "bg-teal-50/70 dark:bg-teal-950/30"
-                          : !tx.approved
-                            ? "bg-blue-50/40 dark:bg-blue-950/20"
-                            : ""
-                      }`}
-                    >
-                      {/* Left Flag or Uncategorized Accent Bar */}
-                      {tx.flagColor ? (
-                        <span
-                          className={`absolute top-0 bottom-0 left-0 w-1 ${FLAG_COLOR_STYLES[tx.flagColor].dot}`}
-                        />
-                      ) : needsCategory ? (
-                        <span className="absolute top-0 bottom-0 left-0 w-1 bg-amber-400" />
-                      ) : null}
-
-                      {/* Multi-select checkbox circle (mirrors IMG_1366) */}
-                      {selectMode && (
-                        <span
-                          aria-checked={isSelected}
-                          role="checkbox"
-                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition ${
-                            isSelected
-                              ? "border-teal-600 bg-teal-600 text-white"
-                              : "border-slate-300 bg-white"
-                          }`}
-                        >
-                          {isSelected && <Check className="h-3.5 w-3.5 stroke-[3]" />}
-                        </span>
-                      )}
-
-                      {/* Left Content: Payee + Category Pill + Memo */}
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`truncate text-[15px] font-bold ${
-                              tx.payeeName ? "text-slate-900" : "text-slate-600"
-                            }`}
-                          >
-                            {tx.payeeName || "No Payee Set"}
-                          </span>
-                          {!tx.approved && (
-                            <span className="shrink-0 rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
-                              New
-                            </span>
-                          )}
-                          {tx.attachments.length > 0 && (
-                            <button
-                              type="button"
-                              aria-label="View attachments"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenAttachments(tx.id);
-                              }}
-                              className="shrink-0 text-slate-400 hover:text-teal-600"
-                            >
-                              <Paperclip className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {needsCategory ? (
-                            <span className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900 dark:bg-amber-950/70 dark:text-amber-200">
-                              <AlertCircle className="h-3 w-3 text-amber-600" />
-                              Category Needed
-                            </span>
-                          ) : tx.isSplit ? (
-                            <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                              <Split className="h-3 w-3 text-teal-600" />
-                              Split ({tx.subTransactions.length})
-                            </span>
-                          ) : tx.categoryName ? (
-                            <span className="inline-flex max-w-full items-center truncate rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                              {tx.categoryName}
-                            </span>
-                          ) : isTransfer ? (
-                            <span className="inline-flex items-center rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
-                              Transfer
-                            </span>
-                          ) : !isOnBudget ? (
-                            <span className="text-xs text-slate-400">
-                              Tracking
-                            </span>
-                          ) : null}
-                        </div>
-
-                        {tx.memo && (
-                          <div className="truncate text-xs text-slate-500">
-                            {tx.memo}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Right Content: Amount + Cleared Badge + Account Name */}
-                      <div className="flex shrink-0 flex-col items-end gap-1 text-right">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            data-money="true"
-                            className={`text-[15px] font-bold tabular-nums ${
-                              amt > 0n
-                                ? "text-emerald-700 dark:text-emerald-400"
-                                : "text-slate-900"
-                            }`}
-                          >
-                            {formatMoney(amt, plan)}
-                          </span>
-
-                          <button
-                            type="button"
-                            aria-label={
-                              tx.cleared === "reconciled"
-                                ? "Reconciled"
-                                : tx.cleared === "cleared"
-                                  ? "Mark uncleared"
-                                  : "Mark cleared"
-                            }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleCleared(tx);
-                            }}
-                            className="flex h-6 w-6 items-center justify-center rounded-full"
-                          >
-                            {tx.cleared === "reconciled" ? (
-                              <Lock className="h-3.5 w-3.5 text-slate-400" />
-                            ) : tx.cleared === "cleared" ? (
-                              <span className="flex h-4.5 w-4.5 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-extrabold text-white">
-                                C
-                              </span>
-                            ) : (
-                              <span className="flex h-4.5 w-4.5 items-center justify-center rounded-full border border-slate-400 text-[10px] font-bold text-slate-400">
-                                C
-                              </span>
-                            )}
-                          </button>
-                        </div>
-
-                        {isAllAccounts && (
-                          <span className="max-w-[125px] truncate text-xs text-slate-500">
-                            {tx.accountName}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -640,5 +737,6 @@ export function MobileTransactionList({
         </div>
       )}
     </div>
+    </PerfProfiler>
   );
-}
+});

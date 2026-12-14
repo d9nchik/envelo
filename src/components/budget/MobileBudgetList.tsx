@@ -19,12 +19,14 @@ import type {
   BudgetMonthViewDTO,
   CategoryBudgetRowDTO,
   CategoryGroupBudgetDTO,
+  CategoryOptionDTO,
   PlanDTO,
 } from "@/lib/types";
 import { formatMoney, formatMonthLong } from "@/domain/formatting";
 import { absBigInt, maxBigInt } from "@/domain/milliunits";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { MoveMoneyPopover } from "./MoveMoneyPopover";
+import { PerfProfiler } from "@/lib/perf/PerfProfiler";
 
 function computeBarSegments(cat: CategoryBudgetRowDTO) {
   const available = BigInt(cat.available);
@@ -140,9 +142,10 @@ function getMobileStatusSubtitle(cat: CategoryBudgetRowDTO, plan: PlanDTO): stri
   return "";
 }
 
-export function MobileBudgetList({
+export const MobileBudgetList = React.memo(function MobileBudgetList({
   plan,
   budget,
+  allCategories,
   visibleGroups,
   showUncategorizedRow,
   activeView,
@@ -169,6 +172,7 @@ export function MobileBudgetList({
 }: {
   plan: PlanDTO;
   budget: BudgetMonthViewDTO;
+  allCategories?: CategoryOptionDTO[];
   visibleGroups: CategoryGroupBudgetDTO[];
   showUncategorizedRow: boolean;
   activeView: string;
@@ -208,6 +212,7 @@ export function MobileBudgetList({
   const [moveOpenCatId, setMoveOpenCatId] = useState<string | null>(null);
 
   return (
+    <PerfProfiler id="MobileBudgetList">
     <div className="safe-pb-nav flex-1 overflow-y-auto bg-slate-50 md:hidden">
       {/* Uncategorized Transactions Banner Row */}
       {showUncategorizedRow && (
@@ -442,20 +447,35 @@ export function MobileBudgetList({
                               </button>
                             )}
 
-                            <MoveMoneyPopover
-                              plan={plan}
-                              groups={budget.groups}
-                              readyToAssign={BigInt(budget.readyToAssign)}
-                              category={cat}
-                              open={moveOpenCatId === cat.id}
-                              onOpenChange={(next) =>
-                                setMoveOpenCatId(next ? cat.id : null)
-                              }
-                              onMove={onMoveMoney}
-                            >
+                            {moveOpenCatId === cat.id ? (
+                              <MoveMoneyPopover
+                                plan={plan}
+                                groups={budget.groups}
+                                allCategories={allCategories}
+                                readyToAssign={BigInt(budget.readyToAssign)}
+                                category={cat}
+                                open={true}
+                                onOpenChange={(next) => {
+                                  if (!next) setMoveOpenCatId(null);
+                                }}
+                                onMove={onMoveMoney}
+                              >
+                                <button
+                                  type="button"
+                                  data-money="true"
+                                  className={`inline-flex min-w-[82px] max-w-[104px] items-center justify-end gap-1 truncate rounded-full px-2.5 py-1 text-right text-xs font-extrabold tabular-nums transition active:scale-95 ${pillStyle}`}
+                                >
+                                  {differentiateWithoutColor && cashOver < 0n && (
+                                    <XCircle className="h-3 w-3 shrink-0" />
+                                  )}
+                                  {formatMoney(available, plan)}
+                                </button>
+                              </MoveMoneyPopover>
+                            ) : (
                               <button
                                 type="button"
                                 data-money="true"
+                                onClick={() => setMoveOpenCatId(cat.id)}
                                 className={`inline-flex min-w-[82px] max-w-[104px] items-center justify-end gap-1 truncate rounded-full px-2.5 py-1 text-right text-xs font-extrabold tabular-nums transition active:scale-95 ${pillStyle}`}
                               >
                                 {differentiateWithoutColor && cashOver < 0n && (
@@ -463,7 +483,7 @@ export function MobileBudgetList({
                                 )}
                                 {formatMoney(available, plan)}
                               </button>
-                            </MoveMoneyPopover>
+                            )}
                           </div>
                         </div>
 
@@ -605,5 +625,6 @@ export function MobileBudgetList({
         </div>
       )}
     </div>
+    </PerfProfiler>
   );
-}
+});

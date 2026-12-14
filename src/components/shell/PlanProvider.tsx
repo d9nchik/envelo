@@ -5,9 +5,11 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import dynamic from "next/dynamic";
 import { HelpCircle } from "lucide-react";
 import {
   DEFAULT_FLAG_LABELS,
@@ -17,20 +19,54 @@ import {
 } from "@/lib/types";
 import type { AuthUser } from "@/lib/auth/session";
 import { apiFetch } from "@/lib/client-api";
-import { PlanSettingsModal } from "./PlanSettingsModal";
-import { AddAccountModal } from "./AddAccountModal";
-import { EditAccountModal } from "./EditAccountModal";
-import {
-  DisplayOptionsModal,
-  type ThemeChoice,
-} from "./DisplayOptionsModal";
-import { EditFlagsModal } from "./EditFlagsModal";
-import { ManagePayeesModal } from "./ManagePayeesModal";
-import { FreshStartModal } from "./FreshStartModal";
-import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
-import { SharePlanModal } from "./SharePlanModal";
-import { QuickAddTransactionModal } from "./QuickAddTransactionModal";
+import type { ThemeChoice } from "./DisplayOptionsModal";
 import { OfflineSyncProvider } from "./OfflineSyncProvider";
+import { PerfProfiler } from "@/lib/perf/PerfProfiler";
+
+const PlanSettingsModal = dynamic(
+  () => import("./PlanSettingsModal").then((m) => m.PlanSettingsModal),
+  { ssr: false },
+);
+const AddAccountModal = dynamic(
+  () => import("./AddAccountModal").then((m) => m.AddAccountModal),
+  { ssr: false },
+);
+const EditAccountModal = dynamic(
+  () => import("./EditAccountModal").then((m) => m.EditAccountModal),
+  { ssr: false },
+);
+const DisplayOptionsModal = dynamic(
+  () => import("./DisplayOptionsModal").then((m) => m.DisplayOptionsModal),
+  { ssr: false },
+);
+const EditFlagsModal = dynamic(
+  () => import("./EditFlagsModal").then((m) => m.EditFlagsModal),
+  { ssr: false },
+);
+const ManagePayeesModal = dynamic(
+  () => import("./ManagePayeesModal").then((m) => m.ManagePayeesModal),
+  { ssr: false },
+);
+const FreshStartModal = dynamic(
+  () => import("./FreshStartModal").then((m) => m.FreshStartModal),
+  { ssr: false },
+);
+const KeyboardShortcutsModal = dynamic(
+  () =>
+    import("./KeyboardShortcutsModal").then((m) => m.KeyboardShortcutsModal),
+  { ssr: false },
+);
+const SharePlanModal = dynamic(
+  () => import("./SharePlanModal").then((m) => m.SharePlanModal),
+  { ssr: false },
+);
+const QuickAddTransactionModal = dynamic(
+  () =>
+    import("./QuickAddTransactionModal").then(
+      (m) => m.QuickAddTransactionModal,
+    ),
+  { ssr: false },
+);
 
 export interface UndoCommand {
   label: string;
@@ -306,190 +342,266 @@ export function PlanProvider({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [undo, redo, managePayeesOpen]);
 
+  const toggleHideAmounts = useCallback(
+    () => setHideAmounts((v) => !v),
+    [],
+  );
+  const openPlanSettings = useCallback(() => setPlanSettingsOpen(true), []);
+  const openAddAccount = useCallback(() => setAddAccountOpen(true), []);
+  const openEditAccount = useCallback(
+    (acc: SidebarAccountDTO) => setEditingAccount(acc),
+    [],
+  );
+  const openManagePayees = useCallback(() => setManagePayeesOpen(true), []);
+  const openEditFlags = useCallback(() => setEditFlagsOpen(true), []);
+  const openDisplayOptions = useCallback(() => setDisplayOptionsOpen(true), []);
+  const openFreshStart = useCallback(() => setFreshStartOpen(true), []);
+  const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
+  const openSharePlan = useCallback(() => setSharePlanOpen(true), []);
+  const openQuickAdd = useCallback(() => setQuickAddOpen(true), []);
+
+  const contextValue = useMemo<PlanContextValue>(
+    () => ({
+      user,
+      plan,
+      allPlans,
+      accounts,
+      flagLabels,
+      dataVersion,
+      theme,
+      progressBarsOn,
+      setProgressBarsOn: setProgressBarsOnState,
+      differentiateWithoutColor,
+      showDaysOfBuffering,
+      hideAmounts,
+      toggleHideAmounts,
+      canUndo: stackCounts.undo > 0,
+      canRedo: stackCounts.redo > 0,
+      undoBusy,
+      pushCommand,
+      undo,
+      redo,
+      bumpDataVersion,
+      setAccounts,
+      refreshAccounts,
+      refreshPlan,
+      openPlanSettings,
+      openAddAccount,
+      openEditAccount,
+      openManagePayees,
+      openEditFlags,
+      openDisplayOptions,
+      openFreshStart,
+      openShortcuts,
+      openSharePlan,
+      openQuickAdd,
+      mobileDrawerOpen,
+      setMobileDrawerOpen,
+      planSwitcherOpen,
+      setPlanSwitcherOpen,
+      mobileNavHidden,
+      setMobileNavHidden,
+    }),
+    [
+      user,
+      plan,
+      allPlans,
+      accounts,
+      flagLabels,
+      dataVersion,
+      theme,
+      progressBarsOn,
+      differentiateWithoutColor,
+      showDaysOfBuffering,
+      hideAmounts,
+      toggleHideAmounts,
+      stackCounts.undo,
+      stackCounts.redo,
+      undoBusy,
+      pushCommand,
+      undo,
+      redo,
+      bumpDataVersion,
+      refreshAccounts,
+      refreshPlan,
+      openPlanSettings,
+      openAddAccount,
+      openEditAccount,
+      openManagePayees,
+      openEditFlags,
+      openDisplayOptions,
+      openFreshStart,
+      openShortcuts,
+      openSharePlan,
+      openQuickAdd,
+      mobileDrawerOpen,
+      planSwitcherOpen,
+      mobileNavHidden,
+    ],
+  );
+
   return (
-    <PlanContext.Provider
-      value={{
-        user,
-        plan,
-        allPlans,
-        accounts,
-        flagLabels,
-        dataVersion,
-        theme,
-        progressBarsOn,
-        setProgressBarsOn: setProgressBarsOnState,
-        differentiateWithoutColor,
-        showDaysOfBuffering,
-        hideAmounts,
-        toggleHideAmounts: () => setHideAmounts((v) => !v),
-        canUndo: stackCounts.undo > 0,
-        canRedo: stackCounts.redo > 0,
-        undoBusy,
-        pushCommand,
-        undo,
-        redo,
-        bumpDataVersion,
-        setAccounts,
-        refreshAccounts,
-        refreshPlan,
-        openPlanSettings: () => setPlanSettingsOpen(true),
-        openAddAccount: () => setAddAccountOpen(true),
-        openEditAccount: (acc) => setEditingAccount(acc),
-        openManagePayees: () => setManagePayeesOpen(true),
-        openEditFlags: () => setEditFlagsOpen(true),
-        openDisplayOptions: () => setDisplayOptionsOpen(true),
-        openFreshStart: () => setFreshStartOpen(true),
-        openShortcuts: () => setShortcutsOpen(true),
-        openSharePlan: () => setSharePlanOpen(true),
-        openQuickAdd: () => setQuickAddOpen(true),
-        mobileDrawerOpen,
-        setMobileDrawerOpen,
-        planSwitcherOpen,
-        setPlanSwitcherOpen,
-        mobileNavHidden,
-        setMobileNavHidden,
-      }}
-    >
-      <OfflineSyncProvider
-        user={user}
-        plan={plan}
-        accounts={accounts}
-        flagLabels={flagLabels}
-        dataVersion={dataVersion}
-        refreshAccounts={refreshAccounts}
-        bumpDataVersion={bumpDataVersion}
-      >
-        <div className={hideAmounts ? "envelo-hide-amounts contents" : "contents"}>
-          {children}
-        </div>
-
-        {/* Floating Help Button (?) per docs/03 §1.1 (desktop xl+ only so it never blocks touch nav) */}
-        <button
-          type="button"
-          onClick={() => setShortcutsOpen(true)}
-          title="Keyboard Shortcuts (?)"
-          aria-label="Keyboard Shortcuts"
-          className="fixed right-4 bottom-4 z-40 hidden h-9 w-9 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-600 shadow-lg transition hover:border-teal-600 hover:text-teal-700 xl:flex"
-        >
-          <HelpCircle className="h-4 w-4" />
-        </button>
-
-        <PlanSettingsModal
-          open={planSettingsOpen}
-          onOpenChange={setPlanSettingsOpen}
-          plan={plan}
-          onSaved={(updated) => {
-            setPlan(updated);
-            setAllPlans((prev) =>
-              prev.map((p) => (p.id === updated.id ? updated : p)),
-            );
-            bumpDataVersion();
-          }}
-        />
-
-        <AddAccountModal
-          open={addAccountOpen}
-          onOpenChange={setAddAccountOpen}
-          plan={plan}
-          onCreated={async () => {
-            await refreshAccounts();
-            bumpDataVersion();
-          }}
-        />
-
-        {editingAccount && (
-          <EditAccountModal
-            open={Boolean(editingAccount)}
-            onOpenChange={(open) => {
-              if (!open) setEditingAccount(null);
-            }}
-            plan={plan}
-            account={editingAccount}
-            onSaved={async () => {
-              await refreshAccounts();
-              bumpDataVersion();
-            }}
-          />
-        )}
-
-        <DisplayOptionsModal
-          open={displayOptionsOpen}
-          onOpenChange={setDisplayOptionsOpen}
-          theme={theme}
-          progressBarsOn={progressBarsOn}
-          differentiateWithoutColor={differentiateWithoutColor}
-          showDaysOfBuffering={showDaysOfBuffering}
-          onApply={(next) => {
-            setTheme(next.theme);
-            setProgressBarsOnState(next.progressBarsOn);
-            setDifferentiateWithoutColor(next.differentiateWithoutColor);
-            setShowDaysOfBuffering(next.showDaysOfBuffering);
-          }}
-        />
-
-        <EditFlagsModal
-          open={editFlagsOpen}
-          onOpenChange={setEditFlagsOpen}
-          plan={plan}
-          flagLabels={flagLabels}
-          onSaved={setFlagLabels}
-        />
-
-        <ManagePayeesModal
-          open={managePayeesOpen}
-          onOpenChange={setManagePayeesOpen}
-          plan={plan}
-          onChanged={bumpDataVersion}
-        />
-
-        <FreshStartModal
-          open={freshStartOpen}
-          onOpenChange={setFreshStartOpen}
-          plan={plan}
-        />
-
-        <KeyboardShortcutsModal
-          open={shortcutsOpen}
-          onOpenChange={setShortcutsOpen}
-        />
-
-        <SharePlanModal
-          open={sharePlanOpen}
-          onOpenChange={setSharePlanOpen}
-          plan={plan}
-        />
-
-        <QuickAddTransactionModal
-          open={quickAddOpen}
-          onOpenChange={setQuickAddOpen}
+    <PerfProfiler id="PlanProvider">
+      <PlanContext.Provider value={contextValue}>
+        <OfflineSyncProvider
+          user={user}
           plan={plan}
           accounts={accounts}
-          onCreated={async (createdTxId, payload) => {
-            let currentId = createdTxId;
-            pushCommand({
-              label: "Quick Add transaction",
-              undo: async () => {
-                await apiFetch(
-                  `/api/plans/${plan.id}/transactions/${currentId}?confirmReconciledEdit=true`,
-                  { method: "DELETE" },
+          flagLabels={flagLabels}
+          dataVersion={dataVersion}
+          refreshAccounts={refreshAccounts}
+          bumpDataVersion={bumpDataVersion}
+        >
+          <div className={hideAmounts ? "envelo-hide-amounts contents" : "contents"}>
+            {children}
+          </div>
+
+          {/* Floating Help Button (?) per docs/03 §1.1 (desktop xl+ only so it never blocks touch nav) */}
+          <button
+            type="button"
+            onClick={openShortcuts}
+            title="Keyboard Shortcuts (?)"
+            aria-label="Keyboard Shortcuts"
+            className="fixed right-4 bottom-4 z-40 hidden h-9 w-9 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-600 shadow-lg transition hover:border-teal-600 hover:text-teal-700 xl:flex"
+          >
+            <HelpCircle className="h-4 w-4" />
+          </button>
+
+          {planSettingsOpen && (
+            <PlanSettingsModal
+              open={planSettingsOpen}
+              onOpenChange={setPlanSettingsOpen}
+              plan={plan}
+              onSaved={(updated) => {
+                setPlan(updated);
+                setAllPlans((prev) =>
+                  prev.map((p) => (p.id === updated.id ? updated : p)),
                 );
-              },
-              redo: async () => {
-                const recreated = await apiFetch<{ id: string }>(
-                  `/api/plans/${plan.id}/transactions`,
-                  {
-                    method: "POST",
-                    body: JSON.stringify(payload),
+                bumpDataVersion();
+              }}
+            />
+          )}
+
+          {addAccountOpen && (
+            <AddAccountModal
+              open={addAccountOpen}
+              onOpenChange={setAddAccountOpen}
+              plan={plan}
+              onCreated={async () => {
+                await refreshAccounts();
+                bumpDataVersion();
+              }}
+            />
+          )}
+
+          {editingAccount && (
+            <EditAccountModal
+              open={Boolean(editingAccount)}
+              onOpenChange={(open) => {
+                if (!open) setEditingAccount(null);
+              }}
+              plan={plan}
+              account={editingAccount}
+              onSaved={async () => {
+                await refreshAccounts();
+                bumpDataVersion();
+              }}
+            />
+          )}
+
+          {displayOptionsOpen && (
+            <DisplayOptionsModal
+              open={displayOptionsOpen}
+              onOpenChange={setDisplayOptionsOpen}
+              theme={theme}
+              progressBarsOn={progressBarsOn}
+              differentiateWithoutColor={differentiateWithoutColor}
+              showDaysOfBuffering={showDaysOfBuffering}
+              onApply={(next) => {
+                setTheme(next.theme);
+                setProgressBarsOnState(next.progressBarsOn);
+                setDifferentiateWithoutColor(next.differentiateWithoutColor);
+                setShowDaysOfBuffering(next.showDaysOfBuffering);
+              }}
+            />
+          )}
+
+          {editFlagsOpen && (
+            <EditFlagsModal
+              open={editFlagsOpen}
+              onOpenChange={setEditFlagsOpen}
+              plan={plan}
+              flagLabels={flagLabels}
+              onSaved={setFlagLabels}
+            />
+          )}
+
+          {managePayeesOpen && (
+            <ManagePayeesModal
+              open={managePayeesOpen}
+              onOpenChange={setManagePayeesOpen}
+              plan={plan}
+              onChanged={bumpDataVersion}
+            />
+          )}
+
+          {freshStartOpen && (
+            <FreshStartModal
+              open={freshStartOpen}
+              onOpenChange={setFreshStartOpen}
+              plan={plan}
+            />
+          )}
+
+          {shortcutsOpen && (
+            <KeyboardShortcutsModal
+              open={shortcutsOpen}
+              onOpenChange={setShortcutsOpen}
+            />
+          )}
+
+          {sharePlanOpen && (
+            <SharePlanModal
+              open={sharePlanOpen}
+              onOpenChange={setSharePlanOpen}
+              plan={plan}
+            />
+          )}
+
+          {quickAddOpen && (
+            <QuickAddTransactionModal
+              open={quickAddOpen}
+              onOpenChange={setQuickAddOpen}
+              plan={plan}
+              accounts={accounts}
+              onCreated={async (createdTxId, payload) => {
+                let currentId = createdTxId;
+                pushCommand({
+                  label: "Quick Add transaction",
+                  undo: async () => {
+                    await apiFetch(
+                      `/api/plans/${plan.id}/transactions/${currentId}?confirmReconciledEdit=true`,
+                      { method: "DELETE" },
+                    );
                   },
-                );
-                currentId = recreated.id;
-              },
-            });
-            await refreshAccounts();
-            bumpDataVersion();
-          }}
-        />
-      </OfflineSyncProvider>
-    </PlanContext.Provider>
+                  redo: async () => {
+                    const recreated = await apiFetch<{ id: string }>(
+                      `/api/plans/${plan.id}/transactions`,
+                      {
+                        method: "POST",
+                        body: JSON.stringify(payload),
+                      },
+                    );
+                    currentId = recreated.id;
+                  },
+                });
+                await refreshAccounts();
+                bumpDataVersion();
+              }}
+            />
+          )}
+        </OfflineSyncProvider>
+      </PlanContext.Provider>
+    </PerfProfiler>
   );
 }

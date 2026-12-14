@@ -1,18 +1,17 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Popover from "@radix-ui/react-popover";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
   CalendarClock,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -22,10 +21,8 @@ import {
   FileUp,
   Filter,
   Flag,
-  Link2,
   Lock,
   MoreHorizontal,
-  Paperclip,
   Pencil,
   Play,
   Plus,
@@ -42,11 +39,13 @@ import {
   ACCOUNT_TYPE_META,
   FLAG_COLORS,
   type CategoryOptionDTO,
+  type FlagColor,
   type PayeeOptionDTO,
   type ScheduledTransactionDTO,
   type TransactionRowDTO,
 } from "@/lib/types";
 import { usePlan } from "@/components/shell/PlanProvider";
+import { useOfflineSync } from "@/components/shell/OfflineSyncProvider";
 import { useConfirm, useToast } from "@/components/ui/UiFeedbackProvider";
 import {
   addMonths,
@@ -58,33 +57,62 @@ import {
   todayIsoDate,
 } from "@/domain/formatting";
 import { absBigInt } from "@/domain/milliunits";
-import { isSystemCreditBalanceRow } from "@/domain/register-search";
 import {
   SCHEDULED_FREQUENCY_LABELS,
   type ScheduledFrequency,
 } from "@/domain/scheduled-dates";
 import { apiFetch, ApiError } from "@/lib/client-api";
+import { useMediaQuery } from "@/lib/use-media-query";
+import { PerfProfiler } from "@/lib/perf/PerfProfiler";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import {
   TransactionFormRow,
   type TransactionDraftPayload,
 } from "./TransactionFormRow";
-import { ReconcileModal } from "./ReconcileModal";
-import { FileImportModal } from "./FileImportModal";
-import { LoanPayoffView } from "./LoanPayoffView";
-import { ReceiptAttachmentsModal } from "./ReceiptAttachmentsModal";
 import { RegisterSearchBar } from "./RegisterSearchBar";
 import { CategoryCombobox } from "./CategoryCombobox";
-import { BulkMemoModal } from "./BulkMemoModal";
-import { MakeRepeatingModal } from "./MakeRepeatingModal";
-import {
-  RecordPaymentModal,
-  type RecordPaymentPayload,
-} from "./RecordPaymentModal";
-import { LoanActivityModal } from "./LoanActivityModal";
+import type { RecordPaymentPayload } from "./RecordPaymentModal";
 import { MobileTransactionList } from "./MobileTransactionList";
+import {
+  DesktopRegisterTable,
+  type DesktopRegisterTableHandle,
+} from "./DesktopRegisterTable";
 import { MobileMoreMenu } from "@/components/shell/MobileNavShell";
 import { FLAG_COLOR_STYLES } from "@/components/shell/EditFlagsModal";
+
+const ReconcileModal = dynamic(
+  () => import("./ReconcileModal").then((m) => m.ReconcileModal),
+  { ssr: false },
+);
+const FileImportModal = dynamic(
+  () => import("./FileImportModal").then((m) => m.FileImportModal),
+  { ssr: false },
+);
+const LoanPayoffView = dynamic(
+  () => import("./LoanPayoffView").then((m) => m.LoanPayoffView),
+  { ssr: false },
+);
+const ReceiptAttachmentsModal = dynamic(
+  () =>
+    import("./ReceiptAttachmentsModal").then((m) => m.ReceiptAttachmentsModal),
+  { ssr: false },
+);
+const BulkMemoModal = dynamic(
+  () => import("./BulkMemoModal").then((m) => m.BulkMemoModal),
+  { ssr: false },
+);
+const MakeRepeatingModal = dynamic(
+  () => import("./MakeRepeatingModal").then((m) => m.MakeRepeatingModal),
+  { ssr: false },
+);
+const RecordPaymentModal = dynamic(
+  () => import("./RecordPaymentModal").then((m) => m.RecordPaymentModal),
+  { ssr: false },
+);
+const LoanActivityModal = dynamic(
+  () => import("./LoanActivityModal").then((m) => m.LoanActivityModal),
+  { ssr: false },
+);
 
 type DatePreset =
   | "all"
@@ -212,6 +240,23 @@ function scheduledToCreatePayload(s: ScheduledTransactionDTO) {
   };
 }
 
+function SortIcon({
+  col,
+  sortBy,
+  sortDir,
+}: {
+  col: SortColumn;
+  sortBy: SortColumn;
+  sortDir: "asc" | "desc";
+}) {
+  if (sortBy !== col) return null;
+  return sortDir === "asc" ? (
+    <ArrowUp className="inline h-3 w-3" />
+  ) : (
+    <ArrowDown className="inline h-3 w-3" />
+  );
+}
+
 function csvEscape(v: string): string {
   if (v.includes(",") || v.includes('"') || v.includes("\n")) {
     return `"${v.replaceAll('"', '""')}"`;
@@ -233,13 +278,21 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     undo,
     redo,
     refreshAccounts,
-    bumpDataVersion,
+    bumpDataVersion: rawBumpDataVersion,
     openEditAccount,
     openAddAccount,
     setMobileNavHidden,
   } = usePlan();
+  const { saveFreshPlanCache } = useOfflineSync();
   const { confirm } = useConfirm();
   const { toast } = useToast();
+  const isLgUp = useMediaQuery("(min-width: 1024px)", true);
+  const skipNextDataVersionRef = useRef(0);
+  const lastSeenDataVersionRef = useRef(dataVersion);
+  const bumpDataVersion = useCallback(() => {
+    skipNextDataVersionRef.current += 1;
+    rawBumpDataVersion();
+  }, [rawBumpDataVersion]);
 
   const currentAccount = accountId
     ? accounts.find((a) => a.id === accountId)
@@ -478,7 +531,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   const [flagChordArmed, setFlagChordArmed] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const desktopTableRef = useRef<DesktopRegisterTableHandle>(null);
 
   // Sync URL query params when navigated from Payees ("Show N Transactions") or Reflect drill-down
   useEffect(() => {
@@ -493,59 +546,38 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     }
   }, [searchParams]);
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (accountId) params.set("accountId", accountId);
-      if (!showReconciled) params.set("showReconciled", "false");
-      if (search.trim()) params.set("search", search.trim());
-      params.set("sortBy", sortBy);
-      params.set("sortDir", sortDir);
+  const fetchTransactionsOnly = useCallback(async () => {
+    const params = new URLSearchParams();
+    if (accountId) params.set("accountId", accountId);
+    if (!showReconciled) params.set("showReconciled", "false");
+    if (search.trim()) params.set("search", search.trim());
+    params.set("sortBy", sortBy);
+    params.set("sortDir", sortDir);
 
-      if (datePreset === "custom") {
-        if (customFrom) params.set("startDate", customFrom);
-        if (customTo) params.set("endDate", customTo);
-      } else {
-        const range = computePresetDates(datePreset);
-        if (range.startDate) params.set("startDate", range.startDate);
-        if (range.endDate) params.set("endDate", range.endDate);
-      }
-
-      const schedParams = new URLSearchParams();
-      if (accountId) schedParams.set("accountId", accountId);
-      schedParams.set("autoPost", "true");
-
-      const [schedRes, txRes, payeeRes, catRes] = await Promise.all([
-        apiFetch<{ scheduled: ScheduledTransactionDTO[] }>(
-          `/api/plans/${plan.id}/scheduled?${schedParams.toString()}`,
-        ),
-        apiFetch<{
-          transactions: TransactionRowDTO[];
-          clearedBalance: string;
-          unclearedBalance: string;
-          workingBalance: string;
-          triageCount?: number;
-          totalCount?: number;
-        }>(`/api/plans/${plan.id}/transactions?${params.toString()}`),
-        apiFetch<{ payees: PayeeOptionDTO[] }>(`/api/plans/${plan.id}/payees`),
-        apiFetch<{ categories: CategoryOptionDTO[] }>(
-          `/api/plans/${plan.id}/categories?includeBalances=true`,
-        ),
-      ]);
-
-      setScheduled(schedRes.scheduled);
-      setTransactions(txRes.transactions);
-      setTotalCount(txRes.totalCount ?? txRes.transactions.length);
-      setClearedBalance(txRes.clearedBalance);
-      setUnclearedBalance(txRes.unclearedBalance);
-      setWorkingBalance(txRes.workingBalance);
-      setTriageCount(txRes.triageCount ?? 0);
-      setPayees(payeeRes.payees);
-      setCategories(catRes.categories);
-    } finally {
-      setLoading(false);
+    if (datePreset === "custom") {
+      if (customFrom) params.set("startDate", customFrom);
+      if (customTo) params.set("endDate", customTo);
+    } else {
+      const range = computePresetDates(datePreset);
+      if (range.startDate) params.set("startDate", range.startDate);
+      if (range.endDate) params.set("endDate", range.endDate);
     }
+
+    const txRes = await apiFetch<{
+      transactions: TransactionRowDTO[];
+      clearedBalance: string;
+      unclearedBalance: string;
+      workingBalance: string;
+      triageCount?: number;
+      totalCount?: number;
+    }>(`/api/plans/${plan.id}/transactions?${params.toString()}`);
+
+    setTransactions(txRes.transactions);
+    setTotalCount(txRes.totalCount ?? txRes.transactions.length);
+    setClearedBalance(txRes.clearedBalance);
+    setUnclearedBalance(txRes.unclearedBalance);
+    setWorkingBalance(txRes.workingBalance);
+    setTriageCount(txRes.triageCount ?? 0);
   }, [
     plan.id,
     accountId,
@@ -558,10 +590,66 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     customTo,
   ]);
 
+  const fetchReferenceData = useCallback(async () => {
+    const schedParams = new URLSearchParams();
+    if (accountId) schedParams.set("accountId", accountId);
+    schedParams.set("autoPost", "true");
+
+    const [schedRes, payeeRes, catRes] = await Promise.all([
+      apiFetch<{ scheduled: ScheduledTransactionDTO[] }>(
+        `/api/plans/${plan.id}/scheduled?${schedParams.toString()}`,
+      ),
+      apiFetch<{ payees: PayeeOptionDTO[] }>(`/api/plans/${plan.id}/payees`),
+      apiFetch<{ categories: CategoryOptionDTO[] }>(
+        `/api/plans/${plan.id}/categories?includeBalances=true`,
+      ),
+    ]);
+
+    setScheduled(schedRes.scheduled);
+    setPayees(payeeRes.payees);
+    setCategories(catRes.categories);
+    void saveFreshPlanCache(catRes.categories, payeeRes.payees).catch(() => {});
+  }, [plan.id, accountId, saveFreshPlanCache]);
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    try {
+      await Promise.all([fetchTransactionsOnly(), fetchReferenceData()]);
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchTransactionsOnly, fetchReferenceData]);
+
+  // Fetch reference data (scheduled, payees, categories) only when plan/account changes
   useEffect(() => {
     if (prefsHydratedKey !== registerPrefsKey) return;
-    fetchData();
-  }, [fetchData, dataVersion, prefsHydratedKey, registerPrefsKey]);
+    void fetchReferenceData();
+  }, [fetchReferenceData, prefsHydratedKey, registerPrefsKey]);
+
+  // Fetch transactions when filters/sort/search/account change (1 request instead of 4)
+  useEffect(() => {
+    if (prefsHydratedKey !== registerPrefsKey) return;
+    let active = true;
+    setLoading(true);
+    void fetchTransactionsOnly().finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchTransactionsOnly, prefsHydratedKey, registerPrefsKey]);
+
+  // Refetch everything only when an EXTERNAL mutation bumps dataVersion (skip own bumps & mount)
+  useEffect(() => {
+    if (dataVersion === lastSeenDataVersionRef.current) return;
+    lastSeenDataVersionRef.current = dataVersion;
+    if (prefsHydratedKey !== registerPrefsKey) return;
+    if (skipNextDataVersionRef.current > 0) {
+      skipNextDataVersionRef.current -= 1;
+      return;
+    }
+    void fetchData();
+  }, [dataVersion, fetchData, prefsHydratedKey, registerPrefsKey]);
 
   const refreshCategoriesOnly = useCallback(async () => {
     const catRes = await apiFetch<{ categories: CategoryOptionDTO[] }>(
@@ -587,10 +675,12 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     ? BigInt(ccPaymentCategory.availableMilliunits)
     : 0n;
 
-  const selectedRows = useMemo(() => {
-    const set = new Set(selectedIds);
-    return transactions.filter((t) => set.has(t.id));
-  }, [transactions, selectedIds]);
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const selectedRows = useMemo(
+    () => transactions.filter((t) => selectedIdSet.has(t.id)),
+    [transactions, selectedIdSet],
+  );
 
   // Apply the exact same column sort (`sortBy` + `sortDir`) to Scheduled Transactions as regular rows
   const sortedScheduled = useMemo(() => {
@@ -646,10 +736,10 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
 
   // FR-086: Unified Bulk Action runner with Undo/Redo integration & In-App Confirm/Toast
   const runBulkAction = useCallback(
-    async (
+    async function executeBulkAction(
       payload: Record<string, unknown>,
       confirmReconciled = false,
-    ) => {
+    ) {
       const action = String(payload.action);
       const targetIds = Array.isArray(payload.transactionIds)
         ? (payload.transactionIds as string[])
@@ -1005,7 +1095,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
             tone: "danger",
           });
           if (ok) {
-            await runBulkAction(payload, true);
+            await executeBulkAction(payload, true);
           }
           return;
         }
@@ -1448,25 +1538,6 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     });
   };
 
-  const rowVirtualizer = useVirtualizer({
-    count: transactions.length,
-    getScrollElement: () => scrollContainerRef.current,
-    estimateSize: (index) => {
-      const tx = transactions[index];
-      if (!tx) return 44;
-      if (tx.id === editingTxId) return 240;
-      let h = 44;
-      if (tx.isSplit && tx.subTransactions.length > 0) {
-        h += tx.subTransactions.length * 26;
-      }
-      if (showImages && tx.attachments && tx.attachments.length > 0) {
-        h += 68;
-      }
-      return h;
-    },
-    overscan: 12,
-  });
-
   // Full Register Keyboard Shortcuts (FR-017, FR-067, FR-088)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1529,7 +1600,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         const nextTx = transactions[nextIdx];
         if (!nextTx) return;
         setFocusedIndex(nextIdx);
-        rowVirtualizer.scrollToIndex(nextIdx, { align: "auto" });
+        desktopTableRef.current?.scrollToIndex(nextIdx);
         if (e.shiftKey) {
           const anchor = lastCheckedIndex ?? (focusedIndex ?? nextIdx);
           const start = Math.min(anchor, nextIdx);
@@ -1651,7 +1722,6 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     flagChordArmed,
     runBulkAction,
     handleEnterScheduledNow,
-    rowVirtualizer,
     confirm,
   ]);
 
@@ -1808,61 +1878,90 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     }
   };
 
-  const handleToggleCleared = async (tx: TransactionRowDTO) => {
-    const prevCleared = tx.cleared;
-    const applyToggle = async (confirmRec: boolean) => {
-      const res = await apiFetch<{ cleared: "uncleared" | "cleared" | "reconciled" }>(
-        `/api/plans/${plan.id}/transactions/${tx.id}/cleared`,
-        {
-          method: "POST",
-          body: JSON.stringify(confirmRec ? { confirmReconciledEdit: true } : {}),
-        },
-      );
-      pushCommand({
-        label: "Toggle cleared status",
-        undo: async () => {
-          await apiFetch(`/api/plans/${plan.id}/transactions/bulk`, {
-            method: "POST",
-            body: JSON.stringify({
-              action: "restore_fields",
-              items: [{ id: tx.id, cleared: prevCleared }],
-            }),
-          });
-        },
-        redo: async () => {
-          await apiFetch(`/api/plans/${plan.id}/transactions/bulk`, {
-            method: "POST",
-            body: JSON.stringify({
-              action: "restore_fields",
-              items: [{ id: tx.id, cleared: res.cleared }],
-            }),
-          });
-        },
-      });
-      await Promise.all([fetchData(), refreshAccounts()]);
-      bumpDataVersion();
-    };
+  const handleToggleCleared = useCallback(
+    async (tx: TransactionRowDTO) => {
+      const prevCleared = tx.cleared;
+      const optimisticNext: "uncleared" | "cleared" | null =
+        prevCleared === "uncleared"
+          ? "cleared"
+          : prevCleared === "cleared"
+            ? "uncleared"
+            : null;
 
-    try {
-      await applyToggle(false);
-    } catch (err) {
-      if (
-        err instanceof ApiError &&
-        err.code === "RECONCILED_CONFIRM_REQUIRED"
-      ) {
-        const ok = await confirm({
-          title: "Unlock Reconciled Transaction?",
-          description:
-            "This transaction is locked as Reconciled. Unlock and mark it uncleared?",
-          confirmLabel: "Unlock",
-          tone: "danger",
-        });
-        if (ok) {
-          await applyToggle(true);
+      const applyToggle = async (confirmRec: boolean) => {
+        if (optimisticNext) {
+          setTransactions((prev) =>
+            prev.map((row) =>
+              row.id === tx.id ? { ...row, cleared: optimisticNext } : row,
+            ),
+          );
+        }
+        try {
+          const res = await apiFetch<{
+            cleared: "uncleared" | "cleared" | "reconciled";
+          }>(`/api/plans/${plan.id}/transactions/${tx.id}/cleared`, {
+            method: "POST",
+            body: JSON.stringify(
+              confirmRec ? { confirmReconciledEdit: true } : {},
+            ),
+          });
+          pushCommand({
+            label: "Toggle cleared status",
+            undo: async () => {
+              await apiFetch(`/api/plans/${plan.id}/transactions/bulk`, {
+                method: "POST",
+                body: JSON.stringify({
+                  action: "restore_fields",
+                  items: [{ id: tx.id, cleared: prevCleared }],
+                }),
+              });
+            },
+            redo: async () => {
+              await apiFetch(`/api/plans/${plan.id}/transactions/bulk`, {
+                method: "POST",
+                body: JSON.stringify({
+                  action: "restore_fields",
+                  items: [{ id: tx.id, cleared: res.cleared }],
+                }),
+              });
+            },
+          });
+          await Promise.all([fetchTransactionsOnly(), refreshAccounts()]);
+          bumpDataVersion();
+        } catch (err) {
+          if (optimisticNext) {
+            setTransactions((prev) =>
+              prev.map((row) =>
+                row.id === tx.id ? { ...row, cleared: prevCleared } : row,
+              ),
+            );
+          }
+          throw err;
+        }
+      };
+
+      try {
+        await applyToggle(false);
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.code === "RECONCILED_CONFIRM_REQUIRED"
+        ) {
+          const ok = await confirm({
+            title: "Unlock Reconciled Transaction?",
+            description:
+              "This transaction is locked as Reconciled. Unlock and mark it uncleared?",
+            confirmLabel: "Unlock",
+            tone: "danger",
+          });
+          if (ok) {
+            await applyToggle(true);
+          }
         }
       }
-    }
-  };
+    },
+    [plan.id, pushCommand, fetchTransactionsOnly, refreshAccounts, bumpDataVersion, confirm],
+  );
 
   const handleDeleteTx = async (tx: TransactionRowDTO) => {
     const ok = await confirm({
@@ -2173,22 +2272,86 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     await refreshAccounts();
   };
 
-  const handleCheckRow = (idx: number, txId: string, shiftKey: boolean) => {
-    if (shiftKey && lastCheckedIndex !== null) {
-      const start = Math.min(lastCheckedIndex, idx);
-      const end = Math.max(lastCheckedIndex, idx);
-      const rangeIds = transactions.slice(start, end + 1).map((t) => t.id);
-      setSelectedIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
-    } else {
-      setSelectedIds((prev) =>
-        prev.includes(txId)
-          ? prev.filter((id) => id !== txId)
-          : [...prev, txId],
-      );
-    }
-    setFocusedIndex(idx);
-    setLastCheckedIndex(idx);
-  };
+  const handleCheckRow = useCallback(
+    (idx: number, txId: string, shiftKey: boolean) => {
+      if (shiftKey && lastCheckedIndex !== null) {
+        const start = Math.min(lastCheckedIndex, idx);
+        const end = Math.max(lastCheckedIndex, idx);
+        const rangeIds = transactions.slice(start, end + 1).map((t) => t.id);
+        setSelectedIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
+      } else {
+        setSelectedIds((prev) =>
+          prev.includes(txId)
+            ? prev.filter((id) => id !== txId)
+            : [...prev, txId],
+        );
+      }
+      setFocusedIndex(idx);
+      setLastCheckedIndex(idx);
+    },
+    [lastCheckedIndex, transactions],
+  );
+
+  const handleDesktopRowClick = useCallback(
+    (rowIndex: number, txId: string, e: React.MouseEvent) => {
+      if (e.shiftKey) {
+        e.preventDefault();
+        handleCheckRow(rowIndex, txId, true);
+        return;
+      }
+      if (e.metaKey || e.ctrlKey) {
+        e.preventDefault();
+        handleCheckRow(rowIndex, txId, false);
+        return;
+      }
+      setFocusedIndex(rowIndex);
+      setLastCheckedIndex(rowIndex);
+      setAddingTx(false);
+      setEditingSplitMode(false);
+      setEditingTxId(txId);
+    },
+    [handleCheckRow],
+  );
+
+  const handleSetRowFlag = useCallback(
+    (txId: string, color: FlagColor | null) => {
+      void runBulkAction({
+        action: "set_flag",
+        transactionIds: [txId],
+        flagColor: color,
+      });
+    },
+    [runBulkAction],
+  );
+
+  const handleApproveRow = useCallback(
+    (txId: string) => {
+      void runBulkAction({
+        action: "approve",
+        transactionIds: [txId],
+      });
+    },
+    [runBulkAction],
+  );
+
+  const handleCancelEditTx = useCallback(() => {
+    setEditingTxId(null);
+    setEditingSplitMode(false);
+  }, []);
+
+  const handleOpenAttachments = useCallback((txId: string) => {
+    setAttachmentTxId(txId);
+  }, []);
+
+  const handleToggleSelectMobile = useCallback((id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  }, []);
+
+  const handleTapMobileTx = useCallback((tx: TransactionRowDTO) => {
+    setMobileEditTx(tx);
+  }, []);
 
   // Month-grouped Loan Activity Log (FR-096)
   const groupedLoanActivity = useMemo(() => {
@@ -2213,21 +2376,28 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     );
   }, [currentAccount?.accountGroup, transactions]);
 
-  const openAccounts = accounts.filter((a) => !a.closed);
+  const openAccounts = useMemo(
+    () => accounts.filter((a) => !a.closed),
+    [accounts],
+  );
   const defaultNewAccountId =
     accountId ?? openAccounts[0]?.id ?? accounts[0]?.id ?? "";
-  const unapprovedCount = transactions.filter((t) => !t.approved).length;
+  const unapprovedCount = useMemo(
+    () => transactions.filter((t) => !t.approved).length,
+    [transactions],
+  );
+  const hasActiveFilters =
+    !showReconciled || datePreset !== "all" || Boolean(search.trim());
   const allChecked =
     transactions.length > 0 && selectedIds.length === transactions.length;
 
-  const SortIcon = ({ col }: { col: SortColumn }) => {
-    if (sortBy !== col) return null;
-    return sortDir === "asc" ? (
-      <ArrowUp className="inline h-3 w-3" />
-    ) : (
-      <ArrowDown className="inline h-3 w-3" />
-    );
-  };
+  const attachmentTx = useMemo(
+    () =>
+      attachmentTxId
+        ? (transactions.find((t) => t.id === attachmentTxId) ?? null)
+        : null,
+    [attachmentTxId, transactions],
+  );
 
   const flagCol = showFlags ? "32px " : "";
   const gridTemplateColumns = isAllAccounts
@@ -2429,6 +2599,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   }, [mobileSelectMode, selectedIds.length, setMobileNavHidden]);
 
   return (
+    <PerfProfiler id="RegisterScreen">
     <div className="flex h-full flex-col overflow-hidden bg-slate-50 lg:bg-white">
       {/* iOS-Inspired Mobile & iPad Portrait Header (<1024px, mirrors IMG_1364, IMG_1365, IMG_1370) */}
       <header className="safe-pt shrink-0 border-b border-slate-200/80 bg-slate-50 px-4 pb-3 lg:hidden">
@@ -3929,649 +4100,223 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
             </div>
           )}
 
-          {/* Mobile & iPad Portrait Date-Grouped Transaction Cards (<1024px) */}
-          <MobileTransactionList
-            plan={plan}
-            transactions={transactions}
-            scheduled={sortedScheduled}
-            scheduledOpen={scheduledOpen}
-            isAllAccounts={isAllAccounts}
-            accountOnBudgetById={accountOnBudgetById}
-            flagLabels={flagLabels}
-            loading={loading}
-            totalCount={totalCount}
-            hasActiveFilters={
-              !showReconciled ||
-              datePreset !== "all" ||
-              Boolean(search.trim())
-            }
-            selectMode={mobileSelectMode}
-            selectedIds={selectedIds}
-            selectedTotalMilli={selectedTotalMilli}
-            onToggleScheduledOpen={() => setScheduledOpen((v) => !v)}
-            onEnterScheduledNow={(id) => void handleEnterScheduledNow(id)}
-            onSkipScheduled={(id) => void handleSkipScheduled(id)}
-            onEditScheduled={(s) => setMobileEditScheduled(s)}
-            onDeleteScheduled={(id) => void handleDeleteScheduled(id)}
-            onToggleSelect={(id) => {
-              setSelectedIds((prev) =>
-                prev.includes(id)
-                  ? prev.filter((x) => x !== id)
-                  : [...prev, id],
-              );
-            }}
-            onTapTransaction={(tx) => setMobileEditTx(tx)}
-            onToggleCleared={(tx) => void handleToggleCleared(tx)}
-            onOpenAttachments={(txId) => setAttachmentTxId(txId)}
-            onViewAllFilters={handleViewAllFilters}
-            onBulkCategorize={() => setBulkCategorizeOpen(true)}
-            onBulkClear={() =>
-              void runBulkAction({
-                action: "clear",
-                transactionIds: selectedIds,
-              })
-            }
-            onBulkUnclear={() =>
-              void runBulkAction({
-                action: "unclear",
-                transactionIds: selectedIds,
-              })
-            }
-            onBulkApprove={() =>
-              void runBulkAction({
-                action: "approve",
-                transactionIds: selectedIds,
-              })
-            }
-            onBulkDuplicate={() =>
-              void runBulkAction({
-                action: "duplicate",
-                transactionIds: selectedIds,
-              })
-            }
-            onBulkDelete={() => {
-              void confirm({
-                title: `Delete ${selectedIds.length} transaction(s)?`,
-                description:
-                  "This removes the selected transactions and recalculates balances. You can Undo afterward.",
-                confirmLabel: "Delete",
-                tone: "danger",
-              }).then((ok) => {
-                if (ok) {
-                  void runBulkAction({
-                    action: "delete",
-                    transactionIds: selectedIds,
-                  });
-                }
-              });
-            }}
-            onBulkFlag={(color) =>
-              void runBulkAction({
-                action: "flag",
-                transactionIds: selectedIds,
-                flagColor: color,
-              })
-            }
-          />
-
-          {/* Desktop & iPad Landscape Table (lg+) with horizontal scroll safety net */}
-          <div className="hidden min-h-0 flex-1 flex-col overflow-x-auto lg:flex">
-            <div className="flex min-h-0 min-w-[900px] flex-1 flex-col">
-          {/* Table Header */}
-          <div
-            style={{ gridTemplateColumns }}
-            className="grid items-center border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500"
-          >
-            <div>
-              <input
-                type="checkbox"
-                checked={allChecked}
-                aria-label="Select all transactions"
-                onChange={() =>
-                  setSelectedIds(
-                    allChecked ? [] : transactions.map((t) => t.id),
-                  )
-                }
-                className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
-              />
-            </div>
-            {showFlags && (
-              <div className="flex justify-center">
-                <Flag className="h-3 w-3 text-slate-400" />
-              </div>
-            )}
-            {isAllAccounts && (
-              <button
-                type="button"
-                onClick={() => handleSort("account")}
-                className="text-left hover:text-slate-900"
-              >
-                Account <SortIcon col="account" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handleSort("date")}
-              className="text-left hover:text-slate-900"
-            >
-              Date <SortIcon col="date" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSort("payee")}
-              className="text-left hover:text-slate-900"
-            >
-              Payee <SortIcon col="payee" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSort("category")}
-              className="text-left hover:text-slate-900"
-            >
-              Category <SortIcon col="category" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSort("memo")}
-              className="text-left hover:text-slate-900"
-            >
-              Memo <SortIcon col="memo" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSort("outflow")}
-              className="text-right hover:text-slate-900"
-            >
-              Outflow <SortIcon col="outflow" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSort("inflow")}
-              className="text-right hover:text-slate-900"
-            >
-              Inflow <SortIcon col="inflow" />
-            </button>
-            {!isAllAccounts && showRunningBalance && (
-              <div className="text-right">Balance</div>
-            )}
-            <button
-              type="button"
-              onClick={() => handleSort("cleared")}
-              className="text-right hover:text-slate-900"
-            >
-              Clr <SortIcon col="cleared" />
-            </button>
-          </div>
-
-          {/* Virtualized Transaction List */}
-          <div ref={scrollContainerRef} className="flex-1 overflow-y-auto pb-20">
-            {loading && transactions.length === 0 ? (
-              <div className="py-12 text-center text-sm text-slate-400">
-                Loading transactions...
-              </div>
-            ) : transactions.length === 0 ? (
-              <div className="py-16 text-center text-sm text-slate-500">
-                {!showReconciled ||
-                datePreset !== "all" ||
-                Boolean(search.trim()) ? (
-                  <div className="flex flex-col items-center gap-3">
-                    <span>
-                      Some transactions are hidden by filters
-                      {totalCount > 0 ? ` (${totalCount} total)` : ""}.
-                    </span>
+          {/* Mount ONLY the active viewport list: Mobile (<1024px) OR Desktop (lg+) */}
+          {!isLgUp ? (
+            <MobileTransactionList
+              plan={plan}
+              transactions={transactions}
+              scheduled={sortedScheduled}
+              scheduledOpen={scheduledOpen}
+              isAllAccounts={isAllAccounts}
+              accountOnBudgetById={accountOnBudgetById}
+              flagLabels={flagLabels}
+              loading={loading}
+              totalCount={totalCount}
+              hasActiveFilters={hasActiveFilters}
+              selectMode={mobileSelectMode}
+              selectedIds={selectedIds}
+              selectedTotalMilli={selectedTotalMilli}
+              onToggleScheduledOpen={() => setScheduledOpen((v) => !v)}
+              onEnterScheduledNow={(id) => void handleEnterScheduledNow(id)}
+              onSkipScheduled={(id) => void handleSkipScheduled(id)}
+              onEditScheduled={(s) => setMobileEditScheduled(s)}
+              onDeleteScheduled={(id) => void handleDeleteScheduled(id)}
+              onToggleSelect={handleToggleSelectMobile}
+              onTapTransaction={handleTapMobileTx}
+              onToggleCleared={handleToggleCleared}
+              onOpenAttachments={handleOpenAttachments}
+              onViewAllFilters={handleViewAllFilters}
+              onBulkCategorize={() => setBulkCategorizeOpen(true)}
+              onBulkClear={() =>
+                void runBulkAction({
+                  action: "clear",
+                  transactionIds: selectedIds,
+                })
+              }
+              onBulkUnclear={() =>
+                void runBulkAction({
+                  action: "unclear",
+                  transactionIds: selectedIds,
+                })
+              }
+              onBulkApprove={() =>
+                void runBulkAction({
+                  action: "approve",
+                  transactionIds: selectedIds,
+                })
+              }
+              onBulkDuplicate={() =>
+                void runBulkAction({
+                  action: "duplicate",
+                  transactionIds: selectedIds,
+                })
+              }
+              onBulkDelete={() => {
+                void confirm({
+                  title: `Delete ${selectedIds.length} transaction(s)?`,
+                  description:
+                    "This removes the selected transactions and recalculates balances. You can Undo afterward.",
+                  confirmLabel: "Delete",
+                  tone: "danger",
+                }).then((ok) => {
+                  if (ok) {
+                    void runBulkAction({
+                      action: "delete",
+                      transactionIds: selectedIds,
+                    });
+                  }
+                });
+              }}
+              onBulkFlag={(color) =>
+                void runBulkAction({
+                  action: "flag",
+                  transactionIds: selectedIds,
+                  flagColor: color,
+                })
+              }
+            />
+          ) : (
+            <div className="hidden min-h-0 flex-1 flex-col overflow-x-auto lg:flex">
+              <div className="flex min-h-0 min-w-[900px] flex-1 flex-col">
+                {/* Table Header */}
+                <div
+                  style={{ gridTemplateColumns }}
+                  className="grid items-center border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                >
+                  <div>
+                    <input
+                      type="checkbox"
+                      checked={allChecked}
+                      aria-label="Select all transactions"
+                      onChange={() =>
+                        setSelectedIds(
+                          allChecked ? [] : transactions.map((t) => t.id),
+                        )
+                      }
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
+                    />
+                  </div>
+                  {showFlags && (
+                    <div className="flex justify-center">
+                      <Flag className="h-3 w-3 text-slate-400" />
+                    </div>
+                  )}
+                  {isAllAccounts && (
                     <button
                       type="button"
-                      onClick={handleViewAllFilters}
-                      className="rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-teal-700"
+                      onClick={() => handleSort("account")}
+                      className="text-left hover:text-slate-900"
                     >
-                      View All
+                      Account{" "}
+                      <SortIcon
+                        col="account"
+                        sortBy={sortBy}
+                        sortDir={sortDir}
+                      />
                     </button>
-                  </div>
-                ) : (
-                  <>
-                    No transactions yet. Click <strong>Add Transaction</strong>{" "}
-                    or <strong>File Import</strong> to add entries.
-                  </>
-                )}
-              </div>
-            ) : (
-              <div
-                style={{
-                  height: `${rowVirtualizer.getTotalSize()}px`,
-                  position: "relative",
-                  width: "100%",
-                }}
-              >
-                {rowVirtualizer.getVirtualItems().map((vRow) => {
-                  const tx = transactions[vRow.index]!;
-                  const isEditing = tx.id === editingTxId;
-                  const isSelected = selectedIds.includes(tx.id);
-                  const isFocused = focusedIndex === vRow.index;
-                  const amt = BigInt(tx.amountMilliunits);
-                  const outflowAmt = amt < 0n ? absBigInt(amt) : null;
-                  const inflowAmt = amt > 0n ? amt : null;
-
-                  return (
-                    <div
-                      key={tx.id}
-                      data-index={vRow.index}
-                      ref={rowVirtualizer.measureElement}
-                      style={{
-                        position: "absolute",
-                        top: 0,
-                        left: 0,
-                        width: "100%",
-                        transform: `translateY(${vRow.start}px)`,
-                      }}
-                    >
-                      {isEditing ? (
-                        <TransactionFormRow
-                          plan={plan}
-                          accounts={accounts}
-                          defaultAccountId={tx.accountId}
-                          showAccountColumn={isAllAccounts}
-                          payees={payees}
-                          categories={categories}
-                          flagLabels={flagLabels}
-                          initialTx={tx}
-                          initialSplitMode={editingSplitMode}
-                          onCategoryCreated={refreshCategoriesOnly}
-                          onSave={(payload) => handleUpdateTx(tx.id, payload)}
-                          onCancel={() => {
-                            setEditingTxId(null);
-                            setEditingSplitMode(false);
-                          }}
-                        />
-                      ) : (
-                        <div
-                          className={`border-b border-slate-100 ${
-                            isSelected
-                              ? "bg-teal-50/70"
-                              : !tx.approved
-                                ? "bg-blue-50/30 hover:bg-blue-50/60"
-                                : "hover:bg-slate-50/90"
-                          } ${isFocused ? "ring-1 ring-inset ring-teal-400" : ""}`}
-                        >
-                          <div
-                            style={{ gridTemplateColumns }}
-                            onClick={(e) => {
-                              if (e.shiftKey) {
-                                e.preventDefault();
-                                handleCheckRow(vRow.index, tx.id, true);
-                                return;
-                              }
-                              if (e.metaKey || e.ctrlKey) {
-                                e.preventDefault();
-                                handleCheckRow(vRow.index, tx.id, false);
-                                return;
-                              }
-                              setFocusedIndex(vRow.index);
-                              setLastCheckedIndex(vRow.index);
-                              setAddingTx(false);
-                              setEditingSplitMode(false);
-                              setEditingTxId(tx.id);
-                            }}
-                            className="group grid cursor-pointer items-center px-4 py-2.5 text-xs"
-                          >
-                            <div onClick={(e) => e.stopPropagation()}>
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleCheckRow(
-                                    vRow.index,
-                                    tx.id,
-                                    e.shiftKey,
-                                  );
-                                }}
-                                onChange={() => {}}
-                                className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
-                              />
-                            </div>
-
-                            {showFlags && (
-                              <div
-                                className="flex justify-center"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <DropdownMenu.Root>
-                                  <DropdownMenu.Trigger asChild>
-                                    <button
-                                      type="button"
-                                      title={
-                                        tx.flagColor
-                                          ? flagLabels[tx.flagColor]
-                                          : "Set flag"
-                                      }
-                                      className="rounded p-1 hover:bg-slate-100"
-                                    >
-                                      <Flag
-                                        className={`h-3.5 w-3.5 ${
-                                          tx.flagColor
-                                            ? `${FLAG_COLOR_STYLES[tx.flagColor].text} fill-current`
-                                            : "text-slate-300 opacity-0 group-hover:opacity-100"
-                                        }`}
-                                      />
-                                    </button>
-                                  </DropdownMenu.Trigger>
-                                  <DropdownMenu.Portal>
-                                    <DropdownMenu.Content
-                                      sideOffset={4}
-                                      align="start"
-                                      className="z-50 w-40 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-xl"
-                                    >
-                                      <DropdownMenu.Item
-                                        onSelect={() =>
-                                          runBulkAction({
-                                            action: "set_flag",
-                                            transactionIds: [tx.id],
-                                            flagColor: null,
-                                          })
-                                        }
-                                        className="cursor-pointer rounded-lg px-2.5 py-1.5 text-slate-600 outline-none hover:bg-slate-100"
-                                      >
-                                        No Flag
-                                      </DropdownMenu.Item>
-                                      {FLAG_COLORS.map((color) => (
-                                        <DropdownMenu.Item
-                                          key={color}
-                                          onSelect={() =>
-                                            runBulkAction({
-                                              action: "set_flag",
-                                              transactionIds: [tx.id],
-                                              flagColor: color,
-                                            })
-                                          }
-                                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 outline-none hover:bg-slate-100"
-                                        >
-                                          <span
-                                            className={`h-2.5 w-2.5 rounded-full ${FLAG_COLOR_STYLES[color].dot}`}
-                                          />
-                                          {flagLabels[color]}
-                                        </DropdownMenu.Item>
-                                      ))}
-                                    </DropdownMenu.Content>
-                                  </DropdownMenu.Portal>
-                                </DropdownMenu.Root>
-                              </div>
-                            )}
-
-                            {isAllAccounts && (
-                              <div className="truncate pr-2 font-medium text-slate-700">
-                                {tx.accountName}
-                              </div>
-                            )}
-                            <div className="tabular-nums text-slate-600">
-                              {formatDate(tx.date, plan.dateFormat)}
-                            </div>
-                            <div className="flex min-w-0 items-center gap-1.5 pr-2">
-                              {!tx.approved && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void runBulkAction({
-                                      action: "approve",
-                                      transactionIds: [tx.id],
-                                    });
-                                  }}
-                                  title="Click to Approve"
-                                  className="shrink-0 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-blue-700"
-                                >
-                                  Approve
-                                </button>
-                              )}
-                              {tx.matchedTransactionId && (
-                                <span title="Matched imported transaction">
-                                  <Link2 className="h-3.5 w-3.5 shrink-0 text-blue-600" />
-                                </span>
-                              )}
-                              <span className="truncate font-medium text-slate-900">
-                                {tx.payeeName || (
-                                  <span className="italic text-slate-400">
-                                    No payee
-                                  </span>
-                                )}
-                              </span>
-                            </div>
-                            <div className="truncate pr-2 text-slate-700">
-                              {tx.categoryName ? (
-                                tx.categoryName
-                              ) : (() => {
-                                const isBothOnBudgetTransfer = Boolean(
-                                  tx.isTransfer &&
-                                    tx.accountOnBudget &&
-                                    tx.transferAccountId &&
-                                    accountOnBudgetById.get(
-                                      tx.transferAccountId,
-                                    ),
-                                );
-                                const isCreditSystem = isSystemCreditBalanceRow(
-                                  tx.accountGroup,
-                                  tx.payeeName,
-                                );
-                                const notNeeded =
-                                  !tx.accountOnBudget ||
-                                  isBothOnBudgetTransfer ||
-                                  isCreditSystem;
-                                return notNeeded ? (
-                                  <span className="italic text-slate-400">
-                                    Category not needed
-                                  </span>
-                                ) : (
-                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
-                                    Needs Category
-                                  </span>
-                                );
-                              })()}
-                            </div>
-                            <div className="truncate pr-2 text-slate-500">
-                              {tx.memo}
-                            </div>
-                            <div
-                              data-money="true"
-                              className="text-right font-medium tabular-nums text-slate-900"
-                            >
-                              {outflowAmt !== null
-                                ? formatMoney(outflowAmt, plan)
-                                : ""}
-                            </div>
-                            <div
-                              data-money="true"
-                              className="text-right font-medium tabular-nums text-emerald-700"
-                            >
-                              {inflowAmt !== null
-                                ? formatMoney(inflowAmt, plan)
-                                : ""}
-                            </div>
-                            {!isAllAccounts && showRunningBalance && (
-                              <div
-                                data-money="true"
-                                className={`text-right tabular-nums ${
-                                  BigInt(tx.runningBalance ?? "0") < 0n
-                                    ? "text-rose-600"
-                                    : "text-slate-600"
-                                }`}
-                              >
-                                {formatMoney(
-                                  BigInt(tx.runningBalance ?? "0"),
-                                  plan,
-                                )}
-                              </div>
-                            )}
-                            <div
-                              className="flex items-center justify-end gap-1"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setAttachmentTxId(tx.id)}
-                                title={
-                                  tx.attachments.length > 0
-                                    ? `${tx.attachments.length} receipt(s)`
-                                    : "Attach receipt"
-                                }
-                                className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-semibold transition ${
-                                  tx.attachments.length > 0
-                                    ? "bg-teal-50 text-teal-700 hover:bg-teal-100"
-                                    : "text-slate-300 opacity-0 group-hover:opacity-100 hover:bg-slate-100 hover:text-slate-600"
-                                }`}
-                              >
-                                <Paperclip className="h-3.5 w-3.5" />
-                                {tx.attachments.length > 0 &&
-                                  tx.attachments.length}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleToggleCleared(tx)}
-                                title={
-                                  tx.cleared === "reconciled"
-                                    ? "Reconciled (Locked)"
-                                    : tx.cleared === "cleared"
-                                      ? "Cleared"
-                                      : "Mark Cleared"
-                                }
-                                className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold transition ${
-                                  tx.cleared === "reconciled"
-                                    ? "bg-emerald-700 text-white"
-                                    : tx.cleared === "cleared"
-                                      ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                                      : "border border-slate-300 text-slate-400 hover:border-emerald-500 hover:text-emerald-600"
-                                }`}
-                              >
-                                {tx.cleared === "reconciled" ? (
-                                  <Lock className="h-3 w-3" />
-                                ) : (
-                                  <Check className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteTx(tx)}
-                                title="Delete transaction"
-                                className="rounded p-1 text-slate-300 opacity-0 transition group-hover:opacity-100 hover:bg-red-50 hover:text-red-600"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-
-                          {tx.isSplit && tx.subTransactions.length > 0 && (
-                            <div className="bg-slate-50/70 pb-1.5">
-                              {tx.subTransactions.map((s) => {
-                                const sAmt = BigInt(s.amountMilliunits);
-                                return (
-                                  <div
-                                    key={s.id}
-                                    style={{ gridTemplateColumns }}
-                                    className="grid items-center px-4 py-1 text-[11px] text-slate-600"
-                                  >
-                                    <div />
-                                    {showFlags && <div />}
-                                    {isAllAccounts && <div />}
-                                    <div />
-                                    <div className="truncate pl-4 text-slate-500">
-                                      ↳ {s.payeeName ?? "Split"}
-                                    </div>
-                                    <div className="truncate font-medium text-slate-700">
-                                      {s.categoryName ??
-                                        (s.transferTransactionId
-                                          ? "Transfer"
-                                          : "Uncategorized")}
-                                    </div>
-                                    <div className="truncate text-slate-500">
-                                      {s.memo}
-                                    </div>
-                                    <div
-                                      data-money="true"
-                                      className="text-right tabular-nums"
-                                    >
-                                      {sAmt < 0n
-                                        ? formatMoney(absBigInt(sAmt), plan)
-                                        : ""}
-                                    </div>
-                                    <div
-                                      data-money="true"
-                                      className="text-right tabular-nums text-emerald-700"
-                                    >
-                                      {sAmt > 0n ? formatMoney(sAmt, plan) : ""}
-                                    </div>
-                                    {!isAllAccounts && showRunningBalance && (
-                                      <div />
-                                    )}
-                                    <div />
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                          {showImages && tx.attachments.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-2 bg-slate-50/70 px-12 pb-2">
-                              {tx.attachments.map((att) =>
-                                att.mimeType.startsWith("image/") ? (
-                                  <button
-                                    key={att.id}
-                                    type="button"
-                                    onClick={() => setAttachmentTxId(tx.id)}
-                                    title={att.fileName}
-                                    className="h-12 w-16 overflow-hidden rounded-md border border-slate-200 bg-white shadow-2xs hover:border-teal-500"
-                                  >
-                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                    <img
-                                      src={att.url}
-                                      alt={att.fileName}
-                                      className="h-full w-full object-cover"
-                                    />
-                                  </button>
-                                ) : (
-                                  <button
-                                    key={att.id}
-                                    type="button"
-                                    onClick={() => setAttachmentTxId(tx.id)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-teal-500"
-                                  >
-                                    <Paperclip className="h-3 w-3" />
-                                    {att.fileName}
-                                  </button>
-                                ),
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* FR-138: "Hidden by Filters" Footer with one-click View All */}
-            {transactions.length > 0 &&
-              (!showReconciled ||
-                datePreset !== "all" ||
-                Boolean(search.trim()) ||
-                totalCount > transactions.length) && (
-                <div className="flex items-center justify-center gap-3 border-t border-slate-200 bg-slate-50/90 px-4 py-3 text-xs text-slate-600">
-                  <span>
-                    Some transactions are hidden by filters
-                    {totalCount > transactions.length
-                      ? ` (${totalCount - transactions.length} hidden)`
-                      : ""}
-                    .
-                  </span>
+                  )}
                   <button
                     type="button"
-                    onClick={handleViewAllFilters}
-                    className="rounded-md border border-teal-300 bg-white px-2.5 py-1 font-semibold text-teal-700 transition hover:bg-teal-50"
+                    onClick={() => handleSort("date")}
+                    className="text-left hover:text-slate-900"
                   >
-                    View All
+                    Date{" "}
+                    <SortIcon col="date" sortBy={sortBy} sortDir={sortDir} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSort("payee")}
+                    className="text-left hover:text-slate-900"
+                  >
+                    Payee{" "}
+                    <SortIcon col="payee" sortBy={sortBy} sortDir={sortDir} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSort("category")}
+                    className="text-left hover:text-slate-900"
+                  >
+                    Category{" "}
+                    <SortIcon
+                      col="category"
+                      sortBy={sortBy}
+                      sortDir={sortDir}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSort("memo")}
+                    className="text-left hover:text-slate-900"
+                  >
+                    Memo{" "}
+                    <SortIcon col="memo" sortBy={sortBy} sortDir={sortDir} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSort("outflow")}
+                    className="text-right hover:text-slate-900"
+                  >
+                    Outflow{" "}
+                    <SortIcon col="outflow" sortBy={sortBy} sortDir={sortDir} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSort("inflow")}
+                    className="text-right hover:text-slate-900"
+                  >
+                    Inflow{" "}
+                    <SortIcon col="inflow" sortBy={sortBy} sortDir={sortDir} />
+                  </button>
+                  {!isAllAccounts && showRunningBalance && (
+                    <div className="text-right">Balance</div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSort("cleared")}
+                    className="text-right hover:text-slate-900"
+                  >
+                    Clr{" "}
+                    <SortIcon col="cleared" sortBy={sortBy} sortDir={sortDir} />
                   </button>
                 </div>
-              )}
-          </div>
+
+                {/* Isolated Virtualized Transaction List */}
+                <DesktopRegisterTable
+                  ref={desktopTableRef}
+                  plan={plan}
+                  accounts={accounts}
+                  payees={payees}
+                  categories={categories}
+                  flagLabels={flagLabels}
+                  transactions={transactions}
+                  totalCount={totalCount}
+                  loading={loading}
+                  gridTemplateColumns={gridTemplateColumns}
+                  showFlags={showFlags}
+                  isAllAccounts={isAllAccounts}
+                  showRunningBalance={showRunningBalance}
+                  showImages={showImages}
+                  hasActiveFilters={hasActiveFilters}
+                  accountOnBudgetById={accountOnBudgetById}
+                  selectedIdSet={selectedIdSet}
+                  focusedIndex={focusedIndex}
+                  editingTxId={editingTxId}
+                  editingSplitMode={editingSplitMode}
+                  onRowClick={handleDesktopRowClick}
+                  onCheckRow={handleCheckRow}
+                  onSetFlag={handleSetRowFlag}
+                  onApproveTx={handleApproveRow}
+                  onOpenAttachments={handleOpenAttachments}
+                  onToggleCleared={handleToggleCleared}
+                  onDeleteTx={handleDeleteTx}
+                  onUpdateTx={handleUpdateTx}
+                  onCancelEdit={handleCancelEditTx}
+                  onCategoryCreated={refreshCategoriesOnly}
+                  onViewAllFilters={handleViewAllFilters}
+                />
+              </div>
             </div>
-          </div>
+          )}
         </>
       )}
 
@@ -4684,30 +4429,35 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       )}
 
       {/* Bulk Memo Modal (FR-100) */}
-      <BulkMemoModal
-        open={bulkMemoOpen}
-        onOpenChange={setBulkMemoOpen}
-        selectedCount={selectedIds.length}
-        onApply={async (mode, text) => {
-          await runBulkAction({
-            action: "bulk_memo",
-            transactionIds: selectedIds,
-            mode,
-            text,
-          });
-        }}
-      />
+      {bulkMemoOpen && (
+        <BulkMemoModal
+          open={bulkMemoOpen}
+          onOpenChange={setBulkMemoOpen}
+          selectedCount={selectedIds.length}
+          onApply={async (mode, text) => {
+            await runBulkAction({
+              action: "bulk_memo",
+              transactionIds: selectedIds,
+              mode,
+              text,
+            });
+          }}
+        />
+      )}
 
       {/* Bulk Make Repeating Modal (FR-103) */}
-      <MakeRepeatingModal
-        open={makeRepeatingOpen}
-        onOpenChange={setMakeRepeatingOpen}
-        selectedCount={selectedIds.length}
-        onConfirm={handleMakeRepeatingConfirm}
-      />
+      {makeRepeatingOpen && (
+        <MakeRepeatingModal
+          open={makeRepeatingOpen}
+          onOpenChange={setMakeRepeatingOpen}
+          selectedCount={selectedIds.length}
+          onConfirm={handleMakeRepeatingConfirm}
+        />
+      )}
 
       {/* Record Payment Modal (FR-095, FR-096) */}
-      {currentAccount &&
+      {recordPaymentOpen &&
+        currentAccount &&
         (currentAccount.accountGroup === "credit" ||
           currentAccount.accountGroup === "loan") && (
           <RecordPaymentModal
@@ -4763,7 +4513,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         )}
 
       {/* Loan Add Activity Modal (FR-096) */}
-      {currentAccount?.accountGroup === "loan" && (
+      {loanActivityOpen && currentAccount?.accountGroup === "loan" && (
         <LoanActivityModal
           open={loanActivityOpen}
           onOpenChange={setLoanActivityOpen}
@@ -4779,7 +4529,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       )}
 
       {/* Reconcile Modal (FR-131) */}
-      {currentAccount && (
+      {reconcileOpen && currentAccount && (
         <ReconcileModal
           open={reconcileOpen}
           onOpenChange={setReconcileOpen}
@@ -4874,7 +4624,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       )}
 
       {/* File Import Modal */}
-      {defaultNewAccountId && (
+      {importOpen && defaultNewAccountId && (
         <FileImportModal
           open={importOpen}
           onOpenChange={setImportOpen}
@@ -4999,27 +4749,23 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       </Dialog.Root>
 
       {/* Receipt Attachments Modal */}
-      {attachmentTxId &&
-        (() => {
-          const attTx = transactions.find((t) => t.id === attachmentTxId);
-          if (!attTx) return null;
-          return (
-            <ReceiptAttachmentsModal
-              open={Boolean(attachmentTxId)}
-              onOpenChange={(open) => {
-                if (!open) setAttachmentTxId(null);
-              }}
-              planId={plan.id}
-              transactionId={attTx.id}
-              transactionLabel={`${attTx.payeeName ?? "Transaction"} • ${formatDate(attTx.date, plan.dateFormat)}`}
-              attachments={attTx.attachments}
-              onChanged={async () => {
-                await fetchData();
-                bumpDataVersion();
-              }}
-            />
-          );
-        })()}
+      {attachmentTx && (
+        <ReceiptAttachmentsModal
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setAttachmentTxId(null);
+          }}
+          planId={plan.id}
+          transactionId={attachmentTx.id}
+          transactionLabel={`${attachmentTx.payeeName ?? "Transaction"} • ${formatDate(attachmentTx.date, plan.dateFormat)}`}
+          attachments={attachmentTx.attachments}
+          onChanged={async () => {
+            await fetchData();
+            bumpDataVersion();
+          }}
+        />
+      )}
     </div>
+    </PerfProfiler>
   );
 }

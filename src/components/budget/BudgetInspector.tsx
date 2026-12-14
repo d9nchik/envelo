@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -36,12 +37,17 @@ import {
 import { absBigInt } from "@/domain/milliunits";
 import { MoneyInput } from "@/components/ui/MoneyInput";
 import { MoveMoneyPopover } from "@/components/budget/MoveMoneyPopover";
-import {
-  RecordPaymentModal,
-  type RecordPaymentPayload,
-} from "@/components/register/RecordPaymentModal";
+import type { RecordPaymentPayload } from "@/components/register/RecordPaymentModal";
 import { usePlan } from "@/components/shell/PlanProvider";
 import { apiFetch } from "@/lib/client-api";
+
+const RecordPaymentModal = dynamic(
+  () =>
+    import("@/components/register/RecordPaymentModal").then(
+      (m) => m.RecordPaymentModal,
+    ),
+  { ssr: false },
+);
 
 const WEEKDAYS = [
   "Sunday",
@@ -308,7 +314,7 @@ function AutoAssignPanel({
   );
 }
 
-export function BudgetInspector({
+export const BudgetInspector = React.memo(function BudgetInspector({
   plan,
   accounts,
   budget,
@@ -2081,4 +2087,4 @@ export function BudgetInspector({
         )}
     </>,
   );
-}
+});

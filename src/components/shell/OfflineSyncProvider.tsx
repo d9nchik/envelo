@@ -5,9 +5,11 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import dynamic from "next/dynamic";
 import type { AuthUser } from "@/lib/auth/session";
 import { apiFetch } from "@/lib/client-api";
 import type {
@@ -45,7 +47,11 @@ import {
   updateAppBadge,
 } from "@/lib/notifications/client";
 import { useToast } from "@/components/ui/UiFeedbackProvider";
-import { OfflineOutboxModal } from "./OfflineOutboxModal";
+
+const OfflineOutboxModal = dynamic(
+  () => import("./OfflineOutboxModal").then((m) => m.OfflineOutboxModal),
+  { ssr: false },
+);
 
 export interface QueueQuickAddInput {
   clientMutationId: string;
@@ -144,6 +150,7 @@ export function OfflineSyncProvider({
   const saveFreshPlanCache = useCallback(
     async (categories: CategoryOptionDTO[], payees: PayeeOptionDTO[]) => {
       const now = new Date().toISOString();
+      lastCacheFetchAtRef.current = Date.now();
       const curPlan = planRef.current;
       await savePlanReferenceCache({
         userId: user.id,
@@ -296,7 +303,12 @@ export function OfflineSyncProvider({
       if (!cancelled && (typeof navigator === "undefined" || navigator.onLine)) {
         // Re-try auth_required items too since the user just authenticated into PlanProvider!
         await syncNow({ includeAuthRequired: true });
-        await refreshReferenceCacheFromNetwork(true);
+        // Defer background reference cache warm-up so it doesn't compete with initial screen fetches
+        window.setTimeout(() => {
+          if (!cancelled) {
+            void refreshReferenceCacheFromNetwork(false);
+          }
+        }, 2500);
       }
     };
     void init();
@@ -494,41 +506,73 @@ export function OfflineSyncProvider({
     [user.id],
   );
 
-  const pendingCount = outboxItems.filter(
-    (i) => i.status === "pending" || i.status === "syncing",
-  ).length;
-  const conflictCount = outboxItems.filter((i) => i.status === "conflict").length;
-  const authRequiredCount = outboxItems.filter(
-    (i) => i.status === "auth_required",
-  ).length;
+  const openOutboxModal = useCallback(() => setOutboxModalOpen(true), []);
+  const closeOutboxModal = useCallback(() => setOutboxModalOpen(false), []);
+
+  const { pendingCount, conflictCount, authRequiredCount } = useMemo(() => {
+    let pending = 0;
+    let conflict = 0;
+    let authRequired = 0;
+    for (const i of outboxItems) {
+      if (i.status === "pending" || i.status === "syncing") pending++;
+      else if (i.status === "conflict") conflict++;
+      else if (i.status === "auth_required") authRequired++;
+    }
+    return {
+      pendingCount: pending,
+      conflictCount: conflict,
+      authRequiredCount: authRequired,
+    };
+  }, [outboxItems]);
+
+  const contextValue = useMemo<OfflineSyncContextValue>(
+    () => ({
+      isOnline,
+      isSyncing,
+      outboxItems,
+      pendingCount,
+      conflictCount,
+      authRequiredCount,
+      lastCachedAt,
+      openOutboxModal,
+      closeOutboxModal,
+      queueQuickAddTransaction,
+      syncNow,
+      resolveAndRetryOutboxItem,
+      discardOutboxItem,
+      getCachedPlanData,
+      saveFreshPlanCache,
+    }),
+    [
+      isOnline,
+      isSyncing,
+      outboxItems,
+      pendingCount,
+      conflictCount,
+      authRequiredCount,
+      lastCachedAt,
+      openOutboxModal,
+      closeOutboxModal,
+      queueQuickAddTransaction,
+      syncNow,
+      resolveAndRetryOutboxItem,
+      discardOutboxItem,
+      getCachedPlanData,
+      saveFreshPlanCache,
+    ],
+  );
 
   return (
-    <OfflineSyncContext.Provider
-      value={{
-        isOnline,
-        isSyncing,
-        outboxItems,
-        pendingCount,
-        conflictCount,
-        authRequiredCount,
-        lastCachedAt,
-        openOutboxModal: () => setOutboxModalOpen(true),
-        closeOutboxModal: () => setOutboxModalOpen(false),
-        queueQuickAddTransaction,
-        syncNow,
-        resolveAndRetryOutboxItem,
-        discardOutboxItem,
-        getCachedPlanData,
-        saveFreshPlanCache,
-      }}
-    >
+    <OfflineSyncContext.Provider value={contextValue}>
       {children}
-      <OfflineOutboxModal
-        open={outboxModalOpen}
-        onOpenChange={setOutboxModalOpen}
-        plan={plan}
-        accounts={accounts}
-      />
+      {outboxModalOpen && (
+        <OfflineOutboxModal
+          open={outboxModalOpen}
+          onOpenChange={setOutboxModalOpen}
+          plan={plan}
+          accounts={accounts}
+        />
+      )}
     </OfflineSyncContext.Provider>
   );
 }
