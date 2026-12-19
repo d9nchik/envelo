@@ -1,4 +1,5 @@
-import { and, eq } from "drizzle-orm";
+import crypto from "node:crypto";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   accounts,
@@ -11,6 +12,7 @@ import {
 import { getCurrencyInfo } from "@/domain/currencies";
 import {
   detectCsvMapping,
+  findBestImportMatch,
   matchPayeeRenamingRule,
   parseCsvGrid,
   parseCsvWithMapping,
@@ -22,10 +24,12 @@ import {
 } from "@/domain/import-parsers";
 import { isOnBudgetAccount } from "@/domain/budget-engine";
 import { HttpError } from "@/lib/http";
+import type { FlagColor } from "@/lib/types";
 import {
   computePayeeInferredCategories,
   resolveEffectiveAutoCategoryId,
 } from "./payee.service";
+import { createTransaction } from "./transaction.service";
 
 export interface ImportPreviewItem {
   index: number;
@@ -49,12 +53,6 @@ export interface ImportPreviewResult {
   csvMapping?: CsvMapping;
   items: ImportPreviewItem[];
   counts: { total: number; newCount: number; matchedCount: number; duplicateCount: number };
-}
-
-function dateDistanceDays(a: string, b: string): number {
-  const ta = new Date(`${a}T00:00:00Z`).getTime();
-  const tb = new Date(`${b}T00:00:00Z`).getTime();
-  return Math.abs(Math.round((ta - tb) / (1000 * 60 * 60 * 24)));
 }
 
 function detectFileFormat(
@@ -233,14 +231,11 @@ export async function previewImportFile(
       };
     }
 
-    // Attempt ±10-day exact-amount match against manual (non-imported) uncleared/unapproved tx
-    const candidate = existingTxs.find(
-      (t) =>
-        !t.importId &&
-        !claimedManualIds.has(t.id) &&
-        t.cleared !== "reconciled" &&
-        t.amountMilliunits === row.amountMilliunits &&
-        dateDistanceDays(t.date, row.date) <= 10,
+    // Attempt ±10-day exact-amount match against manual (non-imported) tx
+    const candidate = findBestImportMatch(
+      existingTxs,
+      { date: row.date, amountMilliunits: row.amountMilliunits },
+      claimedManualIds,
     );
 
     if (candidate) {
@@ -405,4 +400,254 @@ export async function commitImportRows(
 
     return { importedCount, matchedCount, skippedCount };
   });
+}
+
+export interface IngestApiTransactionInput {
+  accountId: string;
+  date: string;
+  payeeId?: string | null;
+  payeeName?: string | null;
+  categoryId?: string | null;
+  memo?: string;
+  amountMilliunits: bigint;
+  cleared?: "uncleared" | "cleared" | "reconciled";
+  approved?: boolean;
+  flagColor?: FlagColor | null;
+  importId?: string;
+}
+
+export interface IngestApiTransactionResult {
+  id: string;
+  duplicate: boolean;
+  matched: boolean;
+  needsReview: boolean;
+}
+
+/**
+ * Ingests a transaction pushed via `/api/v1/plans/[planId]/transactions`:
+ * 1. Idempotent deduplication via `importId`
+ * 2. Applies Payee Renaming Rules & Payee Auto-Categorization (fixed / history)
+ * 3. Auto-matches against an existing manual/scheduled transaction in the same
+ *    account with the exact same amount within ±10 days (preserving manual payee,
+ *    category, and memo; marking cleared and `approved = false` for review)
+ * 4. Otherwise creates a new transaction marked with an `importId` so subsequent
+ *    API pushes of the same amount do not falsely match each other
+ */
+export async function ingestApiTransaction(
+  planId: string,
+  input: IngestApiTransactionInput,
+): Promise<IngestApiTransactionResult> {
+  if (input.importId) {
+    const [existing] = await db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.planId, planId),
+          eq(transactions.accountId, input.accountId),
+          eq(transactions.importId, input.importId),
+        ),
+      )
+      .limit(1);
+    if (existing) {
+      return {
+        id: existing.id,
+        duplicate: true,
+        matched: false,
+        needsReview: false,
+      };
+    }
+  }
+
+  const [accRows, existingTxs, payeeRows, ruleRows, inferredMap] =
+    await Promise.all([
+      db
+        .select()
+        .from(accounts)
+        .where(
+          and(eq(accounts.id, input.accountId), eq(accounts.planId, planId)),
+        )
+        .limit(1),
+      db
+        .select()
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.planId, planId),
+            eq(transactions.accountId, input.accountId),
+          ),
+        ),
+      db.select().from(payees).where(eq(payees.planId, planId)),
+      db
+        .select({
+          payeeId: payeeRenamingRules.payeeId,
+          matchType: payeeRenamingRules.matchType,
+          matchValue: payeeRenamingRules.matchValue,
+        })
+        .from(payeeRenamingRules)
+        .innerJoin(payees, eq(payeeRenamingRules.payeeId, payees.id))
+        .where(eq(payees.planId, planId)),
+      computePayeeInferredCategories(planId),
+    ]);
+
+  const acc = accRows[0];
+  if (!acc) throw new HttpError(404, "Account not found");
+
+  const onBudget = isOnBudgetAccount(acc.accountGroup);
+  const payeeById = new Map(payeeRows.map((p) => [p.id, p]));
+  const payeeByLowerName = new Map(
+    payeeRows.map((p) => [p.name.trim().toLowerCase(), p]),
+  );
+
+  const getPayeeEffectiveCatId = (
+    p: (typeof payeeRows)[number] | undefined,
+  ): string | null => {
+    if (!p) return null;
+    const inf = inferredMap.get(p.id)?.categoryId ?? null;
+    return resolveEffectiveAutoCategoryId(
+      p.autoCategorizeMode ?? "history",
+      p.autoCategoryId,
+      inf,
+    );
+  };
+
+  let resolvedPayeeId: string | null = input.payeeId ?? null;
+  let resolvedPayeeName: string | null = input.payeeName ?? null;
+  let autoCategoryId: string | null = null;
+
+  if (resolvedPayeeId) {
+    const explicitPayee = payeeById.get(resolvedPayeeId);
+    if (explicitPayee) {
+      resolvedPayeeName = explicitPayee.name;
+      autoCategoryId = onBudget ? getPayeeEffectiveCatId(explicitPayee) : null;
+    }
+  } else if (input.payeeName?.trim()) {
+    const rules: RenamingRuleSpec[] = ruleRows
+      .map((r) => {
+        const p = payeeById.get(r.payeeId);
+        if (!p) return null;
+        return {
+          payeeId: p.id,
+          payeeName: p.name,
+          autoCategoryId: getPayeeEffectiveCatId(p),
+          matchType: r.matchType,
+          matchValue: r.matchValue,
+        };
+      })
+      .filter((r): r is RenamingRuleSpec => Boolean(r));
+
+    const ruleHit = matchPayeeRenamingRule(input.payeeName, rules);
+    const exactPayee = !ruleHit
+      ? payeeByLowerName.get(input.payeeName.trim().toLowerCase())
+      : undefined;
+
+    resolvedPayeeId = ruleHit?.payeeId ?? exactPayee?.id ?? null;
+    resolvedPayeeName =
+      ruleHit?.payeeName ?? exactPayee?.name ?? input.payeeName.trim();
+    autoCategoryId = onBudget
+      ? (ruleHit?.autoCategoryId ?? getPayeeEffectiveCatId(exactPayee) ?? null)
+      : null;
+  }
+
+  const effectiveCategoryId = onBudget
+    ? (input.categoryId ?? autoCategoryId ?? null)
+    : null;
+  const effectiveImportId = input.importId ?? `API:${crypto.randomUUID()}`;
+  const approved = input.approved ?? false;
+
+  // Attempt ±10-day exact-amount match against an existing manual/scheduled transaction
+  const candidate = findBestImportMatch(existingTxs, {
+    date: input.date,
+    amountMilliunits: input.amountMilliunits,
+  });
+
+  if (candidate) {
+    const nextCleared =
+      candidate.cleared === "reconciled" || input.cleared === "reconciled"
+        ? "reconciled"
+        : input.cleared === "uncleared"
+          ? candidate.cleared
+          : "cleared";
+    const resolvedPayeeObj = resolvedPayeeId
+      ? payeeById.get(resolvedPayeeId)
+      : undefined;
+    const nextPayeeId =
+      candidate.payeeId ??
+      (!candidate.transferTransactionId && !resolvedPayeeObj?.isTransferPayee
+        ? resolvedPayeeId
+        : null);
+    const nextCategoryId =
+      candidate.categoryId ??
+      (!candidate.isSplit && !candidate.transferTransactionId
+        ? effectiveCategoryId
+        : null);
+    const nextMemo = candidate.memo || (input.memo ?? "");
+
+    const [updated] = await db
+      .update(transactions)
+      .set({
+        cleared: nextCleared,
+        approved,
+        importId: effectiveImportId,
+        matchedTransactionId: candidate.id,
+        payeeId: nextPayeeId,
+        categoryId: nextCategoryId,
+        memo: nextMemo,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(transactions.id, candidate.id),
+          eq(transactions.planId, planId),
+          isNull(transactions.importId),
+          isNull(transactions.matchedTransactionId),
+        ),
+      )
+      .returning({ id: transactions.id });
+
+    if (updated) {
+      return {
+        id: updated.id,
+        duplicate: false,
+        matched: true,
+        needsReview:
+          !approved ||
+          (onBudget &&
+            !candidate.isSplit &&
+            !candidate.transferTransactionId &&
+            !nextCategoryId),
+      };
+    }
+  }
+
+  const created = await createTransaction(planId, {
+    accountId: input.accountId,
+    date: input.date,
+    payeeId: resolvedPayeeId,
+    payeeName: resolvedPayeeName,
+    categoryId: effectiveCategoryId,
+    memo: input.memo ?? "",
+    amountMilliunits: input.amountMilliunits,
+    cleared: input.cleared ?? "uncleared",
+    approved,
+    flagColor: input.flagColor ?? null,
+  });
+
+  await db
+    .update(transactions)
+    .set({ importId: effectiveImportId })
+    .where(eq(transactions.id, created.id));
+
+  const resolvedPayeeObj = resolvedPayeeId
+    ? payeeById.get(resolvedPayeeId)
+    : undefined;
+  const isTransfer = Boolean(resolvedPayeeObj?.isTransferPayee);
+
+  return {
+    id: created.id,
+    duplicate: false,
+    matched: false,
+    needsReview:
+      !approved || (onBudget && !isTransfer && !effectiveCategoryId),
+  };
 }

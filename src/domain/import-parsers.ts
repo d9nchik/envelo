@@ -376,3 +376,57 @@ export function matchPayeeRenamingRule(
   }
   return null;
 }
+
+export interface MatchCandidateTx {
+  id: string;
+  date: string;
+  amountMilliunits: bigint;
+  cleared: "uncleared" | "cleared" | "reconciled";
+  importId: string | null;
+  matchedTransactionId: string | null;
+}
+
+export function dateDistanceDays(a: string, b: string): number {
+  const ta = new Date(`${a}T00:00:00Z`).getTime();
+  const tb = new Date(`${b}T00:00:00Z`).getTime();
+  return Math.abs(Math.round((ta - tb) / (1000 * 60 * 60 * 24)));
+}
+
+/**
+ * Finds the closest non-imported, non-reconciled, unmatched transaction in the
+ * same account with the exact same amount within ±maxDays (default 10).
+ * Prefers uncleared rows over already-cleared rows on a date-distance tie.
+ */
+export function findBestImportMatch<T extends MatchCandidateTx>(
+  candidates: T[],
+  incoming: { date: string; amountMilliunits: bigint },
+  claimedIds?: ReadonlySet<string>,
+  maxDays = 10,
+): T | null {
+  let best: T | null = null;
+  let bestDist = Infinity;
+
+  for (const t of candidates) {
+    if (t.importId) continue;
+    if (t.matchedTransactionId) continue;
+    if (claimedIds?.has(t.id)) continue;
+    if (t.cleared === "reconciled") continue;
+    if (t.amountMilliunits !== incoming.amountMilliunits) continue;
+
+    const dist = dateDistanceDays(t.date, incoming.date);
+    if (dist > maxDays) continue;
+
+    if (
+      !best ||
+      dist < bestDist ||
+      (dist === bestDist &&
+        t.cleared === "uncleared" &&
+        best.cleared !== "uncleared")
+    ) {
+      best = t;
+      bestDist = dist;
+    }
+  }
+
+  return best;
+}

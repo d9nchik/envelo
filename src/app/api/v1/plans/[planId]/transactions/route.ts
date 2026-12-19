@@ -1,15 +1,10 @@
-import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "@/db";
-import { transactions } from "@/db/schema";
 import { parseMilliunits } from "@/domain/milliunits";
 import { requireApiTokenUser } from "@/lib/auth/api-token";
 import { requirePlanAccess } from "@/lib/auth/plan-guard";
 import { handleRouteError, jsonOk } from "@/lib/http";
-import {
-  createTransaction,
-  listTransactions,
-} from "@/server/services/transaction.service";
+import { ingestApiTransaction } from "@/server/services/import.service";
+import { listTransactions } from "@/server/services/transaction.service";
 import { notifyPlanNewTransaction } from "@/server/services/notification.service";
 
 const createV1TransactionSchema = z.object({
@@ -62,28 +57,7 @@ export async function POST(
 
     const body = createV1TransactionSchema.parse(await request.json());
 
-    // Idempotent deduplication via importId (ideal for webhooks & Apple Shortcuts)
-    if (body.importId) {
-      const [existing] = await db
-        .select({ id: transactions.id })
-        .from(transactions)
-        .where(
-          and(
-            eq(transactions.planId, planId),
-            eq(transactions.accountId, body.accountId),
-            eq(transactions.importId, body.importId),
-          ),
-        )
-        .limit(1);
-      if (existing) {
-        return jsonOk(
-          { data: { id: existing.id, duplicate: true } },
-          200,
-        );
-      }
-    }
-
-    const created = await createTransaction(planId, {
+    const result = await ingestApiTransaction(planId, {
       accountId: body.accountId,
       date: body.date,
       payeeId: body.payeeId ?? null,
@@ -91,30 +65,33 @@ export async function POST(
       categoryId: body.categoryId ?? null,
       memo: body.memo ?? "",
       amountMilliunits: parseMilliunits(String(body.amountMilliunits)),
-      cleared: body.cleared ?? "uncleared",
-      approved: body.approved ?? false,
+      cleared: body.cleared,
+      approved: body.approved,
       flagColor: body.flagColor ?? null,
+      importId: body.importId,
     });
 
-    if (body.importId) {
-      await db
-        .update(transactions)
-        .set({ importId: body.importId })
-        .where(eq(transactions.id, created.id));
+    if (result.duplicate) {
+      return jsonOk(
+        { data: { id: result.id, duplicate: true, matched: false } },
+        200,
+      );
     }
 
-    const approved = body.approved ?? false;
     void notifyPlanNewTransaction({
       planId,
       actorUserId: user.id,
       actorDisplayName: user.displayName,
       source: "api_v1",
-      needsReview: !approved || !body.categoryId,
+      needsReview: result.needsReview,
     }).catch((err) => {
       console.error("[envelo:notifications] API v1 push failed:", err);
     });
 
-    return jsonOk({ data: { id: created.id, duplicate: false } }, 201);
+    return jsonOk(
+      { data: { id: result.id, duplicate: false, matched: result.matched } },
+      result.matched ? 200 : 201,
+    );
   } catch (err) {
     return handleRouteError(err);
   }

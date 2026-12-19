@@ -15,6 +15,7 @@ import {
 } from "../reports-engine";
 import {
   detectCsvMapping,
+  findBestImportMatch,
   matchPayeeRenamingRule,
   parseCsvGrid,
   parseCsvWithMapping,
@@ -256,6 +257,88 @@ describe("Phase 2 — OFX/QFX, QIF, CSV parsers, Renaming Rules & ZIP (FR-006, F
     expect(matchPayeeRenamingRule("TRADER JOES #104", rules)?.payeeName).toBe("Trader Joe's");
     expect(matchPayeeRenamingRule("ACH NETFLIX.COM BILL", rules)?.payeeName).toBe("Netflix");
     expect(matchPayeeRenamingRule("Unknown Merchant", rules)).toBeNull();
+  });
+
+  it("matches exact-amount manual transactions within ±10 days, picking closest date and preferring uncleared", () => {
+    const candidates = [
+      {
+        id: "old",
+        date: "2026-12-01",
+        amountMilliunits: M(90),
+        cleared: "uncleared" as const,
+        importId: null,
+        matchedTransactionId: null,
+      },
+      {
+        id: "already_imported",
+        date: "2026-12-19",
+        amountMilliunits: M(90),
+        cleared: "cleared" as const,
+        importId: "EXT:1",
+        matchedTransactionId: null,
+      },
+      {
+        id: "already_matched",
+        date: "2026-12-19",
+        amountMilliunits: M(90),
+        cleared: "cleared" as const,
+        importId: null,
+        matchedTransactionId: "already_matched",
+      },
+      {
+        id: "reconciled",
+        date: "2026-12-19",
+        amountMilliunits: M(90),
+        cleared: "reconciled" as const,
+        importId: null,
+        matchedTransactionId: null,
+      },
+      {
+        id: "manual_cleared_18",
+        date: "2026-12-18",
+        amountMilliunits: M(90),
+        cleared: "cleared" as const,
+        importId: null,
+        matchedTransactionId: null,
+      },
+      {
+        id: "manual_uncleared_18",
+        date: "2026-12-18",
+        amountMilliunits: M(90),
+        cleared: "uncleared" as const,
+        importId: null,
+        matchedTransactionId: null,
+      },
+      {
+        id: "manual_15",
+        date: "2026-12-15",
+        amountMilliunits: M(90),
+        cleared: "uncleared" as const,
+        importId: null,
+        matchedTransactionId: null,
+      },
+    ];
+
+    const first = findBestImportMatch(candidates, {
+      date: "2026-12-19",
+      amountMilliunits: M(90),
+    });
+    expect(first?.id).toBe("manual_uncleared_18");
+
+    // Once claimed, falls back to the cleared row at the same distance before older rows
+    const second = findBestImportMatch(
+      candidates,
+      { date: "2026-12-19", amountMilliunits: M(90) },
+      new Set(["manual_uncleared_18"]),
+    );
+    expect(second?.id).toBe("manual_cleared_18");
+
+    // Beyond ±10 days returns null
+    const none = findBestImportMatch(candidates, {
+      date: "2027-01-15",
+      amountMilliunits: M(90),
+    });
+    expect(none).toBeNull();
   });
 
   it("builds valid ZIP archives with PK headers", () => {
