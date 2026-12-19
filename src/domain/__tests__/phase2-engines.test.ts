@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   advanceScheduledDate,
+  aggregateScheduledByCategory,
   countWeekdaysInMonth,
   getOccurrencesInMonth,
 } from "../scheduled-dates";
@@ -68,6 +69,85 @@ describe("Phase 2 — Scheduled dates & 13 frequencies (FR-063)", () => {
     expect(countWeekdaysInMonth("2026-12", 2)).toBe(5);
     expect(countWeekdaysInMonth("2026-12", 0)).toBe(4);
     expect(getOccurrencesInMonth("2026-12-01", "weekly", "2026-12")).toHaveLength(5);
+  });
+
+  it("nets scheduled inflows against outflows per category when computing upcoming need", () => {
+    const agg = aggregateScheduledByCategory(
+      [
+        {
+          id: "s-out",
+          nextOccurrenceDate: "2026-12-25",
+          frequency: "weekly",
+          categoryId: "milk",
+          amountMilliunits: M(-270),
+          isSplit: false,
+          payeeName: null,
+        },
+        {
+          id: "s-in",
+          nextOccurrenceDate: "2026-12-25",
+          frequency: "weekly",
+          categoryId: "milk",
+          amountMilliunits: M(180),
+          isSplit: false,
+          payeeName: "Mother",
+        },
+        {
+          id: "s-net-pos",
+          nextOccurrenceDate: "2026-12-28",
+          frequency: "never",
+          categoryId: "reimburse",
+          amountMilliunits: M(100),
+          isSplit: false,
+          payeeName: "Friend",
+        },
+      ],
+      {
+        monthKey: "2026-12",
+        nextMonthKey: "2027-01",
+        nowMonthKey: "2026-12",
+      },
+    );
+
+    // Dec 25 has 1 Friday left: -270 + 180 = -90 net outflow (2 upcoming items)
+    expect(agg.scheduledCountThisMonth.get("milk")).toBe(2);
+    expect(agg.scheduledOutflowsThisMonth.get("milk")).toBe(M(90));
+    // Jan 2027 has 5 Fridays: 5 * (-270 + 180) = -450 net outflow
+    expect(agg.scheduledOutflowsNextMonth.get("milk")).toBe(M(450));
+    // Prior scheduled reserved for Jan 2027 is Dec's remaining net -90
+    expect(agg.priorScheduledOutflowsNextMonth.get("milk")).toBe(M(90));
+    // Pure inflow category has no net outflow
+    expect(agg.scheduledOutflowsThisMonth.get("reimburse")).toBeUndefined();
+
+    // Evaluating Refill 90/wk target with 360 assigned, -270 spent, 90 available -> 100% funded
+    const evalRes = evaluateCategoryTarget(
+      makeCat({
+        categoryId: "milk",
+        monthKey: "2026-12",
+        assigned: M(360),
+        activity: M(-270),
+        available: M(90),
+      }),
+      {
+        id: "t-milk",
+        categoryId: "milk",
+        cadence: "weekly",
+        behavior: "refill",
+        targetAmountMilliunits: M(90),
+        dayOfWeek: 5, // Friday (4 Fridays in Dec 2026)
+        dayOfMonth: null,
+        isLastDayOfMonth: false,
+        dueDate: null,
+        repeatEveryN: null,
+        repeatUnit: null,
+      },
+      {
+        scheduledOutflowsMilliunits: agg.scheduledOutflowsThisMonth.get("milk"),
+      },
+    );
+    expect(evalRes.status).toBe("funded");
+    expect(evalRes.underfunded).toBe(0n);
+    expect(evalRes.scheduledNeed).toBe(0n);
   });
 });
 

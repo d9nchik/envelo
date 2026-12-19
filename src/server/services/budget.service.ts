@@ -39,10 +39,7 @@ import {
   todayIsoDate,
 } from "@/domain/formatting";
 import { computeDaysOfBuffering } from "@/domain/reports-engine";
-import {
-  countOccurrencesInMonthRange,
-  getOccurrencesInMonth,
-} from "@/domain/scheduled-dates";
+import { aggregateScheduledByCategory } from "@/domain/scheduled-dates";
 import { absBigInt, maxBigInt, minBigInt } from "@/domain/milliunits";
 import type {
   AutoAssignStrategy,
@@ -51,7 +48,6 @@ import type {
   CategoryBudgetRowDTO,
   CategoryGroupBudgetDTO,
   CategoryOptionDTO,
-  CategoryScheduledItemDTO,
   CreditCardCategoryDetailsDTO,
   FocusedViewDTO,
   MoneyMoveLogDTO,
@@ -252,7 +248,7 @@ export async function getBudgetMonthView(
 
   const targetByCatId = new Map(targetRows.map((t) => [t.categoryId, t]));
 
-  // Scheduled outflows & upcoming occurrence badges in viewedMonth and nextMonth per category (FR-047, FR-094, FR-103)
+  // Scheduled net outflows & upcoming occurrence badges in viewedMonth and nextMonth per category (FR-047, FR-094, FR-103)
   const schedSubsBySchedId = new Map<string, typeof schedSubRows>();
   for (const sub of schedSubRows) {
     const arr = schedSubsBySchedId.get(sub.scheduledTransactionId) ?? [];
@@ -260,140 +256,30 @@ export async function getBudgetMonthView(
     schedSubsBySchedId.set(sub.scheduledTransactionId, arr);
   }
 
-  const scheduledOutflowsThisMonth = new Map<string, bigint>();
-  const scheduledOutflowsNextMonth = new Map<string, bigint>();
-  const priorScheduledOutflowsThisMonth = new Map<string, bigint>();
-  const priorScheduledOutflowsNextMonth = new Map<string, bigint>();
-  const scheduledCountThisMonth = new Map<string, number>();
-  const scheduledItemsThisMonth = new Map<string, CategoryScheduledItemDTO[]>();
-  const priorEndForViewedMonth = isFutureViewedMonth
-    ? addMonths(monthKey, -1)
-    : null;
-  const priorEndForNextMonth = isFutureNextMonth ? monthKey : null;
-
-  const recordSchedLeaf = (
-    catId: string | null,
-    amountMilli: bigint,
-    curOcc: string[],
-    nxtOcc: string[],
-    priorCurCount: number,
-    priorNxtCount: number,
-    schedId: string,
-    payeeName: string | null,
-  ) => {
-    if (!catId) return;
-    if (curOcc.length > 0) {
-      scheduledCountThisMonth.set(
-        catId,
-        (scheduledCountThisMonth.get(catId) ?? 0) + curOcc.length,
-      );
-      const items = scheduledItemsThisMonth.get(catId) ?? [];
-      for (const dt of curOcc) {
-        items.push({
-          id: `${schedId}:${dt}`,
-          date: dt,
-          payeeName,
-          amountMilliunits: amountMilli.toString(),
-        });
-      }
-      scheduledItemsThisMonth.set(catId, items);
-      if (amountMilli < 0n) {
-        const outflow = absBigInt(amountMilli);
-        scheduledOutflowsThisMonth.set(
-          catId,
-          (scheduledOutflowsThisMonth.get(catId) ?? 0n) +
-            outflow * BigInt(curOcc.length),
-        );
-      }
-    }
-    if (nxtOcc.length > 0 && amountMilli < 0n) {
-      const outflow = absBigInt(amountMilli);
-      scheduledOutflowsNextMonth.set(
-        catId,
-        (scheduledOutflowsNextMonth.get(catId) ?? 0n) +
-          outflow * BigInt(nxtOcc.length),
-      );
-    }
-    if (priorCurCount > 0 && amountMilli < 0n) {
-      const outflow = absBigInt(amountMilli);
-      priorScheduledOutflowsThisMonth.set(
-        catId,
-        (priorScheduledOutflowsThisMonth.get(catId) ?? 0n) +
-          outflow * BigInt(priorCurCount),
-      );
-    }
-    if (priorNxtCount > 0 && amountMilli < 0n) {
-      const outflow = absBigInt(amountMilli);
-      priorScheduledOutflowsNextMonth.set(
-        catId,
-        (priorScheduledOutflowsNextMonth.get(catId) ?? 0n) +
-          outflow * BigInt(priorNxtCount),
-      );
-    }
-  };
-
-  for (const s of schedRows) {
-    const curOcc = getOccurrencesInMonth(
-      s.nextOccurrenceDate,
-      s.frequency,
+  const {
+    scheduledOutflowsThisMonth,
+    scheduledOutflowsNextMonth,
+    priorScheduledOutflowsThisMonth,
+    priorScheduledOutflowsNextMonth,
+    scheduledCountThisMonth,
+    scheduledItemsThisMonth,
+  } = aggregateScheduledByCategory(
+    schedRows.map((s) => ({
+      id: s.id,
+      nextOccurrenceDate: s.nextOccurrenceDate,
+      frequency: s.frequency,
+      categoryId: s.categoryId,
+      amountMilliunits: s.amountMilliunits,
+      isSplit: s.isSplit,
+      payeeName: s.payeeId ? (payeeNameById.get(s.payeeId) ?? null) : null,
+      subTransactions: s.isSplit ? (schedSubsBySchedId.get(s.id) ?? []) : undefined,
+    })),
+    {
       monthKey,
-    );
-    const nxtOcc = getOccurrencesInMonth(
-      s.nextOccurrenceDate,
-      s.frequency,
       nextMonthKey,
-    );
-    const priorCurCount = priorEndForViewedMonth
-      ? countOccurrencesInMonthRange(
-          s.nextOccurrenceDate,
-          s.frequency,
-          nowMonthKey,
-          priorEndForViewedMonth,
-        )
-      : 0;
-    const priorNxtCount = priorEndForNextMonth
-      ? countOccurrencesInMonthRange(
-          s.nextOccurrenceDate,
-          s.frequency,
-          nowMonthKey,
-          priorEndForNextMonth,
-        )
-      : 0;
-    if (
-      curOcc.length === 0 &&
-      nxtOcc.length === 0 &&
-      priorCurCount === 0 &&
-      priorNxtCount === 0
-    ) {
-      continue;
-    }
-    const pName = s.payeeId ? (payeeNameById.get(s.payeeId) ?? null) : null;
-    if (s.isSplit) {
-      for (const sub of schedSubsBySchedId.get(s.id) ?? []) {
-        recordSchedLeaf(
-          sub.categoryId,
-          sub.amountMilliunits,
-          curOcc,
-          nxtOcc,
-          priorCurCount,
-          priorNxtCount,
-          s.id,
-          pName,
-        );
-      }
-    } else {
-      recordSchedLeaf(
-        s.categoryId,
-        s.amountMilliunits,
-        curOcc,
-        nxtOcc,
-        priorCurCount,
-        priorNxtCount,
-        s.id,
-        pName,
-      );
-    }
-  }
+      nowMonthKey,
+    },
+  );
 
   // Historical metrics for Auto-Assign (Last Month & 12-Month Averages, FR-039)
   const prevMonthKey = addMonths(monthKey, -1);

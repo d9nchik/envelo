@@ -1,4 +1,4 @@
-import { dateToMonthKey, parseMonthKey } from "./formatting";
+import { addMonths, dateToMonthKey, parseMonthKey } from "./formatting";
 
 export type ScheduledFrequency =
   | "never"
@@ -187,4 +187,200 @@ export function monthsBetweenInclusive(
   const a = parseMonthKey(fromMonthKey);
   const b = parseMonthKey(toMonthKey);
   return (b.year - a.year) * 12 + (b.month - a.month) + 1;
+}
+
+export interface ScheduledTxForBudget {
+  id: string;
+  nextOccurrenceDate: string;
+  frequency: ScheduledFrequency;
+  categoryId: string | null;
+  amountMilliunits: bigint;
+  isSplit: boolean;
+  payeeName: string | null;
+  subTransactions?: Array<{
+    categoryId: string | null;
+    amountMilliunits: bigint;
+  }>;
+}
+
+export interface ScheduledCategoryItem {
+  id: string;
+  date: string;
+  payeeName: string | null;
+  amountMilliunits: string;
+}
+
+export interface ScheduledBudgetAggregation {
+  scheduledOutflowsThisMonth: Map<string, bigint>;
+  scheduledOutflowsNextMonth: Map<string, bigint>;
+  priorScheduledOutflowsThisMonth: Map<string, bigint>;
+  priorScheduledOutflowsNextMonth: Map<string, bigint>;
+  scheduledCountThisMonth: Map<string, number>;
+  scheduledItemsThisMonth: Map<string, ScheduledCategoryItem[]>;
+}
+
+function netMapToOutflows(netMap: Map<string, bigint>): Map<string, bigint> {
+  const outflows = new Map<string, bigint>();
+  for (const [catId, net] of netMap) {
+    if (net < 0n) {
+      outflows.set(catId, -net);
+    }
+  }
+  return outflows;
+}
+
+/**
+ * Aggregates upcoming scheduled transactions per category for `monthKey`, `nextMonthKey`,
+ * and any intervening months from `nowMonthKey`.
+ * Scheduled inflows categorized to a category offset scheduled outflows in that same
+ * category (e.g. -270 outflow + 180 reimbursement inflow = 90 net scheduled outflow).
+ */
+export function aggregateScheduledByCategory(
+  schedRows: ScheduledTxForBudget[],
+  opts: {
+    monthKey: string;
+    nextMonthKey: string;
+    nowMonthKey: string;
+  },
+): ScheduledBudgetAggregation {
+  const { monthKey, nextMonthKey, nowMonthKey } = opts;
+  const isFutureViewedMonth = monthKey > nowMonthKey;
+  const isFutureNextMonth = nextMonthKey > nowMonthKey;
+  const priorEndForViewedMonth = isFutureViewedMonth
+    ? addMonths(monthKey, -1)
+    : null;
+  const priorEndForNextMonth = isFutureNextMonth ? monthKey : null;
+
+  const netThisMonth = new Map<string, bigint>();
+  const netNextMonth = new Map<string, bigint>();
+  const priorNetThisMonth = new Map<string, bigint>();
+  const priorNetNextMonth = new Map<string, bigint>();
+  const scheduledCountThisMonth = new Map<string, number>();
+  const scheduledItemsThisMonth = new Map<string, ScheduledCategoryItem[]>();
+
+  const recordLeaf = (
+    catId: string | null,
+    amountMilli: bigint,
+    curOcc: string[],
+    nxtOcc: string[],
+    priorCurCount: number,
+    priorNxtCount: number,
+    schedId: string,
+    payeeName: string | null,
+  ) => {
+    if (!catId) return;
+    if (curOcc.length > 0) {
+      scheduledCountThisMonth.set(
+        catId,
+        (scheduledCountThisMonth.get(catId) ?? 0) + curOcc.length,
+      );
+      const items = scheduledItemsThisMonth.get(catId) ?? [];
+      for (const dt of curOcc) {
+        items.push({
+          id: `${schedId}:${dt}`,
+          date: dt,
+          payeeName,
+          amountMilliunits: amountMilli.toString(),
+        });
+      }
+      scheduledItemsThisMonth.set(catId, items);
+      netThisMonth.set(
+        catId,
+        (netThisMonth.get(catId) ?? 0n) + amountMilli * BigInt(curOcc.length),
+      );
+    }
+    if (nxtOcc.length > 0) {
+      netNextMonth.set(
+        catId,
+        (netNextMonth.get(catId) ?? 0n) + amountMilli * BigInt(nxtOcc.length),
+      );
+    }
+    if (priorCurCount > 0) {
+      priorNetThisMonth.set(
+        catId,
+        (priorNetThisMonth.get(catId) ?? 0n) +
+          amountMilli * BigInt(priorCurCount),
+      );
+    }
+    if (priorNxtCount > 0) {
+      priorNetNextMonth.set(
+        catId,
+        (priorNetNextMonth.get(catId) ?? 0n) +
+          amountMilli * BigInt(priorNxtCount),
+      );
+    }
+  };
+
+  for (const s of schedRows) {
+    const curOcc = getOccurrencesInMonth(
+      s.nextOccurrenceDate,
+      s.frequency,
+      monthKey,
+    );
+    const nxtOcc = getOccurrencesInMonth(
+      s.nextOccurrenceDate,
+      s.frequency,
+      nextMonthKey,
+    );
+    const priorCurCount = priorEndForViewedMonth
+      ? countOccurrencesInMonthRange(
+          s.nextOccurrenceDate,
+          s.frequency,
+          nowMonthKey,
+          priorEndForViewedMonth,
+        )
+      : 0;
+    const priorNxtCount = priorEndForNextMonth
+      ? countOccurrencesInMonthRange(
+          s.nextOccurrenceDate,
+          s.frequency,
+          nowMonthKey,
+          priorEndForNextMonth,
+        )
+      : 0;
+
+    if (
+      curOcc.length === 0 &&
+      nxtOcc.length === 0 &&
+      priorCurCount === 0 &&
+      priorNxtCount === 0
+    ) {
+      continue;
+    }
+
+    if (s.isSplit) {
+      for (const sub of s.subTransactions ?? []) {
+        recordLeaf(
+          sub.categoryId,
+          sub.amountMilliunits,
+          curOcc,
+          nxtOcc,
+          priorCurCount,
+          priorNxtCount,
+          s.id,
+          s.payeeName,
+        );
+      }
+    } else {
+      recordLeaf(
+        s.categoryId,
+        s.amountMilliunits,
+        curOcc,
+        nxtOcc,
+        priorCurCount,
+        priorNxtCount,
+        s.id,
+        s.payeeName,
+      );
+    }
+  }
+
+  return {
+    scheduledOutflowsThisMonth: netMapToOutflows(netThisMonth),
+    scheduledOutflowsNextMonth: netMapToOutflows(netNextMonth),
+    priorScheduledOutflowsThisMonth: netMapToOutflows(priorNetThisMonth),
+    priorScheduledOutflowsNextMonth: netMapToOutflows(priorNetNextMonth),
+    scheduledCountThisMonth,
+    scheduledItemsThisMonth,
+  };
 }
