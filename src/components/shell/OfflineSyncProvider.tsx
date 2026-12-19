@@ -42,6 +42,7 @@ import type {
 } from "@/lib/offline/types";
 import {
   clearAppBadge,
+  fetchNotificationConfig,
   getCachedBadgeEnabled,
   setCachedBadgeEnabled,
   updateAppBadge,
@@ -85,6 +86,10 @@ interface OfflineSyncContextValue {
     categories: CategoryOptionDTO[],
     payees: PayeeOptionDTO[],
   ) => Promise<void>;
+  patchFreshPlanCache: (patch: {
+    categories?: CategoryOptionDTO[];
+    payees?: PayeeOptionDTO[];
+  }) => Promise<void>;
 }
 
 const OfflineSyncContext = createContext<OfflineSyncContextValue | null>(null);
@@ -97,7 +102,8 @@ export function useOfflineSync() {
   return ctx;
 }
 
-const CACHE_REFRESH_MIN_GAP_MS = 15_000;
+const CACHE_REFRESH_MIN_GAP_MS = 60_000;
+const DATA_VERSION_CACHE_DEBOUNCE_MS = 2_500;
 
 export function OfflineSyncProvider({
   user,
@@ -173,6 +179,29 @@ export function OfflineSyncProvider({
         userId: user.id,
         planId: curPlan.id,
         planName: curPlan.name,
+      });
+      setLastCachedAt(now);
+    },
+    [user.id],
+  );
+
+  const patchFreshPlanCache = useCallback(
+    async (patch: {
+      categories?: CategoryOptionDTO[];
+      payees?: PayeeOptionDTO[];
+    }) => {
+      const now = new Date().toISOString();
+      lastCacheFetchAtRef.current = Date.now();
+      const curPlan = planRef.current;
+      const existing = await getPlanReferenceCache(user.id, curPlan.id);
+      if (!existing) return;
+      await savePlanReferenceCache({
+        ...existing,
+        accounts: accountsRef.current,
+        flagLabels: flagLabelsRef.current,
+        ...(patch.categories ? { categories: patch.categories } : {}),
+        ...(patch.payees ? { payees: patch.payees } : {}),
+        cachedAt: now,
       });
       setLastCachedAt(now);
     },
@@ -317,19 +346,23 @@ export function OfflineSyncProvider({
     };
   }, [user.id, plan.id, plan.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keep plan reference cache fresh after online mutations
+  // Keep plan reference cache fresh after online mutations (debounced so screen
+  // refetches calling saveFreshPlanCache/patchFreshPlanCache don't race with this)
   useEffect(() => {
     if (dataVersion === 0) return;
-    void refreshReferenceCacheFromNetwork(false);
+    const timer = window.setTimeout(() => {
+      void refreshReferenceCacheFromNetwork(false);
+    }, DATA_VERSION_CACHE_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [dataVersion, refreshReferenceCacheFromNetwork]);
 
   // Sync notification badge preference once per user session when online
   useEffect(() => {
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
     let cancelled = false;
-    apiFetch<{ preferences?: { badgeEnabled?: boolean } }>(
-      "/api/notifications/config",
-    )
+    fetchNotificationConfig()
       .then((res) => {
         if (cancelled) return;
         if (typeof res.preferences?.badgeEnabled === "boolean") {
@@ -542,6 +575,7 @@ export function OfflineSyncProvider({
       discardOutboxItem,
       getCachedPlanData,
       saveFreshPlanCache,
+      patchFreshPlanCache,
     }),
     [
       isOnline,
@@ -559,6 +593,7 @@ export function OfflineSyncProvider({
       discardOutboxItem,
       getCachedPlanData,
       saveFreshPlanCache,
+      patchFreshPlanCache,
     ],
   );
 

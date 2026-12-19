@@ -1,7 +1,6 @@
-import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
-  categories,
   payeeRenamingRules,
   payees,
   scheduledSubTransactions,
@@ -25,71 +24,59 @@ export interface PayeeInferredCategory {
 export async function computePayeeInferredCategories(
   planId: string,
 ): Promise<Map<string, PayeeInferredCategory>> {
-  const [txRows, catRows] = await Promise.all([
-    db
-      .select({
-        payeeId: transactions.payeeId,
-        categoryId: transactions.categoryId,
-        date: transactions.date,
-        createdAt: transactions.createdAt,
-      })
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.planId, planId),
-          isNotNull(transactions.payeeId),
-          isNotNull(transactions.categoryId),
-        ),
-      )
-      .orderBy(desc(transactions.date), desc(transactions.createdAt)),
-    db
-      .select({
-        id: categories.id,
-        name: categories.name,
-        hidden: categories.hidden,
-        isCreditCardPayment: categories.isCreditCardPayment,
-      })
-      .from(categories)
-      .where(eq(categories.planId, planId)),
-  ]);
+  const result = await db.execute<{
+    payee_id: string;
+    category_id: string;
+    category_name: string;
+  }>(sql`
+    SELECT payee_id, category_id, category_name
+    FROM (
+      SELECT
+        t.payee_id,
+        t.category_id,
+        c.name AS category_name,
+        ROW_NUMBER() OVER (
+          PARTITION BY t.payee_id
+          ORDER BY t.date DESC, t.created_at DESC
+        ) AS rn
+      FROM transactions t
+      INNER JOIN categories c ON c.id = t.category_id
+      WHERE t.plan_id = ${planId}
+        AND t.payee_id IS NOT NULL
+        AND t.category_id IS NOT NULL
+        AND c.is_credit_card_payment = false
+    ) ranked
+    WHERE rn <= 3
+    ORDER BY payee_id, rn ASC
+  `);
 
-  const validCats = new Map(
-    catRows
-      .filter((c) => !c.isCreditCardPayment)
-      .map((c) => [c.id, c]),
-  );
-
-  const recentByPayee = new Map<string, string[]>();
-  for (const row of txRows) {
-    if (!row.payeeId || !row.categoryId) continue;
-    if (!validCats.has(row.categoryId)) continue;
-    const list = recentByPayee.get(row.payeeId) ?? [];
-    if (list.length < 3) {
-      list.push(row.categoryId);
-      recentByPayee.set(row.payeeId, list);
-    }
+  const recentByPayee = new Map<
+    string,
+    Array<{ categoryId: string; categoryName: string }>
+  >();
+  for (const row of result.rows) {
+    const list = recentByPayee.get(row.payee_id) ?? [];
+    list.push({ categoryId: row.category_id, categoryName: row.category_name });
+    recentByPayee.set(row.payee_id, list);
   }
 
   const inferred = new Map<string, PayeeInferredCategory>();
-  for (const [payeeId, catIds] of recentByPayee.entries()) {
-    if (catIds.length === 0) continue;
-    let chosenId = catIds[0]!;
-    if (catIds.length >= 2) {
+  for (const [payeeId, entries] of recentByPayee.entries()) {
+    if (entries.length === 0) continue;
+    let chosen = entries[0]!;
+    if (entries.length >= 2) {
       const counts = new Map<string, number>();
-      for (const cid of catIds) {
-        counts.set(cid, (counts.get(cid) ?? 0) + 1);
+      for (const e of entries) {
+        counts.set(e.categoryId, (counts.get(e.categoryId) ?? 0) + 1);
       }
-      for (const [cid, cnt] of counts.entries()) {
-        if (cnt >= 2) {
-          chosenId = cid;
+      for (const e of entries) {
+        if ((counts.get(e.categoryId) ?? 0) >= 2) {
+          chosen = e;
           break;
         }
       }
     }
-    const cat = validCats.get(chosenId);
-    if (cat) {
-      inferred.set(payeeId, { categoryId: cat.id, categoryName: cat.name });
-    }
+    inferred.set(payeeId, chosen);
   }
   return inferred;
 }

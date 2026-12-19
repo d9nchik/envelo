@@ -15,7 +15,9 @@ import { apiFetch, ApiError } from "@/lib/client-api";
 import {
   clearAppBadge,
   detectPushEnvironment,
+  fetchNotificationConfig,
   getCurrentBrowserSubscription,
+  invalidateNotificationConfigCache,
   setCachedBadgeEnabled,
   subscribeBrowserToPush,
   unsubscribeBrowserFromPush,
@@ -25,12 +27,6 @@ import type {
   NotificationPreferencesDTO,
   PushSubscriptionDTO,
 } from "@/server/services/notification.service";
-
-interface ConfigResponse {
-  publicKey: string;
-  preferences: NotificationPreferencesDTO;
-  subscriptions: PushSubscriptionDTO[];
-}
 
 function ToggleRow({
   label,
@@ -107,7 +103,7 @@ export function NotificationsPanel() {
     setLoading(true);
     try {
       const [cfg, browserSub] = await Promise.all([
-        apiFetch<ConfigResponse>("/api/notifications/config"),
+        fetchNotificationConfig({ force: true }),
         getCurrentBrowserSubscription(),
       ]);
       setPublicKey(cfg.publicKey);
@@ -250,6 +246,7 @@ export function NotificationsPanel() {
       );
       setPreferences(res.preferences);
       setCachedBadgeEnabled(res.preferences.badgeEnabled);
+      invalidateNotificationConfigCache();
     } catch (err) {
       setPreferences(prev);
       if (key === "badgeEnabled") {

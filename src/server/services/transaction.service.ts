@@ -104,41 +104,60 @@ export async function listTransactions(
   triageCount: number;
   totalCount: number;
 }> {
-  const [
-    accRows,
-    groupRows,
-    catRows,
-    payeeRows,
-    txRows,
-    subRows,
-    attachmentRows,
-    flagRows,
-  ] = await Promise.all([
-    db.select().from(accounts).where(eq(accounts.planId, planId)),
-    db.select().from(categoryGroups).where(eq(categoryGroups.planId, planId)),
-    db.select().from(categories).where(eq(categories.planId, planId)),
-    db.select().from(payees).where(eq(payees.planId, planId)),
-    filter.accountId
+  const [accRows, groupRows, catRows, payeeRows, txRows, flagRows] =
+    await Promise.all([
+      db.select().from(accounts).where(eq(accounts.planId, planId)),
+      db.select().from(categoryGroups).where(eq(categoryGroups.planId, planId)),
+      db.select().from(categories).where(eq(categories.planId, planId)),
+      db.select().from(payees).where(eq(payees.planId, planId)),
+      filter.accountId
+        ? db
+            .select()
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.planId, planId),
+                eq(transactions.accountId, filter.accountId),
+              ),
+            )
+        : db.select().from(transactions).where(eq(transactions.planId, planId)),
+      db.select().from(flagLabels).where(eq(flagLabels.planId, planId)),
+    ]);
+
+  // Only query sub-transactions for split rows and attachments for returned transactions
+  const splitTxIds = txRows.filter((t) => t.isSplit).map((t) => t.id);
+  const allTxIds = filter.accountId ? txRows.map((t) => t.id) : null;
+
+  const [subRows, attachmentRows] = await Promise.all([
+    splitTxIds.length > 0
       ? db
           .select()
-          .from(transactions)
+          .from(subTransactions)
           .where(
             and(
-              eq(transactions.planId, planId),
-              eq(transactions.accountId, filter.accountId),
+              eq(subTransactions.planId, planId),
+              inArray(subTransactions.transactionId, splitTxIds),
             ),
           )
-      : db.select().from(transactions).where(eq(transactions.planId, planId)),
-    db
-      .select()
-      .from(subTransactions)
-      .where(eq(subTransactions.planId, planId)),
-    db
-      .select()
-      .from(transactionAttachments)
-      .where(eq(transactionAttachments.planId, planId))
-      .orderBy(asc(transactionAttachments.createdAt)),
-    db.select().from(flagLabels).where(eq(flagLabels.planId, planId)),
+      : Promise.resolve([]),
+    txRows.length === 0
+      ? Promise.resolve([])
+      : allTxIds
+        ? db
+            .select()
+            .from(transactionAttachments)
+            .where(
+              and(
+                eq(transactionAttachments.planId, planId),
+                inArray(transactionAttachments.transactionId, allTxIds),
+              ),
+            )
+            .orderBy(asc(transactionAttachments.createdAt))
+        : db
+            .select()
+            .from(transactionAttachments)
+            .where(eq(transactionAttachments.planId, planId))
+            .orderBy(asc(transactionAttachments.createdAt)),
   ]);
 
   const accById = new Map(accRows.map((a) => [a.id, a]));

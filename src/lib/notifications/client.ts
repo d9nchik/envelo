@@ -1,4 +1,61 @@
+import { apiFetch } from "@/lib/client-api";
+import type {
+  NotificationPreferencesDTO,
+  PushSubscriptionDTO,
+} from "@/server/services/notification.service";
+
 export const BADGE_PREF_LS_KEY = "envelo_badge_enabled_v1";
+
+export interface NotificationConfigDTO {
+  publicKey: string;
+  preferences: NotificationPreferencesDTO;
+  subscriptions: PushSubscriptionDTO[];
+}
+
+const CONFIG_CACHE_TTL_MS = 60_000;
+let cachedConfig: { data: NotificationConfigDTO; fetchedAt: number } | null =
+  null;
+let inFlightConfigPromise: Promise<NotificationConfigDTO> | null = null;
+
+/**
+ * Fetches `/api/notifications/config` with in-flight deduplication and a short
+ * client TTL cache so concurrent callers (OfflineSyncProvider, NotificationPromptCard)
+ * share a single network request.
+ */
+export function fetchNotificationConfig(opts?: {
+  force?: boolean;
+}): Promise<NotificationConfigDTO> {
+  const now = Date.now();
+  if (
+    !opts?.force &&
+    cachedConfig &&
+    now - cachedConfig.fetchedAt < CONFIG_CACHE_TTL_MS
+  ) {
+    return Promise.resolve(cachedConfig.data);
+  }
+  if (!opts?.force && inFlightConfigPromise) {
+    return inFlightConfigPromise;
+  }
+
+  const promise = apiFetch<NotificationConfigDTO>("/api/notifications/config")
+    .then((data) => {
+      cachedConfig = { data, fetchedAt: Date.now() };
+      return data;
+    })
+    .finally(() => {
+      if (inFlightConfigPromise === promise) {
+        inFlightConfigPromise = null;
+      }
+    });
+
+  inFlightConfigPromise = promise;
+  return promise;
+}
+
+export function invalidateNotificationConfigCache(): void {
+  cachedConfig = null;
+  inFlightConfigPromise = null;
+}
 
 type BadgeNavigator = Navigator & {
   setAppBadge?: (contents?: number) => Promise<void>;

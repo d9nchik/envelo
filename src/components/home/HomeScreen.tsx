@@ -31,6 +31,7 @@ import {
 } from "@/domain/formatting";
 import { absBigInt } from "@/domain/milliunits";
 import { apiFetch } from "@/lib/client-api";
+import { PerfProfiler } from "@/lib/perf/PerfProfiler";
 
 export function HomeScreen({
   initialBudget,
@@ -180,6 +181,7 @@ export function HomeScreen({
   };
 
   return (
+    <PerfProfiler id="HomeScreen">
     <div className="flex h-full flex-col overflow-hidden bg-slate-50">
       {/* Opaque Top Safe-Area Cap (prevents iPadOS PWA status bar blur bleed when scrolling) */}
       <div
@@ -593,6 +595,7 @@ export function HomeScreen({
       </div>
 
       {/* Edit Pinned Categories Sheet / Modal */}
+      {editPinnedOpen && (
       <Dialog.Root open={editPinnedOpen} onOpenChange={setEditPinnedOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px]" />
@@ -663,6 +666,8 @@ export function HomeScreen({
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+      )}
     </div>
+    </PerfProfiler>
   );
 }

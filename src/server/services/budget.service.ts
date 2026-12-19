@@ -2380,51 +2380,206 @@ export async function listCategoryOptions(
   planId: string,
   options?: { includeBalances?: boolean; monthKey?: string },
 ): Promise<CategoryOptionDTO[]> {
-  const [groups, cats] = await Promise.all([
+  if (!options?.includeBalances) {
+    const [groups, cats] = await Promise.all([
+      db
+        .select({
+          id: categoryGroups.id,
+          name: categoryGroups.name,
+          sortOrder: categoryGroups.sortOrder,
+        })
+        .from(categoryGroups)
+        .where(eq(categoryGroups.planId, planId))
+        .orderBy(asc(categoryGroups.sortOrder), asc(categoryGroups.name)),
+      db
+        .select({
+          id: categories.id,
+          groupId: categories.groupId,
+          name: categories.name,
+          sortOrder: categories.sortOrder,
+          hidden: categories.hidden,
+          systemType: categories.systemType,
+          isCreditCardPayment: categories.isCreditCardPayment,
+        })
+        .from(categories)
+        .where(eq(categories.planId, planId))
+        .orderBy(asc(categories.sortOrder), asc(categories.name)),
+    ]);
+
+    const groupOrderMap = new Map(groups.map((g, idx) => [g.id, idx]));
+    const groupMap = new Map(groups.map((g) => [g.id, g]));
+
+    return cats
+      .filter((c) => !c.hidden)
+      .sort((a, b) => {
+        const ga = groupOrderMap.get(a.groupId) ?? 9999;
+        const gb = groupOrderMap.get(b.groupId) ?? 9999;
+        if (ga !== gb) return ga - gb;
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        return a.name.localeCompare(b.name);
+      })
+      .map((c) => ({
+        id: c.id,
+        groupId: c.groupId,
+        groupName: groupMap.get(c.groupId)?.name ?? "",
+        name: c.name,
+        isRta: c.systemType === "rta_inflow",
+        isCreditCardPayment: c.isCreditCardPayment,
+        hidden: c.hidden,
+      }));
+  }
+
+  // Lean balance computation: fetch only the tables & columns required by
+  // computeBudgetState once for the requested month (skipping targets,
+  // scheduled outflows, next-month projection, focused views, and month notes).
+  const ym = options.monthKey ?? currentMonthKey();
+  parseMonthKey(ym);
+
+  const [
+    groups,
+    cats,
+    accRows,
+    assignmentRows,
+    txRows,
+    subRows,
+    payeeRows,
+  ] = await Promise.all([
     db
-      .select()
+      .select({
+        id: categoryGroups.id,
+        name: categoryGroups.name,
+        sortOrder: categoryGroups.sortOrder,
+      })
       .from(categoryGroups)
       .where(eq(categoryGroups.planId, planId))
       .orderBy(asc(categoryGroups.sortOrder), asc(categoryGroups.name)),
     db
-      .select()
+      .select({
+        id: categories.id,
+        groupId: categories.groupId,
+        name: categories.name,
+        sortOrder: categories.sortOrder,
+        hidden: categories.hidden,
+        systemType: categories.systemType,
+        isCreditCardPayment: categories.isCreditCardPayment,
+        linkedAccountId: categories.linkedAccountId,
+      })
       .from(categories)
       .where(eq(categories.planId, planId))
       .orderBy(asc(categories.sortOrder), asc(categories.name)),
+    db
+      .select({
+        id: accounts.id,
+        name: accounts.name,
+        closed: accounts.closed,
+        accountGroup: accounts.accountGroup,
+        paymentCategoryId: accounts.paymentCategoryId,
+      })
+      .from(accounts)
+      .where(eq(accounts.planId, planId)),
+    db
+      .select({
+        categoryId: categoryMonthBudgets.categoryId,
+        monthKey: categoryMonthBudgets.monthKey,
+        assignedMilliunits: categoryMonthBudgets.assignedMilliunits,
+        targetSnoozed: categoryMonthBudgets.targetSnoozed,
+      })
+      .from(categoryMonthBudgets)
+      .where(eq(categoryMonthBudgets.planId, planId)),
+    db
+      .select({
+        id: transactions.id,
+        accountId: transactions.accountId,
+        date: transactions.date,
+        payeeId: transactions.payeeId,
+        categoryId: transactions.categoryId,
+        memo: transactions.memo,
+        amountMilliunits: transactions.amountMilliunits,
+        cleared: transactions.cleared,
+        isSplit: transactions.isSplit,
+        transferTransactionId: transactions.transferTransactionId,
+        transferSubTransactionId: transactions.transferSubTransactionId,
+      })
+      .from(transactions)
+      .where(eq(transactions.planId, planId)),
+    db
+      .select({
+        id: subTransactions.id,
+        transactionId: subTransactions.transactionId,
+        categoryId: subTransactions.categoryId,
+        payeeId: subTransactions.payeeId,
+        memo: subTransactions.memo,
+        amountMilliunits: subTransactions.amountMilliunits,
+        transferTransactionId: subTransactions.transferTransactionId,
+      })
+      .from(subTransactions)
+      .where(eq(subTransactions.planId, planId)),
+    db
+      .select({
+        id: payees.id,
+        name: payees.name,
+      })
+      .from(payees)
+      .where(eq(payees.planId, planId)),
   ]);
 
-  let balanceMap:
-    | Map<
-        string,
-        {
-          available: string;
-          cashOverspent: string;
-          creditOverspent: string;
-        }
-      >
-    | undefined;
+  const payeeNameById = new Map(payeeRows.map((p) => [p.id, p.name]));
+  const catNameById = new Map(cats.map((c) => [c.id, c.name]));
+  const INTEREST_RE = /\b(interest|finance charge)\b/i;
+  const looksLikeInterest = (
+    payeeId: string | null,
+    catId: string | null,
+    memo: string,
+  ): boolean => {
+    const pName = payeeId ? (payeeNameById.get(payeeId) ?? "") : "";
+    const cName = catId ? (catNameById.get(catId) ?? "") : "";
+    return INTEREST_RE.test(pName) || INTEREST_RE.test(cName) || INTEREST_RE.test(memo);
+  };
 
-  if (options?.includeBalances) {
-    const ym = options.monthKey ?? currentMonthKey();
-    const view = await getBudgetMonthView(planId, ym);
-    balanceMap = new Map();
-    for (const grp of view.groups) {
-      for (const c of grp.categories) {
-        balanceMap.set(c.id, {
-          available: c.available,
-          cashOverspent: c.cashOverspent,
-          creditOverspent: c.creditOverspent,
-        });
-      }
-    }
-    for (const c of view.hiddenCategories.categories) {
-      balanceMap.set(c.id, {
-        available: c.available,
-        cashOverspent: c.cashOverspent,
-        creditOverspent: c.creditOverspent,
-      });
-    }
+  const subsByTxId = new Map<string, EngineSubTransaction[]>();
+  for (const s of subRows) {
+    const arr = subsByTxId.get(s.transactionId) ?? [];
+    arr.push({
+      id: s.id,
+      transactionId: s.transactionId,
+      categoryId: s.categoryId,
+      amountMilliunits: s.amountMilliunits,
+      transferTransactionId: s.transferTransactionId,
+      isInterestCharge: looksLikeInterest(s.payeeId, s.categoryId, s.memo),
+    });
+    subsByTxId.set(s.transactionId, arr);
   }
+
+  const accById = new Map(accRows.map((a) => [a.id, a]));
+  const engineTxs: EngineTransaction[] = txRows.map((t) => {
+    const acc = accById.get(t.accountId);
+    const pName = t.payeeId ? payeeNameById.get(t.payeeId) : undefined;
+    return {
+      id: t.id,
+      accountId: t.accountId,
+      date: t.date,
+      categoryId: t.categoryId,
+      amountMilliunits: t.amountMilliunits,
+      cleared: t.cleared,
+      isSplit: t.isSplit,
+      transferTransactionId: t.transferTransactionId,
+      transferSubTransactionId: t.transferSubTransactionId,
+      isInterestCharge: looksLikeInterest(t.payeeId, t.categoryId, t.memo),
+      isSystemBalanceAdjustment: isSystemCreditBalanceRow(
+        acc?.accountGroup,
+        pName,
+      ),
+      subTransactions: subsByTxId.get(t.id),
+    };
+  });
+
+  const engineResult = computeBudgetState({
+    accounts: accRows,
+    categories: cats,
+    transactions: engineTxs,
+    assignments: assignmentRows,
+    viewedMonth: ym,
+  });
 
   const groupOrderMap = new Map(groups.map((g, idx) => [g.id, idx]));
   const groupMap = new Map(groups.map((g) => [g.id, g]));
@@ -2439,7 +2594,7 @@ export async function listCategoryOptions(
       return a.name.localeCompare(b.name);
     })
     .map((c) => {
-      const bal = balanceMap?.get(c.id);
+      const comp = engineResult.categoriesById[c.id];
       return {
         id: c.id,
         groupId: c.groupId,
@@ -2448,13 +2603,9 @@ export async function listCategoryOptions(
         isRta: c.systemType === "rta_inflow",
         isCreditCardPayment: c.isCreditCardPayment,
         hidden: c.hidden,
-        ...(bal
-          ? {
-              availableMilliunits: bal.available,
-              cashOverspentMilliunits: bal.cashOverspent,
-              creditOverspentMilliunits: bal.creditOverspent,
-            }
-          : {}),
+        availableMilliunits: (comp?.available ?? 0n).toString(),
+        cashOverspentMilliunits: (comp?.cashOverspent ?? 0n).toString(),
+        creditOverspentMilliunits: (comp?.creditOverspent ?? 0n).toString(),
       };
     });
 }

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   accounts,
@@ -8,10 +8,7 @@ import {
   subTransactions,
   transactions,
 } from "@/db/schema";
-import {
-  computeAccountBalances,
-  isOnBudgetAccount,
-} from "@/domain/budget-engine";
+import { isOnBudgetAccount } from "@/domain/budget-engine";
 import { isSystemCreditBalanceRow } from "@/domain/register-search";
 import { todayIsoDate } from "@/domain/formatting";
 import {
@@ -24,60 +21,127 @@ import { HttpError } from "@/lib/http";
 export async function listAccountsWithBalances(
   planId: string,
 ): Promise<SidebarAccountDTO[]> {
-  const [accRows, txRows, payeeRows, subRows] = await Promise.all([
-    db
-      .select()
-      .from(accounts)
-      .where(eq(accounts.planId, planId))
-      .orderBy(asc(accounts.sortOrder), asc(accounts.name)),
-    db
-      .select({
-        id: transactions.id,
-        accountId: transactions.accountId,
-        date: transactions.date,
-        payeeId: transactions.payeeId,
-        categoryId: transactions.categoryId,
-        amountMilliunits: transactions.amountMilliunits,
-        cleared: transactions.cleared,
-        approved: transactions.approved,
-        isSplit: transactions.isSplit,
-        transferTransactionId: transactions.transferTransactionId,
-      })
-      .from(transactions)
-      .where(eq(transactions.planId, planId)),
-    db
-      .select({
-        id: payees.id,
-        name: payees.name,
-        isTransferPayee: payees.isTransferPayee,
-        transferAccountId: payees.transferAccountId,
-      })
-      .from(payees)
-      .where(eq(payees.planId, planId)),
-    db
-      .select({
-        transactionId: subTransactions.transactionId,
-        categoryId: subTransactions.categoryId,
-        payeeId: subTransactions.payeeId,
-        transferTransactionId: subTransactions.transferTransactionId,
-      })
-      .from(subTransactions)
-      .where(eq(subTransactions.planId, planId)),
-  ]);
+  const [accRows, balanceRows, candidateTxs, payeeRows, uncategorizedSubs] =
+    await Promise.all([
+      db
+        .select()
+        .from(accounts)
+        .where(eq(accounts.planId, planId))
+        .orderBy(asc(accounts.sortOrder), asc(accounts.name)),
+      db
+        .select({
+          accountId: transactions.accountId,
+          clearedBalance: sql<string>`COALESCE(SUM(CASE WHEN ${transactions.cleared} IN ('cleared', 'reconciled') THEN ${transactions.amountMilliunits} ELSE 0 END), 0)`,
+          unclearedBalance: sql<string>`COALESCE(SUM(CASE WHEN ${transactions.cleared} = 'uncleared' THEN ${transactions.amountMilliunits} ELSE 0 END), 0)`,
+        })
+        .from(transactions)
+        .where(eq(transactions.planId, planId))
+        .groupBy(transactions.accountId),
+      // Only transactions that could require attention (unapproved, uncategorized, or split)
+      db
+        .select({
+          id: transactions.id,
+          accountId: transactions.accountId,
+          payeeId: transactions.payeeId,
+          categoryId: transactions.categoryId,
+          approved: transactions.approved,
+          isSplit: transactions.isSplit,
+          transferTransactionId: transactions.transferTransactionId,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.planId, planId),
+            or(
+              eq(transactions.approved, false),
+              isNull(transactions.categoryId),
+              eq(transactions.isSplit, true),
+            ),
+          ),
+        ),
+      db
+        .select({
+          id: payees.id,
+          name: payees.name,
+          isTransferPayee: payees.isTransferPayee,
+          transferAccountId: payees.transferAccountId,
+        })
+        .from(payees)
+        .where(eq(payees.planId, planId)),
+      // Only uncategorized sub-transactions can cause a split parent to need a category
+      db
+        .select({
+          transactionId: subTransactions.transactionId,
+          categoryId: subTransactions.categoryId,
+          payeeId: subTransactions.payeeId,
+          transferTransactionId: subTransactions.transferTransactionId,
+        })
+        .from(subTransactions)
+        .where(
+          and(
+            eq(subTransactions.planId, planId),
+            isNull(subTransactions.categoryId),
+          ),
+        ),
+    ]);
 
-  const balances = computeAccountBalances(accRows, txRows);
+  const balanceByAcc = new Map<
+    string,
+    { clearedBalance: bigint; unclearedBalance: bigint; workingBalance: bigint }
+  >();
+  for (const row of balanceRows) {
+    const cleared = BigInt(row.clearedBalance ?? "0");
+    const uncleared = BigInt(row.unclearedBalance ?? "0");
+    balanceByAcc.set(row.accountId, {
+      clearedBalance: cleared,
+      unclearedBalance: uncleared,
+      workingBalance: cleared + uncleared,
+    });
+  }
+
   const accById = new Map(accRows.map((a) => [a.id, a]));
-  const txById = new Map(txRows.map((t) => [t.id, t]));
+  const txAccountById = new Map<string, string>();
+  for (const t of candidateTxs) {
+    txAccountById.set(t.id, t.accountId);
+  }
+
+  // Resolve any transfer peer transactions not already present in candidateTxs
+  const missingPeerIds = new Set<string>();
+  for (const t of candidateTxs) {
+    if (t.transferTransactionId && !txAccountById.has(t.transferTransactionId)) {
+      missingPeerIds.add(t.transferTransactionId);
+    }
+  }
+  for (const s of uncategorizedSubs) {
+    if (s.transferTransactionId && !txAccountById.has(s.transferTransactionId)) {
+      missingPeerIds.add(s.transferTransactionId);
+    }
+  }
+  if (missingPeerIds.size > 0) {
+    const peerRows = await db
+      .select({ id: transactions.id, accountId: transactions.accountId })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.planId, planId),
+          inArray(transactions.id, Array.from(missingPeerIds)),
+        ),
+      );
+    for (const p of peerRows) {
+      txAccountById.set(p.id, p.accountId);
+    }
+  }
+
   const payeeById = new Map(payeeRows.map((p) => [p.id, p]));
-  const subsByTx = new Map<string, typeof subRows>();
-  for (const s of subRows) {
+  const subsByTx = new Map<string, typeof uncategorizedSubs>();
+  for (const s of uncategorizedSubs) {
     const arr = subsByTx.get(s.transactionId) ?? [];
     arr.push(s);
     subsByTx.set(s.transactionId, arr);
   }
   const attentionByAcc = new Map<string, number>();
 
-  for (const t of txRows) {
+  for (const t of candidateTxs) {
     const acc = accById.get(t.accountId);
     if (!acc || acc.closed) continue;
     const onBudget = isOnBudgetAccount(acc.accountGroup);
@@ -93,10 +157,10 @@ export async function listAccountsWithBalances(
         const subs = subsByTx.get(t.id) ?? [];
         needsCategory = subs.some((s) => {
           if (s.categoryId) return false;
-          const peer = s.transferTransactionId
-            ? txById.get(s.transferTransactionId)
+          const peerAccId = s.transferTransactionId
+            ? txAccountById.get(s.transferTransactionId)
             : undefined;
-          const peerAcc = peer ? accById.get(peer.accountId) : undefined;
+          const peerAcc = peerAccId ? accById.get(peerAccId) : undefined;
           if (peerAcc && isOnBudgetAccount(peerAcc.accountGroup)) {
             return false;
           }
@@ -112,8 +176,8 @@ export async function listAccountsWithBalances(
       } else if (!t.categoryId) {
         let isBothOnBudgetTransfer = false;
         if (t.transferTransactionId) {
-          const peer = txById.get(t.transferTransactionId);
-          const peerAcc = peer ? accById.get(peer.accountId) : undefined;
+          const peerAccId = txAccountById.get(t.transferTransactionId);
+          const peerAcc = peerAccId ? accById.get(peerAccId) : undefined;
           if (peerAcc && isOnBudgetAccount(peerAcc.accountGroup)) {
             isBothOnBudgetTransfer = true;
           }
@@ -133,7 +197,7 @@ export async function listAccountsWithBalances(
   }
 
   return accRows.map((a) => {
-    const b = balances[a.id];
+    const b = balanceByAcc.get(a.id);
     return {
       id: a.id,
       name: a.name,

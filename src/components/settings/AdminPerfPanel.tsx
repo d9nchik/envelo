@@ -41,6 +41,15 @@ function DeviceIcon({ type }: { type: string }) {
   return <Monitor className="h-3.5 w-3.5" />;
 }
 
+function isWebKitOnlyBrowser(ua: string | null): boolean {
+  if (!ua) return false;
+  return (
+    /AppleWebKit/i.test(ua) &&
+    /Safari/i.test(ua) &&
+    !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/i.test(ua)
+  );
+}
+
 function metricTone(
   value: number | null,
   goodMax: number,
@@ -159,7 +168,9 @@ export function AdminPerfPanel() {
     URL.revokeObjectURL(url);
   };
 
-  const renderExpandedDetails = (r: AdminPerfReportDTO) => (
+  const renderExpandedDetails = (r: AdminPerfReportDTO) => {
+    const webkitUnsupported = isWebKitOnlyBrowser(r.userAgent);
+    return (
     <div className="space-y-3 border-t border-slate-100 bg-slate-50/70 px-4 py-3 text-xs">
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500">
         <span>
@@ -171,7 +182,12 @@ export function AdminPerfPanel() {
         {r.jsHeapUsedMb !== null && <span>Heap: {r.jsHeapUsedMb} MB</span>}
         <span>CLS: {r.cls}</span>
         <span>LCP: {r.lcpMs !== null ? `${r.lcpMs}ms` : "—"}</span>
-        <span>TBT: {r.totalBlockingMs}ms</span>
+        <span>
+          TBT:{" "}
+          {webkitUnsupported && r.longTaskCount === 0
+            ? "n/a (WebKit)"
+            : `${r.totalBlockingMs}ms`}
+        </span>
         <span>Drops: {r.droppedFrames}</span>
       </div>
 
@@ -263,7 +279,8 @@ export function AdminPerfPanel() {
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -452,8 +469,17 @@ export function AdminPerfPanel() {
                       {row.avgDomNodes.toLocaleString()}
                     </td>
                     <td className="px-3 py-2.5 text-right tabular-nums">
-                      <div className={metricTone(row.maxReactMs, 16, 40)}>
-                        {row.maxReactMs}ms
+                      <div
+                        className={metricTone(row.maxReactMs, 16, 40)}
+                        title={
+                          row.maxReactMs === 0 && !row.slowestComponent
+                            ? "No React commits captured in these snapshots"
+                            : undefined
+                        }
+                      >
+                        {row.maxReactMs === 0 && !row.slowestComponent
+                          ? "—"
+                          : `${row.maxReactMs}ms`}
                       </div>
                       {row.slowestComponent && (
                         <div className="font-mono text-[10px] text-slate-400">
@@ -528,8 +554,20 @@ export function AdminPerfPanel() {
                       <span className={metricTone(r.inpMs, 100, 200)}>
                         INP {r.inpMs !== null ? `${r.inpMs}ms` : "—"}
                       </span>
-                      <span className={metricTone(r.longTaskMaxMs, 50, 150)}>
-                        LT {r.longTaskMaxMs}ms
+                      <span
+                        className={metricTone(r.longTaskMaxMs, 50, 150)}
+                        title={
+                          isWebKitOnlyBrowser(r.userAgent) &&
+                          r.longTaskCount === 0
+                            ? "Long Tasks API is not supported in Safari/WebKit"
+                            : undefined
+                        }
+                      >
+                        LT{" "}
+                        {isWebKitOnlyBrowser(r.userAgent) &&
+                        r.longTaskCount === 0
+                          ? "n/a"
+                          : `${r.longTaskMaxMs}ms`}
                       </span>
                       <span className="text-slate-500">
                         DOM {r.domNodes.toLocaleString()}

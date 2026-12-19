@@ -264,6 +264,19 @@ function csvEscape(v: string): string {
   return v;
 }
 
+function draftMayCreatePayee(payload: TransactionDraftPayload): boolean {
+  if (!payload.payeeId && Boolean(payload.payeeName?.trim())) return true;
+  if (
+    payload.isSplit &&
+    payload.subTransactions?.some(
+      (s) => !s.payeeId && Boolean(s.payeeName?.trim()),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function RegisterScreen({ accountId }: { accountId?: string }) {
   const searchParams = useSearchParams();
   const {
@@ -283,7 +296,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     openAddAccount,
     setMobileNavHidden,
   } = usePlan();
-  const { saveFreshPlanCache } = useOfflineSync();
+  const { saveFreshPlanCache, patchFreshPlanCache } = useOfflineSync();
   const { confirm } = useConfirm();
   const { toast } = useToast();
   const isLgUp = useMediaQuery("(min-width: 1024px)", true);
@@ -590,31 +603,68 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     customTo,
   ]);
 
-  const fetchReferenceData = useCallback(async () => {
-    const schedParams = new URLSearchParams();
-    if (accountId) schedParams.set("accountId", accountId);
-    schedParams.set("autoPost", "true");
+  const fetchScheduledOnly = useCallback(
+    async (opts?: { autoPost?: boolean }) => {
+      const schedParams = new URLSearchParams();
+      if (accountId) schedParams.set("accountId", accountId);
+      if (opts?.autoPost) schedParams.set("autoPost", "true");
+      const query = schedParams.toString();
+      const schedRes = await apiFetch<{ scheduled: ScheduledTransactionDTO[] }>(
+        `/api/plans/${plan.id}/scheduled${query ? `?${query}` : ""}`,
+      );
+      setScheduled(schedRes.scheduled);
+    },
+    [plan.id, accountId],
+  );
 
-    const [schedRes, payeeRes, catRes] = await Promise.all([
-      apiFetch<{ scheduled: ScheduledTransactionDTO[] }>(
-        `/api/plans/${plan.id}/scheduled?${schedParams.toString()}`,
-      ),
-      apiFetch<{ payees: PayeeOptionDTO[] }>(`/api/plans/${plan.id}/payees`),
-      apiFetch<{ categories: CategoryOptionDTO[] }>(
-        `/api/plans/${plan.id}/categories?includeBalances=true`,
-      ),
-    ]);
-
-    setScheduled(schedRes.scheduled);
-    setPayees(payeeRes.payees);
+  const refreshCategoriesOnly = useCallback(async () => {
+    const catRes = await apiFetch<{ categories: CategoryOptionDTO[] }>(
+      `/api/plans/${plan.id}/categories?includeBalances=true`,
+    );
     setCategories(catRes.categories);
-    void saveFreshPlanCache(catRes.categories, payeeRes.payees).catch(() => {});
-  }, [plan.id, accountId, saveFreshPlanCache]);
+    void patchFreshPlanCache({ categories: catRes.categories }).catch(() => {});
+  }, [plan.id, patchFreshPlanCache]);
+
+  const refreshPayeesOnly = useCallback(async () => {
+    const payeeRes = await apiFetch<{ payees: PayeeOptionDTO[] }>(
+      `/api/plans/${plan.id}/payees`,
+    );
+    setPayees(payeeRes.payees);
+    void patchFreshPlanCache({ payees: payeeRes.payees }).catch(() => {});
+  }, [plan.id, patchFreshPlanCache]);
+
+  const fetchReferenceData = useCallback(
+    async (opts?: { autoPost?: boolean }) => {
+      const schedParams = new URLSearchParams();
+      if (accountId) schedParams.set("accountId", accountId);
+      if (opts?.autoPost ?? true) schedParams.set("autoPost", "true");
+      const query = schedParams.toString();
+
+      const [schedRes, payeeRes, catRes] = await Promise.all([
+        apiFetch<{ scheduled: ScheduledTransactionDTO[] }>(
+          `/api/plans/${plan.id}/scheduled${query ? `?${query}` : ""}`,
+        ),
+        apiFetch<{ payees: PayeeOptionDTO[] }>(`/api/plans/${plan.id}/payees`),
+        apiFetch<{ categories: CategoryOptionDTO[] }>(
+          `/api/plans/${plan.id}/categories?includeBalances=true`,
+        ),
+      ]);
+
+      setScheduled(schedRes.scheduled);
+      setPayees(payeeRes.payees);
+      setCategories(catRes.categories);
+      void saveFreshPlanCache(catRes.categories, payeeRes.payees).catch(() => {});
+    },
+    [plan.id, accountId, saveFreshPlanCache],
+  );
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      await Promise.all([fetchTransactionsOnly(), fetchReferenceData()]);
+      await Promise.all([
+        fetchTransactionsOnly(),
+        fetchReferenceData({ autoPost: false }),
+      ]);
     } finally {
       setLoading(false);
     }
@@ -623,7 +673,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
   // Fetch reference data (scheduled, payees, categories) only when plan/account changes
   useEffect(() => {
     if (prefsHydratedKey !== registerPrefsKey) return;
-    void fetchReferenceData();
+    void fetchReferenceData({ autoPost: true });
   }, [fetchReferenceData, prefsHydratedKey, registerPrefsKey]);
 
   // Fetch transactions when filters/sort/search/account change (1 request instead of 4)
@@ -650,13 +700,6 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     }
     void fetchData();
   }, [dataVersion, fetchData, prefsHydratedKey, registerPrefsKey]);
-
-  const refreshCategoriesOnly = useCallback(async () => {
-    const catRes = await apiFetch<{ categories: CategoryOptionDTO[] }>(
-      `/api/plans/${plan.id}/categories?includeBalances=true`,
-    );
-    setCategories(catRes.categories);
-  }, [plan.id]);
 
   // Linked Credit Card payment category balance (FR-095)
   const ccPaymentCategory = useMemo(() => {
@@ -1080,7 +1123,18 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         }
 
         setSelectedIds([]);
-        await Promise.all([fetchData(), refreshAccounts()]);
+        const affectsCategoryBalances =
+          action === "categorize" ||
+          action === "delete" ||
+          action === "reject" ||
+          action === "duplicate" ||
+          action === "restore" ||
+          action === "restore_fields";
+        await Promise.all([
+          fetchTransactionsOnly(),
+          refreshAccounts(),
+          ...(affectsCategoryBalances ? [refreshCategoriesOnly()] : []),
+        ]);
         bumpDataVersion();
       } catch (err) {
         if (
@@ -1108,8 +1162,9 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       plan.id,
       transactions,
       pushCommand,
-      fetchData,
+      fetchTransactionsOnly,
       refreshAccounts,
+      refreshCategoriesOnly,
       bumpDataVersion,
       confirm,
       toast,
@@ -1175,7 +1230,12 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         tone: "success",
         onUndo: prevSched ? () => undo() : undefined,
       });
-      await Promise.all([fetchData(), refreshAccounts()]);
+      await Promise.all([
+        fetchTransactionsOnly(),
+        fetchScheduledOnly(),
+        refreshAccounts(),
+        refreshCategoriesOnly(),
+      ]);
       bumpDataVersion();
     },
     [
@@ -1183,8 +1243,10 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       scheduled,
       pushCommand,
       undo,
-      fetchData,
+      fetchTransactionsOnly,
+      fetchScheduledOnly,
       refreshAccounts,
+      refreshCategoriesOnly,
       bumpDataVersion,
       toast,
     ],
@@ -1244,7 +1306,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         tone: "info",
         onUndo: prevSched ? () => undo() : undefined,
       });
-      await fetchData();
+      await fetchScheduledOnly();
       bumpDataVersion();
     },
     [
@@ -1253,7 +1315,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       scheduled,
       pushCommand,
       undo,
-      fetchData,
+      fetchScheduledOnly,
       bumpDataVersion,
       toast,
     ],
@@ -1305,7 +1367,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       tone: "success",
       onUndo: createdIds.length > 0 ? () => undo() : undefined,
     });
-    await fetchData();
+    await fetchScheduledOnly();
     bumpDataVersion();
   };
 
@@ -1378,7 +1440,12 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       tone: "success",
       onUndo: () => undo(),
     });
-    await Promise.all([fetchData(), refreshAccounts()]);
+    await Promise.all([
+      fetchTransactionsOnly(),
+      fetchScheduledOnly(),
+      refreshAccounts(),
+      refreshCategoriesOnly(),
+    ]);
     bumpDataVersion();
   };
 
@@ -1436,7 +1503,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       tone: "info",
       onUndo: () => undo(),
     });
-    await fetchData();
+    await fetchScheduledOnly();
     bumpDataVersion();
   };
 
@@ -1485,7 +1552,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       tone: "info",
       onUndo: () => undo(),
     });
-    await fetchData();
+    await fetchScheduledOnly();
     bumpDataVersion();
   };
 
@@ -1811,7 +1878,20 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       });
     }
     if (!addAnother) setAddingTx(false);
-    await Promise.all([fetchData(), refreshAccounts()]);
+    const needsPayees = draftMayCreatePayee(payload);
+    if (isScheduled) {
+      await Promise.all([
+        fetchScheduledOnly(),
+        ...(needsPayees ? [refreshPayeesOnly()] : []),
+      ]);
+    } else {
+      await Promise.all([
+        fetchTransactionsOnly(),
+        refreshAccounts(),
+        refreshCategoriesOnly(),
+        ...(needsPayees ? [refreshPayeesOnly()] : []),
+      ]);
+    }
     bumpDataVersion();
   };
 
@@ -1855,7 +1935,12 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       }
       setEditingTxId(null);
       setEditingSplitMode(false);
-      await Promise.all([fetchData(), refreshAccounts()]);
+      await Promise.all([
+        fetchTransactionsOnly(),
+        refreshAccounts(),
+        refreshCategoriesOnly(),
+        ...(draftMayCreatePayee(payload) ? [refreshPayeesOnly()] : []),
+      ]);
       bumpDataVersion();
     } catch (err) {
       if (
@@ -2009,7 +2094,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
         method: "DELETE",
       });
       registerUndo(delRes.deletedPeer);
-      await Promise.all([fetchData(), refreshAccounts()]);
+      await Promise.all([
+        fetchTransactionsOnly(),
+        refreshAccounts(),
+        refreshCategoriesOnly(),
+      ]);
       bumpDataVersion();
     } catch (err) {
       if (
@@ -2031,7 +2120,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
             { method: "DELETE" },
           );
           registerUndo(delRes.deletedPeer);
-          await Promise.all([fetchData(), refreshAccounts()]);
+          await Promise.all([
+            fetchTransactionsOnly(),
+            refreshAccounts(),
+            refreshCategoriesOnly(),
+          ]);
           bumpDataVersion();
         }
       }
@@ -2080,7 +2173,10 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       });
     }
     setEditingScheduledId(null);
-    await fetchData();
+    await Promise.all([
+      fetchScheduledOnly(),
+      ...(draftMayCreatePayee(payload) ? [refreshPayeesOnly()] : []),
+    ]);
     bumpDataVersion();
   };
 
@@ -2126,7 +2222,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
     }
     if (editingScheduledId === schedId) setEditingScheduledId(null);
     setSelectedScheduledIds((prev) => prev.filter((id) => id !== schedId));
-    await fetchData();
+    await fetchScheduledOnly();
     bumpDataVersion();
   };
 
@@ -2148,7 +2244,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       );
       setReconcileTargetBalance(null);
       toast({ title: "Account reconciled", tone: "success" });
-      await Promise.all([fetchData(), refreshAccounts()]);
+      await Promise.all([
+        fetchTransactionsOnly(),
+        refreshAccounts(),
+        ...(diff !== 0n ? [refreshCategoriesOnly()] : []),
+      ]);
       bumpDataVersion();
     } catch (err) {
       toast({
@@ -2207,7 +2307,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       });
       setEditingLoanTxId(null);
       toast({ title: "Loan activity updated", tone: "success" });
-      await Promise.all([fetchData(), refreshAccounts()]);
+      await Promise.all([
+        fetchTransactionsOnly(),
+        refreshAccounts(),
+        refreshCategoriesOnly(),
+      ]);
       bumpDataVersion();
     } catch (err) {
       if (
@@ -2250,7 +2354,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
       });
       setLoanUpdateBalOpen(false);
       toast({ title: "Loan balance updated", tone: "success" });
-      await Promise.all([fetchData(), refreshAccounts()]);
+      await Promise.all([fetchTransactionsOnly(), refreshAccounts()]);
       bumpDataVersion();
     } catch (err) {
       toast({
@@ -3226,7 +3330,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           onRecordPayment={() => setRecordPaymentOpen(true)}
           onAddActivity={() => setLoanActivityOpen(true)}
           onAccountUpdated={async () => {
-            await Promise.all([refreshAccounts(), fetchData()]);
+            await Promise.all([
+              refreshAccounts(),
+              fetchTransactionsOnly(),
+              refreshCategoriesOnly(),
+            ]);
             bumpDataVersion();
           }}
         />
@@ -4506,7 +4614,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
                 tone: "success",
                 onUndo: () => undo(),
               });
-              await Promise.all([fetchData(), refreshAccounts()]);
+              await Promise.all([
+                fetchTransactionsOnly(),
+                refreshAccounts(),
+                refreshCategoriesOnly(),
+              ]);
               bumpDataVersion();
             }}
           />
@@ -4522,7 +4634,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           loanAccount={currentAccount}
           onCreated={async () => {
             toast({ title: "Loan activity added", tone: "success" });
-            await Promise.all([fetchData(), refreshAccounts()]);
+            await Promise.all([
+              fetchTransactionsOnly(),
+              refreshAccounts(),
+              refreshCategoriesOnly(),
+            ]);
             bumpDataVersion();
           }}
         />
@@ -4539,7 +4655,11 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           onReconciled={async () => {
             setReconcileTargetBalance(null);
             toast({ title: "Account reconciled", tone: "success" });
-            await Promise.all([fetchData(), refreshAccounts()]);
+            await Promise.all([
+              fetchTransactionsOnly(),
+              refreshAccounts(),
+              refreshCategoriesOnly(),
+            ]);
             bumpDataVersion();
           }}
           onStartLiveReconcile={(targetBal) => {
@@ -4632,7 +4752,12 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           accounts={accounts}
           defaultAccountId={defaultNewAccountId}
           onImported={async () => {
-            await Promise.all([fetchData(), refreshAccounts()]);
+            await Promise.all([
+              fetchTransactionsOnly(),
+              refreshAccounts(),
+              refreshCategoriesOnly(),
+              refreshPayeesOnly(),
+            ]);
             bumpDataVersion();
           }}
         />
@@ -4760,7 +4885,7 @@ export function RegisterScreen({ accountId }: { accountId?: string }) {
           transactionLabel={`${attachmentTx.payeeName ?? "Transaction"} • ${formatDate(attachmentTx.date, plan.dateFormat)}`}
           attachments={attachmentTx.attachments}
           onChanged={async () => {
-            await fetchData();
+            await fetchTransactionsOnly();
             bumpDataVersion();
           }}
         />

@@ -26,32 +26,65 @@ export async function listScheduledTransactions(
   planId: string,
   accountId?: string,
 ): Promise<ScheduledTransactionDTO[]> {
-  const [accRows, groupRows, catRows, payeeRows, schedRows, schedSubRows] =
+  const schedRows = await (accountId
+    ? db
+        .select()
+        .from(scheduledTransactions)
+        .where(
+          and(
+            eq(scheduledTransactions.planId, planId),
+            eq(scheduledTransactions.accountId, accountId),
+          ),
+        )
+        .orderBy(asc(scheduledTransactions.nextOccurrenceDate))
+    : db
+        .select()
+        .from(scheduledTransactions)
+        .where(eq(scheduledTransactions.planId, planId))
+        .orderBy(asc(scheduledTransactions.nextOccurrenceDate)));
+
+  if (schedRows.length === 0) {
+    return [];
+  }
+
+  const splitSchedIds = schedRows.filter((s) => s.isSplit).map((s) => s.id);
+  const [accRows, groupRows, catRows, payeeRows, schedSubRows] =
     await Promise.all([
-      db.select().from(accounts).where(eq(accounts.planId, planId)),
-      db.select().from(categoryGroups).where(eq(categoryGroups.planId, planId)),
-      db.select().from(categories).where(eq(categories.planId, planId)),
-      db.select().from(payees).where(eq(payees.planId, planId)),
-      accountId
+      db
+        .select({ id: accounts.id, name: accounts.name })
+        .from(accounts)
+        .where(eq(accounts.planId, planId)),
+      db
+        .select({ id: categoryGroups.id, name: categoryGroups.name })
+        .from(categoryGroups)
+        .where(eq(categoryGroups.planId, planId)),
+      db
+        .select({
+          id: categories.id,
+          groupId: categories.groupId,
+          name: categories.name,
+          systemType: categories.systemType,
+        })
+        .from(categories)
+        .where(eq(categories.planId, planId)),
+      db
+        .select({ id: payees.id, name: payees.name })
+        .from(payees)
+        .where(eq(payees.planId, planId)),
+      splitSchedIds.length > 0
         ? db
             .select()
-            .from(scheduledTransactions)
+            .from(scheduledSubTransactions)
             .where(
               and(
-                eq(scheduledTransactions.planId, planId),
-                eq(scheduledTransactions.accountId, accountId),
+                eq(scheduledSubTransactions.planId, planId),
+                inArray(
+                  scheduledSubTransactions.scheduledTransactionId,
+                  splitSchedIds,
+                ),
               ),
             )
-            .orderBy(asc(scheduledTransactions.nextOccurrenceDate))
-        : db
-            .select()
-            .from(scheduledTransactions)
-            .where(eq(scheduledTransactions.planId, planId))
-            .orderBy(asc(scheduledTransactions.nextOccurrenceDate)),
-      db
-        .select()
-        .from(scheduledSubTransactions)
-        .where(eq(scheduledSubTransactions.planId, planId)),
+        : Promise.resolve([]),
     ]);
 
   const accMap = new Map(accRows.map((a) => [a.id, a]));

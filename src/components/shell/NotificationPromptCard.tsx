@@ -5,7 +5,9 @@ import { Bell, X } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/client-api";
 import {
   detectPushEnvironment,
+  fetchNotificationConfig,
   getCurrentBrowserSubscription,
+  invalidateNotificationConfigCache,
   setCachedBadgeEnabled,
   subscribeBrowserToPush,
   updateAppBadge,
@@ -76,10 +78,7 @@ export function NotificationPromptCard() {
       try {
         const [browserSub, cfg] = await Promise.all([
           getCurrentBrowserSubscription(),
-          apiFetch<{
-            publicKey: string;
-            subscriptions: Array<{ endpoint: string }>;
-          }>("/api/notifications/config"),
+          fetchNotificationConfig(),
         ]);
         if (cancelled) return;
 
@@ -127,6 +126,7 @@ export function NotificationPromptCard() {
         method: "POST",
         body: JSON.stringify(sub),
       });
+      invalidateNotificationConfigCache();
       setCachedBadgeEnabled(true);
       const attentionTotal = accounts.reduce(
         (sum, a) => sum + (a.closed ? 0 : (a.attentionCount ?? 0)),

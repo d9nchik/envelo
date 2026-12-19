@@ -1,6 +1,7 @@
 import { apiFetch } from "@/lib/client-api";
 import {
   clearAppBadge,
+  invalidateNotificationConfigCache,
   unsubscribeBrowserFromPush,
 } from "@/lib/notifications/client";
 import { clearAllOfflineData } from "./db";
@@ -11,6 +12,7 @@ import { clearAllOfflineData } from "./db";
  * records so financial metadata never persists on shared devices.
  */
 export async function performClientLogout(): Promise<void> {
+  invalidateNotificationConfigCache();
   try {
     const endpoint = await unsubscribeBrowserFromPush();
     if (endpoint) {
