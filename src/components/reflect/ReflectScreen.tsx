@@ -1085,7 +1085,7 @@ export function ReflectScreen({ reportType }: { reportType: ReportType }) {
         </div>
       )}
 
-      <main className="safe-pb-nav relative flex-1 overflow-y-auto p-3.5 md:p-5 lg:p-6">
+      <main className="safe-pb-nav relative flex-1 overflow-y-auto p-3.5 md:p-5 lg:p-6 lg:pb-12">
         {loading &&
         !(
           (reportType === "spending-breakdown" && spendingData) ||

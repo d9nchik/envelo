@@ -87,12 +87,9 @@ html.dark .glass-pill {
 .safe-pt-cozy {
   padding-top: calc(0.875rem + env(safe-area-inset-top));
 }
-.safe-pb-nav {
-  padding-bottom: calc(5.75rem + env(safe-area-inset-bottom));
-}
-@media (min-width: 1024px) {
+@media (max-width: 1023px) {
   .safe-pb-nav {
-    padding-bottom: 0;
+    padding-bottom: calc(5.75rem + env(safe-area-inset-bottom));
   }
 }
 
