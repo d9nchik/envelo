@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { ArrowLeftRight, ChevronDown, Plus, User, X } from "lucide-react";
 import type { PayeeOptionDTO } from "@/lib/types";
@@ -12,6 +12,7 @@ type FlatPayeeItem =
 export function PayeeCombobox({
   payees,
   currentAccountId,
+  closedAccountIds,
   valueText,
   onSelect,
   placeholder = "Payee or Transfer : Account",
@@ -19,6 +20,7 @@ export function PayeeCombobox({
 }: {
   payees: PayeeOptionDTO[];
   currentAccountId?: string;
+  closedAccountIds?: ReadonlySet<string>;
   valueText: string;
   onSelect: (selection: {
     payeeId: string | null;
@@ -34,10 +36,19 @@ export function PayeeCombobox({
 
   const lower = valueText.trim().toLowerCase();
 
+  const isExcludedTransfer = useCallback(
+    (p: PayeeOptionDTO) =>
+      Boolean(
+        (currentAccountId && p.transferAccountId === currentAccountId) ||
+          (p.isTransferPayee &&
+            p.transferAccountId &&
+            closedAccountIds?.has(p.transferAccountId)),
+      ),
+    [currentAccountId, closedAccountIds],
+  );
+
   const { transfers, saved, flat } = useMemo(() => {
-    const eligible = payees.filter(
-      (p) => !currentAccountId || p.transferAccountId !== currentAccountId,
-    );
+    const eligible = payees.filter((p) => !isExcludedTransfer(p));
     const matching = lower
       ? eligible.filter((p) => p.name.toLowerCase().includes(lower))
       : eligible;
@@ -53,7 +64,7 @@ export function PayeeCombobox({
     for (const p of txSaved) list.push({ kind: "payee", payee: p });
 
     return { transfers: txTransfers, saved: txSaved, flat: list };
-  }, [payees, currentAccountId, lower, valueText]);
+  }, [payees, isExcludedTransfer, lower, valueText]);
 
   const chooseItem = (item: FlatPayeeItem) => {
     if (item.kind === "create") {
@@ -89,7 +100,7 @@ export function PayeeCombobox({
                 payees.find(
                   (p) =>
                     p.name.toLowerCase() === val.trim().toLowerCase() &&
-                    (!currentAccountId || p.transferAccountId !== currentAccountId),
+                    !isExcludedTransfer(p),
                 ) ?? null;
               onSelect({
                 payeeId: exact?.id ?? null,

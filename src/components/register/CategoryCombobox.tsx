@@ -35,6 +35,7 @@ export function CategoryCombobox({
   includeCreditCardPayments = false,
   rtaOption,
   transferPayees,
+  selectedTransferLabel,
   onSelectTransfer,
   onCategoryCreated,
   placeholder = "Select category...",
@@ -50,6 +51,7 @@ export function CategoryCombobox({
   includeCreditCardPayments?: boolean;
   rtaOption?: { value: string; label: string; availableMilliunits?: string };
   transferPayees?: PayeeOptionDTO[];
+  selectedTransferLabel?: string;
   onSelectTransfer?: (payee: PayeeOptionDTO) => void;
   onCategoryCreated?: (created: { id: string; groupId: string; name: string }) => void | Promise<void>;
   placeholder?: string;
@@ -167,13 +169,17 @@ export function CategoryCombobox({
     if (value === "__split__") return "Split (Multiple Categories)";
     if (value.startsWith("transfer:")) {
       const pid = value.slice(9);
-      return transferPayees?.find((p) => p.id === pid)?.name ?? "Transfer";
+      return (
+        transferPayees?.find((p) => p.id === pid)?.name ??
+        selectedTransferLabel ??
+        "Transfer"
+      );
     }
     const found = categories.find((c) => c.id === value);
     return found
       ? formatCategoryLabel(found.groupName, found.name, found.isRta)
       : "";
-  }, [value, categories, transferPayees, rtaOption]);
+  }, [value, categories, transferPayees, selectedTransferLabel, rtaOption]);
 
   const selectedCat = useMemo(
     () => categories.find((c) => c.id === value) ?? null,

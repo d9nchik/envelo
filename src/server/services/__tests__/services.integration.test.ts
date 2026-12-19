@@ -9,6 +9,7 @@ import {
   createAccount,
   listAccountsWithBalances,
   reconcileAccount,
+  updateAccount,
 } from "@/server/services/account.service";
 import {
   getBudgetMonthView,
@@ -205,5 +206,27 @@ describe("PostgreSQL ACID services & tenant isolation", () => {
     await expect(
       deleteTransaction(plan.id, spendTx.id, false),
     ).rejects.toMatchObject({ code: "RECONCILED_CONFIRM_REQUIRED" });
+
+    // 7. Closed accounts are excluded from selectable transfer payees and restored on reopen
+    await updateAccount(plan.id, visa.id, { closed: true });
+    const payeesAfterClose = await listPayeeOptions(plan.id);
+    expect(
+      payeesAfterClose.some(
+        (p) => p.isTransferPayee && p.transferAccountId === visa.id,
+      ),
+    ).toBe(false);
+    expect(
+      payeesAfterClose.some(
+        (p) => p.isTransferPayee && p.transferAccountId === checking.id,
+      ),
+    ).toBe(true);
+
+    await updateAccount(plan.id, visa.id, { closed: false });
+    const payeesAfterReopen = await listPayeeOptions(plan.id);
+    expect(
+      payeesAfterReopen.some(
+        (p) => p.isTransferPayee && p.transferAccountId === visa.id,
+      ),
+    ).toBe(true);
   });
 });

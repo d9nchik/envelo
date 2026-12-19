@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowLeftRight,
@@ -76,6 +76,10 @@ export function QuickAddTransactionModal({
   } = useOfflineSync();
   const { toast } = useToast();
   const openAccounts = accounts.filter((a) => !a.closed);
+  const closedAccountIds = useMemo(
+    () => new Set(accounts.filter((a) => a.closed).map((a) => a.id)),
+    [accounts],
+  );
   const currency = getCurrencyInfo(plan.currencyCode);
 
   const [flow, setFlow] = useState<"outflow" | "inflow">("outflow");
@@ -257,7 +261,10 @@ export function QuickAddTransactionModal({
       (payeeId
         ? p.id === payeeId
         : p.name.toLowerCase() === payeeName.trim().toLowerCase()) &&
-      p.transferAccountId !== accountId,
+      p.transferAccountId !== accountId &&
+      (!p.isTransferPayee ||
+        !p.transferAccountId ||
+        !closedAccountIds.has(p.transferAccountId)),
   );
   const transferTarget =
     matchedPayee?.isTransferPayee && matchedPayee.transferAccountId
@@ -553,6 +560,7 @@ export function QuickAddTransactionModal({
                       <PayeeCombobox
                         payees={payees}
                         currentAccountId={accountId}
+                        closedAccountIds={closedAccountIds}
                         valueText={payeeName}
                         onSelect={({
                           payeeId: nextPid,

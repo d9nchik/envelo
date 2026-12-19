@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import {
   accounts,
@@ -51,14 +51,27 @@ export interface ListTransactionsFilter {
 export async function listPayeeOptions(planId: string): Promise<PayeeOptionDTO[]> {
   const [rows, inferredMap] = await Promise.all([
     db
-      .select()
+      .select({
+        payee: payees,
+      })
       .from(payees)
-      .where(and(eq(payees.planId, planId), eq(payees.includeInList, true)))
+      .leftJoin(accounts, eq(payees.transferAccountId, accounts.id))
+      .where(
+        and(
+          eq(payees.planId, planId),
+          eq(payees.includeInList, true),
+          or(
+            eq(payees.isTransferPayee, false),
+            isNull(accounts.id),
+            eq(accounts.closed, false),
+          ),
+        ),
+      )
       .orderBy(asc(payees.isTransferPayee), asc(payees.name)),
     computePayeeInferredCategories(planId),
   ]);
 
-  return rows.map((p) => {
+  return rows.map(({ payee: p }) => {
     const mode = p.autoCategorizeMode ?? "history";
     const inf = inferredMap.get(p.id) ?? null;
     const effectiveAutoCategoryId = resolveEffectiveAutoCategoryId(

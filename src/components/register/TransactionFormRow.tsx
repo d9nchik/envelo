@@ -46,6 +46,7 @@ interface SplitRowDraft {
   key: string;
   categoryId: string;
   transferPayeeId: string;
+  transferPayeeLabel?: string;
   memo: string;
   outflow: bigint;
   inflow: bigint;
@@ -137,10 +138,17 @@ export function TransactionFormRow({
         const matchingTransfer = payees.find(
           (p) => p.id === s.payeeId && p.isTransferPayee,
         );
+        const isHistoricalTransfer = Boolean(
+          !matchingTransfer && s.transferTransactionId && s.payeeId,
+        );
         return {
           key: `sub-${idx}-${s.id}`,
           categoryId: s.categoryId ?? "",
-          transferPayeeId: matchingTransfer?.id ?? "",
+          transferPayeeId:
+            matchingTransfer?.id ?? (isHistoricalTransfer ? s.payeeId! : ""),
+          transferPayeeLabel:
+            matchingTransfer?.name ??
+            (isHistoricalTransfer ? (s.payeeName ?? undefined) : undefined),
           memo: s.memo,
           outflow: a < 0n ? absBigInt(a) : 0n,
           inflow: a > 0n ? a : 0n,
@@ -170,24 +178,45 @@ export function TransactionFormRow({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const closedAccountIds = useMemo(
+    () => new Set(accounts.filter((a) => a.closed).map((a) => a.id)),
+    [accounts],
+  );
+
   const selectedAccount = accounts.find((a) => a.id === accountId);
   const selectedPayee = useMemo(
     () =>
       payees.find(
         (p) =>
-          p.id === selectedPayeeId ||
-          p.name.toLowerCase() === payeeText.trim().toLowerCase(),
+          (p.id === selectedPayeeId ||
+            p.name.toLowerCase() === payeeText.trim().toLowerCase()) &&
+          p.transferAccountId !== accountId &&
+          (!p.isTransferPayee ||
+            !p.transferAccountId ||
+            !closedAccountIds.has(p.transferAccountId)),
       ) ?? null,
-    [payees, selectedPayeeId, payeeText],
+    [payees, selectedPayeeId, payeeText, accountId, closedAccountIds],
+  );
+
+  const isInitialPreservedTransfer = Boolean(
+    !selectedPayee &&
+      initialTx?.isTransfer &&
+      initialTx.payeeId &&
+      selectedPayeeId === initialTx.payeeId &&
+      payeeText.trim().toLowerCase() ===
+        (initialTx.payeeName ?? "").trim().toLowerCase(),
   );
 
   const isOnBudgetSource = selectedAccount?.onBudget ?? true;
-  const transferTargetAccount = selectedPayee?.transferAccountId
-    ? accounts.find((a) => a.id === selectedPayee.transferAccountId)
+  const transferTargetAccountId =
+    selectedPayee?.transferAccountId ??
+    (isInitialPreservedTransfer ? (initialTx?.transferAccountId ?? null) : null);
+  const transferTargetAccount = transferTargetAccountId
+    ? accounts.find((a) => a.id === transferTargetAccountId)
     : undefined;
 
   const isBothOnBudgetTransfer = Boolean(
-    selectedPayee?.isTransferPayee &&
+    (selectedPayee?.isTransferPayee || isInitialPreservedTransfer) &&
       isOnBudgetSource &&
       transferTargetAccount?.onBudget,
   );
@@ -210,9 +239,12 @@ export function TransactionFormRow({
   const transferPayees = useMemo(
     () =>
       payees.filter(
-        (p) => p.isTransferPayee && p.transferAccountId !== accountId,
+        (p) =>
+          p.isTransferPayee &&
+          p.transferAccountId !== accountId &&
+          (!p.transferAccountId || !closedAccountIds.has(p.transferAccountId)),
       ),
-    [payees, accountId],
+    [payees, accountId, closedAccountIds],
   );
 
   // FR-088: Keyboard shortcut `S` toggles Split mode while form is open (outside text inputs, or Alt+S)
@@ -277,7 +309,9 @@ export function TransactionFormRow({
         accountId,
         date,
         frequency,
-        payeeId: selectedPayee?.id ?? null,
+        payeeId:
+          selectedPayee?.id ??
+          (isInitialPreservedTransfer ? (initialTx?.payeeId ?? null) : null),
         payeeName: payeeText.trim() || null,
         categoryId:
           categoryNotNeeded || isSplit || !categoryValue ? null : categoryValue,
@@ -401,6 +435,7 @@ export function TransactionFormRow({
           <PayeeCombobox
             payees={payees}
             currentAccountId={accountId}
+            closedAccountIds={closedAccountIds}
             valueText={payeeText}
             onSelect={handlePayeeSelect}
           />
@@ -542,13 +577,20 @@ export function TransactionFormRow({
                               ? {
                                   ...row,
                                   transferPayeeId: val.slice(9),
+                                  transferPayeeLabel: undefined,
                                   categoryId: "",
                                 }
-                              : { ...row, transferPayeeId: "", categoryId: val },
+                              : {
+                                  ...row,
+                                  transferPayeeId: "",
+                                  transferPayeeLabel: undefined,
+                                  categoryId: val,
+                                },
                         ),
                       );
                     }}
                     transferPayees={transferPayees}
+                    selectedTransferLabel={s.transferPayeeLabel}
                     onCategoryCreated={onCategoryCreated}
                     placeholder="Category or Transfer..."
                     ariaLabel={`Split ${idx + 1} Category`}
